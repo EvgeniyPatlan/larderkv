@@ -8,7 +8,7 @@
 
 #include "encoding/key_layout.h"
 
-namespace tideskv {
+namespace larderkv {
 
 class BlockedClient;  // server/blocking.h
 class WatchClient;    // server/watch.h
@@ -85,4 +85,4 @@ struct Session {
   bool write_in_flight = false;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

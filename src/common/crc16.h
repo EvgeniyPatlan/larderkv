@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace tideskv {
+namespace larderkv {
 
 inline constexpr uint16_t kSlotCount = 16384;
 
@@ -13,4 +13,4 @@ uint16_t Crc16(std::string_view data);
 // between the first '{' and the next '}', only that substring is hashed.
 uint16_t KeySlot(std::string_view key);
 
-}  // namespace tideskv
+}  // namespace larderkv

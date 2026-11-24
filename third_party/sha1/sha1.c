@@ -24,7 +24,7 @@ A million repetitions of "a"
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <endian.h> /* tideskv: BYTE_ORDER, was Redis's config.h */
+#include <endian.h> /* larderkv: BYTE_ORDER, was Redis's config.h */
 #include "sha1.h"
 
 #define rol(value, bits) (((value) << (bits)) | ((value) >> (32 - (bits))))

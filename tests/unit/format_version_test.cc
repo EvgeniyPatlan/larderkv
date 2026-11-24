@@ -6,7 +6,7 @@
 #include "encoding/replog_codec.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::KeyLayout;
@@ -127,4 +127,4 @@ TEST(FormatVersion, VersionNamesFollowTheLayout) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

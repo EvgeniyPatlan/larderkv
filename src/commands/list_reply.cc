@@ -6,7 +6,7 @@
 #include "resp/reply_builder.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status ParseListEndArg(std::string_view arg, ListEnd* out) {
   if (EqualsIgnoreCase(arg, "left")) {
@@ -27,4 +27,4 @@ void ReplyPopped(ExecContext& ctx, const std::optional<PoppedFrom>& popped) {
   for (const std::string& v : popped->values) ctx.reply.Bulk(v);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

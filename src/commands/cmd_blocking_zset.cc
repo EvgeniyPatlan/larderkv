@@ -13,7 +13,7 @@
 #include "commands/zset_reply.h"
 #include "types/zset_pop.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void BlockingZPop(ExecContext& ctx, const std::vector<std::string_view>& keys, bool max, uint64_t count,
@@ -67,4 +67,4 @@ void RegisterBlockingZsetCommands(CommandRegistry& r) {
   r.Register({"bzmpop", -5, kCmdWrite, 0, 0, 0, &BZMPop});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -12,7 +12,7 @@
 // differs per node, and a full sync neither streams nor wipes it). Layout:
 //   [format u8 = 1][version i64 BE][myid length u8][myid][nodes text in SETNODES format, empty if version <
 //   0]
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 inline constexpr std::string_view kSysClusterCfg = "cluster_cfg";
 inline constexpr uint8_t kClusterCfgFormat = 1;
@@ -23,4 +23,4 @@ Result<std::shared_ptr<Topology>> LoadClusterCfg(Storage& storage);  // absent: 
 Status SaveClusterCfg(Storage& storage, const Topology& t);
 Status DeleteClusterCfg(Storage& storage);
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

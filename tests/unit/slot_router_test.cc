@@ -8,7 +8,7 @@
 #include "cluster/nodes_parser.h"
 #include "cluster/slot_states.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 const std::string kA(40, 'a');
@@ -129,4 +129,4 @@ TEST(SlotStates, LookupsAndFormatting) {
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

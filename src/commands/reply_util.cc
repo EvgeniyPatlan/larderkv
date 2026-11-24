@@ -2,7 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
-namespace tideskv {
+namespace larderkv {
 
 std::string InvalidExpireError(std::string_view command) {
   return "ERR invalid expire time in '" + std::string(command) + "' command";
@@ -47,4 +47,4 @@ void ReplyError(ExecContext& ctx, const Status& st) {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

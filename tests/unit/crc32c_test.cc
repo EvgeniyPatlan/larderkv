@@ -4,7 +4,7 @@
 
 #include <string>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Bitwise reference: reflected Castagnoli polynomial, pre- and post-inverted.
@@ -46,4 +46,4 @@ TEST(Crc32c, UnalignedAndLongInputsMatchBytewise) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -3,7 +3,7 @@
 #include "repl/repl_errors.h"
 #include "repl/socket_io.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -38,4 +38,4 @@ Result<std::string> RespConn::ReadLine() {
   }
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

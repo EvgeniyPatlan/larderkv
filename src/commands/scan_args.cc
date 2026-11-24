@@ -7,7 +7,7 @@
 #include "common/string_util.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 bool ParseScanCursor(const std::string& arg, uint64_t* cursor) {
   const char* begin = arg.c_str();
@@ -42,4 +42,4 @@ Status ParseScanOptions(const ArgList& argv, size_t first, bool allow_type, Scan
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

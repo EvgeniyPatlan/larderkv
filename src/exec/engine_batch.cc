@@ -8,7 +8,7 @@
 #include "exec/engine_internal.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 using engine_internal::ModifiedBy;
 using engine_internal::ReentryCheck;
@@ -145,4 +145,4 @@ Status Engine::Batch::Commit() {
   return st;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

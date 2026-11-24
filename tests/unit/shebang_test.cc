@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string Err(std::string_view body) {
@@ -43,4 +43,4 @@ TEST(Shebang, ErrorsMatchRedis) {  // eval.c:315-378, tst:1719-1748
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

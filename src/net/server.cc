@@ -8,7 +8,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv::net {
+namespace larderkv::net {
 
 Server::Server(ServerOptions options, CommandExecutor executor)
     : options_(std::move(options)), executor_(std::move(executor)) {}
@@ -143,4 +143,4 @@ void Server::ResetCounters() {
   stats_->total_commands.store(0);
 }
 
-}  // namespace tideskv::net
+}  // namespace larderkv::net

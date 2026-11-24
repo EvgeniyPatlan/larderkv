@@ -4,7 +4,7 @@
 #include <string_view>
 
 // Big-endian fixed-width integers (byte order == numeric order) and LEB128 varints.
-namespace tideskv::coding {
+namespace larderkv::coding {
 
 inline void PutFixed16BE(std::string* dst, uint16_t v) {
   dst->push_back(static_cast<char>(v >> 8));
@@ -76,4 +76,4 @@ inline bool GetVarint64(std::string_view* in, uint64_t* v) {
   return false;  // truncated, or longer than 10 bytes
 }
 
-}  // namespace tideskv::coding
+}  // namespace larderkv::coding

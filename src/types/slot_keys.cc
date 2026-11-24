@@ -6,7 +6,7 @@
 #include "common/crc16.h"
 #include "encoding/key_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Result<bool> AnyMeta(ReadView& view, IterOptions range) {
@@ -67,4 +67,4 @@ IterOptions SlotRangeBounds(uint16_t first, uint16_t last) {
   return {encoding::MetaSlotPrefix(0, first), encoding::MetaSlotPrefix(0, static_cast<uint16_t>(last + 1))};
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

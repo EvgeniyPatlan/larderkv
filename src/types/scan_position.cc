@@ -2,7 +2,7 @@
 
 #include <random>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 uint64_t LoadLe64(const uint8_t* p) {
@@ -73,4 +73,4 @@ uint64_t PositionDigest(std::string_view s) {
   return SipHash24(kKey, s);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

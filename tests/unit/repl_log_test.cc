@@ -18,7 +18,7 @@
 #include "support/faulty_storage.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ReplOp;
@@ -285,10 +285,10 @@ TEST(ReplLogTest, WaitBeyondWakesOnCommitAndTimesOut) {
 }
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define TIDESKV_UNIT_SANITIZED 1
+#define LARDERKV_UNIT_SANITIZED 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define TIDESKV_UNIT_SANITIZED 1
+#define LARDERKV_UNIT_SANITIZED 1
 #endif
 #endif
 
@@ -302,7 +302,7 @@ TEST(ReplLogTest, ConcurrentCommitsProduceAGapFreeSequence) {
   // under the storage mutex. 4000 commits take 1 s in release, 10 s (ASan) and 15 s (TSan) alone on 4
   // cores, 45 s beside three heavy tests, and over 60 s on a 4-vCPU CI runner; 1200 commits (8 x 150)
   // still interleave every thread and take 1.9 s alone under either sanitizer.
-#ifdef TIDESKV_UNIT_SANITIZED
+#ifdef LARDERKV_UNIT_SANITIZED
   constexpr int kPerThread = 150;
 #else
   constexpr int kPerThread = 500;
@@ -407,9 +407,9 @@ TEST(ReplLogTest, ABatchOverTheReplicationLimitIsRefusedAndConsumesNoSeq) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // InMemoryStorage whose transactions park in Commit() while `hold` is set, so a test can freeze a
@@ -585,4 +585,4 @@ TEST(ReplLogTest, TrimUnlessFencedDoesNothingOnceFenced) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

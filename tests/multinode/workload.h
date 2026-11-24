@@ -14,7 +14,7 @@
 // A client whose server goes away (kill -9) ends its loop; Start() after Stop() runs a fresh set of
 // clients, and the `ack:<n>` numbering continues across runs. Error replies and clients that ended before
 // Stop() are counted (Stats), so a test whose server stays up can tell a healthy load from a failed one.
-namespace tideskv::test {
+namespace larderkv::test {
 
 struct RespValue;
 
@@ -65,4 +65,4 @@ class Workload {
   std::vector<std::thread> threads_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

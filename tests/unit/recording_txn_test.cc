@@ -7,7 +7,7 @@
 #include "encoding/replog_codec.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(RecordingTxn, RecordsSuccessfulRangeDeletesOnly) {
@@ -242,4 +242,4 @@ TEST(RecordingTxn, RefusesReplogWrites) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

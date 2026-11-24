@@ -12,7 +12,7 @@
 #include "types/special_key_filter.h"
 
 // String type logic (spec §4.4) over one ReadView/WriteTxn. No networking, no threads.
-namespace tideskv {
+namespace larderkv {
 
 struct SetOptions {
   enum class Condition : uint8_t { kAlways, kIfMissing /* NX */, kIfExists /* XX */ };
@@ -77,4 +77,4 @@ Result<int64_t> StringIncrBy(WriteTxn& txn, uint8_t db, std::string_view key, in
 Result<std::string> StringIncrByFloat(WriteTxn& txn, uint8_t db, std::string_view key, long double delta,
                                       int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

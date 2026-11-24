@@ -12,7 +12,7 @@
 #include "storage/storage.h"
 
 // Replication identity (M6a D7) and the PSYNC decision rule (D8).
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 inline constexpr size_t kReplIdLength = 40;
 inline constexpr size_t kMaxHistory = 4;
@@ -84,4 +84,4 @@ struct LogBounds {
 enum class PsyncDecision : uint8_t { kContinue, kFullResync };
 PsyncDecision DecidePsync(const ReplIdentity& me, const LogBounds& log, const PsyncRequest& req);
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-namespace tideskv {
+namespace larderkv {
 
 // Where a SCAN resumes: strictly after the meta key `key`. A meta key longer than
 // CursorStore::kMaxPositionBytes is kept as its prefix of that length plus the full key's
@@ -29,4 +29,4 @@ using SipHashKey = std::array<uint8_t, 16>;
 // SipHash-2-4 with an explicit key (k0 = bytes 0..7, k1 = bytes 8..15, little-endian).
 uint64_t SipHash24(const SipHashKey& key, std::string_view s);
 
-}  // namespace tideskv
+}  // namespace larderkv

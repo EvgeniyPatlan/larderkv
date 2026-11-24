@@ -1,6 +1,6 @@
 #include "common/status.h"
 
-namespace tideskv {
+namespace larderkv {
 
 std::string_view StatusCodeName(StatusCode code) {
   switch (code) {
@@ -39,4 +39,4 @@ std::string Status::ToString() const {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

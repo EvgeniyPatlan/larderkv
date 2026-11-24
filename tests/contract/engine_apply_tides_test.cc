@@ -7,7 +7,7 @@
 #include "support/replica_stack.h"
 #include "support/temp_dir.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -28,7 +28,7 @@ TEST(EngineApplyTides, ApplyOfOversizedRangeDeleteBatchCommits) {
   ASSERT_EQ(master.Run({"EXEC"}).substr(0, 4), "*40\r");
   ASSERT_EQ(master.Run({"DBSIZE"}), test::Int(0));
 
-  TempDir dir("tideskv-apply");
+  TempDir dir("larderkv-apply");
   StorageOptions opts;
   opts.path = (dir.path() / "db").string();
   opts.sync_mode = SyncMode::kNone;
@@ -44,4 +44,4 @@ TEST(EngineApplyTides, ApplyOfOversizedRangeDeleteBatchCommits) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

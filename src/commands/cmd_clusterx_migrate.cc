@@ -12,7 +12,7 @@
 #include "migrate/migration_service.h"
 #include "server/blocking.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // D12: the SYNC reply's rendezvous; the job may end before the connection has parked (an empty slot).
@@ -82,4 +82,4 @@ void RunFlushSlots(ExecContext& ctx, const std::vector<cluster::SlotRange>& slot
   ctx.reply.SimpleString("OK");
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

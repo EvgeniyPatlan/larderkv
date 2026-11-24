@@ -7,7 +7,7 @@
 #include "types/oid_allocator.h"
 #include "types/set_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct SetAlgebraTest : ::testing::Test {
@@ -56,4 +56,4 @@ TEST_F(SetAlgebraTest, InterCardHonoursTheLimit) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

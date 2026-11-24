@@ -13,7 +13,7 @@
 #include "types/zset_algebra.h"
 #include "types/zset_query.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct AlgebraArgs {
@@ -151,4 +151,4 @@ void RegisterZsetAlgebraCommands(CommandRegistry& r) {
   r.Register({"zintercard", -3, kCmdReadOnly, 0, 0, 0, &ZInterCard});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

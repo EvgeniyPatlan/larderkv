@@ -12,7 +12,7 @@ extern "C" {
 #include "fpconv_dtoa.h"
 }
 
-namespace tideskv {
+namespace larderkv {
 
 std::string FormatScore(double v) {
   if (std::isnan(v)) return "nan";
@@ -55,4 +55,4 @@ bool ParseScore(std::string_view s, double* out) {
   return true;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

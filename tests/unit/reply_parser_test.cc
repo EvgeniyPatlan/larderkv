@@ -6,7 +6,7 @@
 
 #include "resp/reply_builder.h"
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 namespace {
 
 ReplyNode Parse(std::string_view s) {
@@ -69,4 +69,4 @@ TEST(ReplyParser, RejectsIncompleteOrTrailingInput) {
 }
 
 }  // namespace
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

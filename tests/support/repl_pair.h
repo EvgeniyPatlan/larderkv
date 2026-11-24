@@ -7,7 +7,7 @@
 #include "support/it_helpers.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // A master and one replica whose link is up (C16: shared by the WAIT and min-replicas ITs).
 struct ReplPairIT : ::testing::Test {
@@ -17,8 +17,8 @@ struct ReplPairIT : ::testing::Test {
     EXPECT_TRUE(WaitFor([&] { return InfoString(*c, "replication", "master_link_status") == "up"; },
                         std::chrono::seconds(10)));
   }
-  TestServer master{TIDESKV_SERVER_BIN};
-  TestServer replica{TIDESKV_SERVER_BIN};
+  TestServer master{LARDERKV_SERVER_BIN};
+  TestServer replica{LARDERKV_SERVER_BIN};
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

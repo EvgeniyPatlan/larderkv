@@ -4,7 +4,7 @@ from collections import OrderedDict
 
 from f1_matrix import FAMILIES, TYPE_FAMILIES
 
-SERVERS = (("tideskv", "TidesKV"), ("kvrocks", "Kvrocks"))
+SERVERS = (("larderkv", "LarderKV"), ("kvrocks", "Kvrocks"))
 STATUS_ORDER = ("same", "differs", "unsupported", "extra")
 TYPE_TITLES = {"streams": "Streams", "bitmaps": "Bitmaps", "hyperloglog": "HyperLogLog", "geo": "Geo", "pubsub": "Pub/Sub",
                "json": "JSON", "search": "Search", "bloom": "Bloom"}
@@ -168,7 +168,7 @@ def f1_items(matrix):
     type probes) where one server is `same` in every case and the other has undocumented differences (a documented
     absence is no pro). A type only one side accepts: a
     pro for that side, a con for the other."""
-    items = {"tideskv_pros": [], "tideskv_cons": [], "kvrocks_pros": [], "kvrocks_cons": []}
+    items = {"larderkv_pros": [], "larderkv_cons": [], "kvrocks_pros": [], "kvrocks_cons": []}
     servers = _servers(matrix)
     for srv, name in servers:
         for cause, e in _undocumented_causes(matrix, srv).items():

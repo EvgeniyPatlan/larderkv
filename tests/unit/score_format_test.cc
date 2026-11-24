@@ -8,7 +8,7 @@
 #include <string_view>
 #include <utility>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Expected texts from Redis 7.2.5 d2string (redis72-zset.md §0.8). If a row disagrees, confirm with
@@ -89,4 +89,4 @@ TEST(NormalizeScore, MinusZeroBecomesZero) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

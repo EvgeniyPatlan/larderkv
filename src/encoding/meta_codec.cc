@@ -2,7 +2,7 @@
 
 #include "common/coding.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 constexpr size_t kHeaderSize = 10;
@@ -95,4 +95,4 @@ bool RewriteMetaOid(std::string* encoded, uint64_t oid) {
   return true;
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

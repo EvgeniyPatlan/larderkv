@@ -4,7 +4,7 @@
 
 #include "types/collection.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kList = encoding::ValueType::kList;
@@ -55,4 +55,4 @@ Result<std::optional<PoppedFrom>> ListPopFirst(WriteTxn& txn, uint8_t db,
   return Out();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

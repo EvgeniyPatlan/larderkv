@@ -9,7 +9,7 @@
 //   zscore key: [db u8][slot u16][oid u64][score 8B sortable][member]
 // With the slotless layout (key_layout.h) the slot u16 is absent: `slot` arguments are ignored and decoded
 // slots are 0.
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 inline constexpr uint64_t kListInitialIndex = 1ULL << 63;
 inline constexpr size_t kSlottedObjectPrefixSize = 11;  // [db][slot][oid]
@@ -49,4 +49,4 @@ bool RewriteObjectOid(std::string* key, uint64_t oid);
 std::string EncodeListIndex(uint64_t index);
 bool DecodeListIndex(std::string_view field, uint64_t* index);
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

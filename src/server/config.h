@@ -11,7 +11,7 @@
 
 #include "common/status.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Defaults per spec §9.
 struct ConfigValues {
@@ -97,7 +97,7 @@ class Config {
 
   Status LoadFile(const std::string& path);                // Redis-style "name value" lines
   Status ApplyArgs(const std::vector<std::string>& args);  // {"--port", "7000", ...}
-  // Reads TIDESKV_REQUIREPASS (spec §9: secrets may come from the environment). Values are
+  // Reads LARDERKV_REQUIREPASS (spec §9: secrets may come from the environment). Values are
   // validated like the config file's; never logged. An empty variable counts as unset (fail-safe:
   // an unexpanded ${PASS} must never disable auth); its name is appended to *ignored if non-null.
   Status ApplyEnv(const std::function<const char*(const char*)>& getenv_fn,
@@ -122,4 +122,4 @@ class Config {
   std::string file_path_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

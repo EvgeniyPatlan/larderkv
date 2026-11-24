@@ -4,7 +4,7 @@
 
 #include "support/command_harness.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string ErrorFor(const Status& st) {
@@ -35,4 +35,4 @@ TEST(ReplyUtil, MessageHelpers) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

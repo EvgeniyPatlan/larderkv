@@ -9,7 +9,7 @@
 #include "repl/resp_conn.h"
 #include "repl/socket_io.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using namespace std::chrono_literals;
@@ -57,4 +57,4 @@ Result<std::unique_ptr<MigrationTransport>> ConnectResp(const std::string& host,
   return std::unique_ptr<MigrationTransport>(std::make_unique<RespTransport>(std::move(fd).value(), timeout));
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

@@ -11,7 +11,7 @@
 // SINTER/SUNION/SDIFF, their STORE variants and SINTERCARD (Redis 7.2 t_set.c semantics).
 // Every key is type-checked before anything is computed: one live non-set key answers
 // UserError(kErrWrongType) even if an earlier key is missing. Missing keys are empty sets.
-namespace tideskv {
+namespace larderkv {
 
 enum class SetOp : uint8_t { kInter, kUnion, kDiff };
 
@@ -26,4 +26,4 @@ Result<int64_t> SetCombineStore(WriteTxn& txn, OidAllocator& oids, uint8_t db, S
 Result<int64_t> SetInterCard(ReadView& view, uint8_t db, const std::vector<std::string_view>& keys,
                              uint64_t limit, int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

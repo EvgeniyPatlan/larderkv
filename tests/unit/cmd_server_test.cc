@@ -7,7 +7,7 @@
 #include "support/command_harness.h"
 #include "support/temp_dir.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -40,7 +40,7 @@ TEST(FormatInfo, AllSectionsByDefault) {
   const std::string info = FormatInfo(SampleStats(), {});
   for (const char* needle : {"# Server\r\n",
                              "redis_version:7.2.0\r\n",
-                             "tideskv_version:0.1.0\r\n",
+                             "larderkv_version:0.1.0\r\n",
                              "tcp_port:6666\r\n",
                              "uptime_in_days:1\r\n",
                              "# Clients\r\n",
@@ -152,11 +152,11 @@ TEST(ConfigCmd, RewritePermissionErrorDoesntExposePathes) {
   // Skip if running as root (permissions are ignored)
   if (::geteuid() == 0) GTEST_SKIP();
 
-  TempDir temp("tideskv-rewrite-test");
+  TempDir temp("larderkv-rewrite-test");
   CommandHarness h;
 
   // Create a config file
-  std::string config_path = (temp.path() / "tideskv.conf").string();
+  std::string config_path = (temp.path() / "larderkv.conf").string();
   std::ofstream cf(config_path);
   cf << "port 6666\n";
   cf.close();
@@ -391,4 +391,4 @@ TEST(FormatInfo, ClusterSectionPrecedesKeyspace) {  // server.c:6214-6220, 5479
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

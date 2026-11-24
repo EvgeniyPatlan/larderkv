@@ -17,8 +17,8 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/scripting/scripting_test.go; changes are marked "tideskv:".
-// tideskv: the cluster subtests of TestEvalScriptFlags (no-cluster, allow-cross-slot-keys, mixed use) live here,
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/scripting/scripting_test.go; changes are marked "larderkv:".
+// larderkv: the cluster subtests of TestEvalScriptFlags (no-cluster, allow-cross-slot-keys, mixed use) live here,
 // in TestEvalScriptFlagsCluster with its own standalone server, and with them the declared-key stub
 // TestEvalScriptInStrictMode, so scripting_test.go stays under 800 lines.
 
@@ -31,7 +31,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestEvalScriptFlagsCluster(t *testing.T) {
@@ -42,7 +42,7 @@ func TestEvalScriptFlagsCluster(t *testing.T) {
 	rdb := srv.NewClient()
 	defer func() { require.NoError(t, rdb.Close()) }()
 
-	// tideskv: Redis 7.2 errors carry no "<sha>: " prefix before the cluster-script messages, so the "ERR .* " regexps become "ERR " (M7a D15)
+	// larderkv: Redis 7.2 errors carry no "<sha>: " prefix before the cluster-script messages, so the "ERR .* " regexps become "ERR " (M7a D15)
 	srv0 := util.StartServer(t, map[string]string{"cluster-enabled": "yes"})
 	rdb0 := srv0.NewClient()
 	defer func() { require.NoError(t, rdb0.Close()) }()
@@ -137,7 +137,7 @@ func TestEvalScriptFlagsCluster(t *testing.T) {
 			`#!lua flags=allow-cross-slot-keys
 		local key = redis.call('get', KEY[1]);
 		return redis.call('get', KEY[2]);`, "2", "bar", "test")
-		// tideskv: Redis 7.2 routes the declared KEYS at EVAL and answers its generic CROSSSLOT text (M7a D14/D15)
+		// larderkv: Redis 7.2 routes the declared KEYS at EVAL and answers its generic CROSSSLOT text (M7a D14/D15)
 		require.EqualError(t, r.Err(), "CROSSSLOT Keys in request don't hash to the same slot")
 	})
 
@@ -182,6 +182,6 @@ func TestEvalScriptFlagsCluster(t *testing.T) {
 
 func TestEvalScriptInStrictMode(t *testing.T) {
 	t.Run("Accessing undeclared keys in strict mode", func(t *testing.T) {
-		t.Skip("tideskv: lua-strict-key-accessing is a Kvrocks-only config with Kvrocks-only semantics")
+		t.Skip("larderkv: lua-strict-key-accessing is a Kvrocks-only config with Kvrocks-only semantics")
 	})
 }

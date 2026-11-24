@@ -10,8 +10,8 @@
 #include "migrate/migration_service.h"
 #include "repl/replication.h"
 
-// Kvrocks parse and texts (cmd_cluster.cc:48-61, cluster.cc:348-404); IMPORTDATA is TidesKV's (D3).
-namespace tideskv {
+// Kvrocks parse and texts (cmd_cluster.cc:48-61, cluster.cc:348-404); IMPORTDATA is LarderKV's (D3).
+namespace larderkv {
 namespace {
 
 constexpr int64_t kImportStart = 0;
@@ -81,4 +81,4 @@ void ClusterImportData(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.SimpleString("OK");
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

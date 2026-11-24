@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/integration/rsid/rsid_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/integration/rsid/rsid_test.go; changes are marked "larderkv:".
 
 package rsid
 
@@ -27,13 +27,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestRSIDMasterAndReplicaYes(t *testing.T) {
 	ctx := context.Background()
 
-	srvA := util.StartServer(t, map[string]string{}) // tideskv: one protocol, no use-rsid-psync
+	srvA := util.StartServer(t, map[string]string{}) // larderkv: one protocol, no use-rsid-psync
 	defer func() { srvA.Close() }()
 	rdbA := srvA.NewClient()
 	defer func() { require.NoError(t, rdbA.Close()) }()
@@ -50,15 +50,15 @@ func TestRSIDMasterAndReplicaYes(t *testing.T) {
 		util.SlaveOf(t, rdbA, srvB)
 		util.WaitForSync(t, rdbA)
 		require.Equal(t, "1", util.FindInfoEntry(rdbB, "sync_full"))
-		// tideskv: the stream continues on the full-sync link; Kvrocks reconnects with a PSYNC
+		// larderkv: the stream continues on the full-sync link; Kvrocks reconnects with a PSYNC
 		require.Equal(t, "0", util.FindInfoEntry(rdbB, "sync_partial_ok"))
 		require.Equal(t, "", rdbA.Get(ctx, "a").Val())
 		require.Equal(t, "d", rdbA.Get(ctx, "c").Val())
 	})
-	// tideskv: the chained-replication subtests need a replica that serves PSYNC; TidesKV has none (M6a F8)
+	// larderkv: the chained-replication subtests need a replica that serves PSYNC; LarderKV has none (M6a F8)
 }
 
-// tideskv: not in Kvrocks. An old master that wrote after the split is fully resynced by the new one.
+// larderkv: not in Kvrocks. An old master that wrote after the split is fully resynced by the new one.
 func TestDivergentOldMasterIsFullySynced(t *testing.T) {
 	ctx := context.Background()
 	srvA := util.StartServer(t, map[string]string{})

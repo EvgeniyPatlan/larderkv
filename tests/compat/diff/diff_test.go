@@ -9,23 +9,23 @@ import (
 	"strings"
 	"testing"
 
-	"tideskv.local/compat/util"
+	"larderkv.local/compat/util"
 )
 
 func seeds(t *testing.T) []int64 {
-	spec := os.Getenv("TIDESKV_DIFF_SEEDS")
+	spec := os.Getenv("LARDERKV_DIFF_SEEDS")
 	if spec == "" {
 		spec = "1-5"
 	}
 	lo, hi, found := strings.Cut(spec, "-")
 	a, err := strconv.ParseInt(lo, 10, 64)
 	if err != nil {
-		t.Fatalf("bad TIDESKV_DIFF_SEEDS %q", spec)
+		t.Fatalf("bad LARDERKV_DIFF_SEEDS %q", spec)
 	}
 	b := a
 	if found {
 		if b, err = strconv.ParseInt(hi, 10, 64); err != nil {
-			t.Fatalf("bad TIDESKV_DIFF_SEEDS %q", spec)
+			t.Fatalf("bad LARDERKV_DIFF_SEEDS %q", spec)
 		}
 	}
 	var out []int64
@@ -36,7 +36,7 @@ func seeds(t *testing.T) []int64 {
 }
 
 func ops() int {
-	if n, err := strconv.Atoi(os.Getenv("TIDESKV_DIFF_OPS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("LARDERKV_DIFF_OPS")); err == nil && n > 0 {
 		return n
 	}
 	return 3000
@@ -51,12 +51,12 @@ func mustDial(t *testing.T, addr string) *Conn {
 }
 
 func TestDifferential(t *testing.T) {
-	ref := os.Getenv("TIDESKV_REF_ADDR")
+	ref := os.Getenv("LARDERKV_REF_ADDR")
 	if ref == "" {
-		if os.Getenv("TIDESKV_DIFF_REQUIRED") != "" {
-			t.Fatal("TIDESKV_DIFF_REQUIRED is set but TIDESKV_REF_ADDR is empty: no Redis 7.2 reference to diff against")
+		if os.Getenv("LARDERKV_DIFF_REQUIRED") != "" {
+			t.Fatal("LARDERKV_DIFF_REQUIRED is set but LARDERKV_REF_ADDR is empty: no Redis 7.2 reference to diff against")
 		}
-		t.Skip("set TIDESKV_REF_ADDR to a Redis 7.2 server (scripts/compat.sh --diff does this)")
+		t.Skip("set LARDERKV_REF_ADDR to a Redis 7.2 server (scripts/compat.sh --diff does this)")
 	}
 	refConn := mustDial(t, ref)
 	info, err := refConn.Do("INFO", "server")
@@ -81,7 +81,7 @@ func runSeed(t *testing.T, seed int64, ours, ref string) {
 		}
 	}
 	if seed%2 == 1 { // odd seeds run the whole stream in RESP3
-		for name, c := range map[string]*Conn{"tideskv": a, "redis": b} {
+		for name, c := range map[string]*Conn{"larderkv": a, "redis": b} {
 			r, err := c.Do("HELLO", "3") // its contents (server info) differ by design; its kind must not
 			if err != nil {
 				t.Fatal(err)
@@ -99,15 +99,15 @@ func runSeed(t *testing.T, seed int64, ours, ref string) {
 		ra, rawA, errA := a.DoRaw(cmd...)
 		rb, rawB, errB := b.DoRaw(cmd...)
 		if errA != nil || errB != nil {
-			t.Fatalf("seed %d step %d: transport error\ntideskv: %v\nredis:   %v\nlast commands:\n  %s", seed, step,
+			t.Fatalf("seed %d step %d: transport error\nlarderkv: %v\nredis:   %v\nlast commands:\n  %s", seed, step,
 				errA, errB, lastCommands(history))
 		}
 		if !sameReply(norm, ra, rb, rawA, rawB) {
-			t.Fatalf("seed %d step %d diverged\ncommand: %s\ntideskv: %s (wire %q)\nredis:   %s (wire %q)\n"+
+			t.Fatalf("seed %d step %d diverged\ncommand: %s\nlarderkv: %s (wire %q)\nredis:   %s (wire %q)\n"+
 				"last commands:\n  %s", seed, step, history[len(history)-1], ra, rawA, rb, rawB, lastCommands(history))
 		}
 	}
-	for name, c := range map[string]*Conn{"tideskv": a, "redis": b} {
+	for name, c := range map[string]*Conn{"larderkv": a, "redis": b} {
 		if err := c.AssertDrained(); err != nil {
 			t.Fatalf("seed %d: %s: %v\nlast commands:\n  %s", seed, name, err, lastCommands(history))
 		}
@@ -124,13 +124,13 @@ func checkDigest(t *testing.T, seed int64, ours, ref string, history []string) {
 	ra, rawA, errA := a.DoRaw("DEBUG", "DIGEST")
 	rb, rawB, errB := b.DoRaw("DEBUG", "DIGEST")
 	if errA != nil || errB != nil {
-		t.Fatalf("seed %d: DEBUG DIGEST transport error\ntideskv: %v\nredis:   %v", seed, errA, errB)
+		t.Fatalf("seed %d: DEBUG DIGEST transport error\nlarderkv: %v\nredis:   %v", seed, errA, errB)
 	}
 	if rb.Kind == '-' {
 		t.Fatalf("seed %d: the reference refused DEBUG DIGEST (%s): start it with --enable-debug-command yes", seed, rb)
 	}
 	if !bytes.Equal(rawA, rawB) {
-		t.Fatalf("seed %d: every reply matched but DEBUG DIGEST differs\ntideskv: %s\nredis:   %s\nlast commands:\n  %s",
+		t.Fatalf("seed %d: every reply matched but DEBUG DIGEST differs\nlarderkv: %s\nredis:   %s\nlast commands:\n  %s",
 			seed, ra, rb, lastCommands(history))
 	}
 	t.Logf("seed %d: DEBUG DIGEST %s on both", seed, ra)

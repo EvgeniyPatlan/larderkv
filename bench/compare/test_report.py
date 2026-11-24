@@ -14,10 +14,10 @@ SETGET = os.path.join(HERE, "testdata", "memtier-setget.json")
 COMMAND = os.path.join(HERE, "testdata", "memtier-command.json")
 
 
-def make_run(root, servers=("tideskv", "kvrocks"), levels=("relaxed", "strict"),
+def make_run(root, servers=("larderkv", "kvrocks"), levels=("relaxed", "strict"),
              workloads=("W1", "W2", "W3", "W4", "W5", "W6")):
     with open(os.path.join(root, "meta.json"), "w") as f:
-        json.dump({"tideskv_sha": "abc1234", "kvrocks_image": "apache/kvrocks:2.17.0",
+        json.dump({"larderkv_sha": "abc1234", "kvrocks_image": "apache/kvrocks:2.17.0",
                    "memtier_image": "redislabs/memtier_benchmark:2.1.4", "size": "quick",
                    "relaxed_mode": "none", "warmup_s": 10, "duration_s": 30,
                    "server_cpus": "0-3", "server_mem": "8g", "host": "test", "started_utc": "t"}, f)
@@ -97,7 +97,7 @@ class CollectRenderTest(unittest.TestCase):
     def test_status_text_marks_err(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            with open(os.path.join(t, "tideskv", "relaxed", "W3.status"), "w") as f:
+            with open(os.path.join(t, "larderkv", "relaxed", "W3.status"), "w") as f:
                 f.write("probe: WRONGTYPE Operation against a key\n")
             bad = [c for c in report.collect(t) if c["error"]]
             self.assertEqual(bad[0]["error"], "probe: WRONGTYPE Operation against a key")
@@ -105,7 +105,7 @@ class CollectRenderTest(unittest.TestCase):
     def test_zero_count_marks_err(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            p = os.path.join(t, "tideskv", "relaxed", "W1.json")
+            p = os.path.join(t, "larderkv", "relaxed", "W1.json")
             with open(p) as f:
                 d = json.load(f)
             d["ALL STATS"]["Totals"]["Count"] = 0
@@ -120,9 +120,9 @@ class CollectRenderTest(unittest.TestCase):
             os.remove(os.path.join(t, "kvrocks", "strict", "W4.json"))
             meta, cells, disks, configs = report.load(t)
             md = report.render(meta, cells, disks, configs)
-            self.assertIn("## Relaxed durability (TidesKV `sync-mode none` vs Kvrocks `rocksdb.write_options.sync no`)", md)
-            self.assertIn("## Strict durability (TidesKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)", md)
-            self.assertIn("| W | TidesKV ops/s | Kvrocks ops/s | ratio | TidesKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms |", md)
+            self.assertIn("## Relaxed durability (LarderKV `sync-mode none` vs Kvrocks `rocksdb.write_options.sync no`)", md)
+            self.assertIn("## Strict durability (LarderKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)", md)
+            self.assertIn("| W | LarderKV ops/s | Kvrocks ops/s | ratio | LarderKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms |", md)
             self.assertIn("| W1 | 138764 | 138764 | 1.00 | 0.015 / 0.039 / 0.135 | 0.015 / 0.039 / 0.135 |", md)
             self.assertIn("| W4 | 139936 | ERR | – | 0.015 / 0.031 / 0.119 | ERR |", md)
             self.assertIn("## Fairness", md)
@@ -140,13 +140,13 @@ class CollectRenderTest(unittest.TestCase):
     def test_exit_status_one_when_any_cell_err(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            os.remove(os.path.join(t, "tideskv", "strict", "W6.json"))
+            os.remove(os.path.join(t, "larderkv", "strict", "W6.json"))
             self.assertEqual(report.main([t]), 1)
             self.assertTrue(os.path.exists(os.path.join(t, "report.md")))  # partial report still written
 
     def test_partial_run_with_one_server(self):
         with tempfile.TemporaryDirectory() as t:
-            make_run(t, servers=("tideskv",))
+            make_run(t, servers=("larderkv",))
             cells = report.collect(t)
             self.assertEqual(len([c for c in cells if c["error"] == "not run"]), 12)
 
@@ -154,7 +154,7 @@ class CollectRenderTest(unittest.TestCase):
 class FailedServerTest(unittest.TestCase):
     def test_failed_server_shows_reason_and_log_tail(self):
         with tempfile.TemporaryDirectory() as t:
-            make_run(t, servers=("tideskv",))
+            make_run(t, servers=("larderkv",))
             os.makedirs(os.path.join(t, "kvrocks"))
             with open(os.path.join(t, "kvrocks", "run.failed"), "w") as f:
                 f.write("parity: kvrocks workers is [8], expected [4]\n")
@@ -175,13 +175,13 @@ class RobustnessTest(unittest.TestCase):
         with open(os.path.join(t, *rel.split("/")), "w") as f:
             f.write(text)
 
-    def _cell(self, cells, server="tideskv", level="relaxed", w="W1"):
+    def _cell(self, cells, server="larderkv", level="relaxed", w="W1"):
         return [c for c in cells if (c["server"], c["level"], c["workload"]) == (server, level, w)][0]
 
     def test_empty_stats_file_keeps_ops_and_dashes(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/relaxed/W1.stats.jsonl", "")
+            self._write(t, "larderkv/relaxed/W1.stats.jsonl", "")
             c = self._cell(report.collect(t))
             self.assertIsNone(c["error"])
             self.assertIsNone(c["cpu_us_per_op"])
@@ -191,7 +191,7 @@ class RobustnessTest(unittest.TestCase):
     def test_truncated_stats_line_is_skipped(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/relaxed/W1.stats.jsonl",
+            self._write(t, "larderkv/relaxed/W1.stats.jsonl",
                         '{"CPUPerc":"200.00%","MemUsage":"2GiB / 8GiB"}\n{"CPUPerc":"15')
             c = self._cell(report.collect(t))
             self.assertIsNone(c["error"])
@@ -201,7 +201,7 @@ class RobustnessTest(unittest.TestCase):
     def test_dashes_in_stats_leave_dashes(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/relaxed/W1.stats.jsonl", '{"CPUPerc":"--","MemUsage":"-- / --"}\n')
+            self._write(t, "larderkv/relaxed/W1.stats.jsonl", '{"CPUPerc":"--","MemUsage":"-- / --"}\n')
             c = self._cell(report.collect(t))
             self.assertIsNone(c["error"])
             self.assertIsNone(c["cpu_us_per_op"])
@@ -211,7 +211,7 @@ class RobustnessTest(unittest.TestCase):
     def test_empty_status_is_error(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/relaxed/W1.status", "\n")
+            self._write(t, "larderkv/relaxed/W1.status", "\n")
             c = self._cell(report.collect(t))
             self.assertEqual(c["error"], "empty status")
             self.assertEqual(report.main([t]), 1)
@@ -222,7 +222,7 @@ class RobustnessTest(unittest.TestCase):
         for body in ("[]", "42", "{}", '{"ALL STATS": []}'):
             with tempfile.TemporaryDirectory() as t:
                 make_run(t)
-                self._write(t, "tideskv/relaxed/W1.json", body)
+                self._write(t, "larderkv/relaxed/W1.json", body)
                 c = self._cell(report.collect(t))
                 self.assertTrue(c["error"].startswith("unreadable memtier result: "), body)
                 self.assertEqual(report.main([t]), 1)
@@ -230,7 +230,7 @@ class RobustnessTest(unittest.TestCase):
     def test_bad_del_json_leaves_none(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/relaxed/W6-del.json", "{not json")
+            self._write(t, "larderkv/relaxed/W6-del.json", "{not json")
             c = self._cell(report.collect(t), w="W6")
             self.assertIsNone(c["error"])
             self.assertIsNone(c["del_ops"])
@@ -256,12 +256,12 @@ class RobustnessTest(unittest.TestCase):
     def test_bad_and_missing_disk_rows(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            self._write(t, "tideskv/disk.json", "{bad")
+            self._write(t, "larderkv/disk.json", "{bad")
             os.remove(os.path.join(t, "kvrocks", "disk.json"))
             self.assertEqual(report.main([t]), 0)
             with open(os.path.join(t, "report.md")) as f:
                 md = f.read()
-            self.assertIn("| TidesKV | unreadable |", md)
+            self.assertIn("| LarderKV | unreadable |", md)
             self.assertIn("| Kvrocks | not run |", md)
 
     def test_non_finite_or_wrong_typed_memtier_numbers_are_error(self):
@@ -269,7 +269,7 @@ class RobustnessTest(unittest.TestCase):
                          ("Ops/sec", float("nan")), ("Count", "x"), ("Count", float("inf"))):
             with tempfile.TemporaryDirectory() as t:
                 make_run(t)
-                p = os.path.join(t, "tideskv", "relaxed", "W1.json")
+                p = os.path.join(t, "larderkv", "relaxed", "W1.json")
                 with open(p) as f:
                     d = json.load(f)
                 d["ALL STATS"]["Totals"][key] = val
@@ -280,7 +280,7 @@ class RobustnessTest(unittest.TestCase):
                 self.assertEqual(report.main([t]), 1)
         with tempfile.TemporaryDirectory() as t:  # bad DEL ops leaves del_ops None
             make_run(t)
-            p = os.path.join(t, "tideskv", "relaxed", "W6-del.json")
+            p = os.path.join(t, "larderkv", "relaxed", "W6-del.json")
             with open(p) as f:
                 d = json.load(f)
             d["ALL STATS"]["Totals"]["Ops/sec"] = "x"
@@ -295,15 +295,15 @@ class RobustnessTest(unittest.TestCase):
                      '{"after_load_bytes":1,"end_bytes":1e999,"load_seconds":1,"logical_bytes":1e-999}'):
             with tempfile.TemporaryDirectory() as t:
                 make_run(t)
-                self._write(t, "tideskv/disk.json", body)
+                self._write(t, "larderkv/disk.json", body)
                 self.assertEqual(report.main([t]), 0, body)
                 with open(os.path.join(t, "report.md")) as f:
-                    self.assertIn("| TidesKV | unreadable |", f.read())
+                    self.assertIn("| LarderKV | unreadable |", f.read())
 
     def test_non_utf8_status_config_meta_do_not_crash(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            for rel in ("tideskv/relaxed/W1.status", "tideskv/config.txt", "meta.json"):
+            for rel in ("larderkv/relaxed/W1.status", "larderkv/config.txt", "meta.json"):
                 with open(os.path.join(t, *rel.split("/")), "wb") as f:
                     f.write(b"\x00\xff\xfe")
             self.assertEqual(report.main([t]), 1)
@@ -347,19 +347,19 @@ class DiskBytesTest(unittest.TestCase):
     def test_disk_bytes_per_op(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.io", "1800000\n")
-            _write(t, "tideskv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.io", "1800000\n")
+            _write(t, "larderkv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertAlmostEqual(c["disk_bytes_per_op"], 100.0)
             self.assertIsNone(c["compaction_bytes_per_op"])
 
     def test_compaction_bytes_per_op(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
-            shutil.copy(PERSIST0, os.path.join(t, "tideskv/relaxed/W1.info0"))
-            shutil.copy(PERSIST1, os.path.join(t, "tideskv/relaxed/W1.info1"))
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
+            shutil.copy(PERSIST0, os.path.join(t, "larderkv/relaxed/W1.info0"))
+            shutil.copy(PERSIST1, os.path.join(t, "larderkv/relaxed/W1.info1"))
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertAlmostEqual(c["compaction_bytes_per_op"], 50.0)  # (600000 meta + 300000 subkey + 0 zscore) / 18000
             k = _cellof(report.collect(t), "kvrocks", "relaxed", "W1")
             self.assertIsNone(k["compaction_bytes_per_op"])
@@ -367,10 +367,10 @@ class DiskBytesTest(unittest.TestCase):
     def test_empty_info0_is_none_not_the_cumulative_value(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
-            _write(t, "tideskv/relaxed/W1.info0", "")
-            shutil.copy(PERSIST1, os.path.join(t, "tideskv/relaxed/W1.info1"))
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.json", open(SETGET).read().replace("416298", "18000"))
+            _write(t, "larderkv/relaxed/W1.info0", "")
+            shutil.copy(PERSIST1, os.path.join(t, "larderkv/relaxed/W1.info1"))
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertIsNone(c["compaction_bytes_per_op"])
 
     def test_old_run_without_io_files_renders(self):
@@ -381,16 +381,16 @@ class DiskBytesTest(unittest.TestCase):
                 self.assertIsNone(c["disk_bytes_per_op"])
                 self.assertIsNone(c["compaction_bytes_per_op"])
             md = report.render(meta, cells, disks, configs)
-            self.assertIn("TidesKV disk B/op | Kvrocks disk B/op | TidesKV compaction B/op", md)
+            self.assertIn("LarderKV disk B/op | Kvrocks disk B/op | LarderKV compaction B/op", md)
             self.assertEqual(report.main([t]), 0)
 
     def test_garbage_io_and_info_are_none(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.io", "junk\n")
-            _write(t, "tideskv/relaxed/W1.info0", "x\n")
-            _write(t, "tideskv/relaxed/W1.info1", "y\n")
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.io", "junk\n")
+            _write(t, "larderkv/relaxed/W1.info0", "x\n")
+            _write(t, "larderkv/relaxed/W1.info1", "y\n")
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertIsNone(c["disk_bytes_per_op"])
             self.assertIsNone(c["compaction_bytes_per_op"])
 
@@ -399,29 +399,29 @@ class FinalFixTest(unittest.TestCase):
     def test_cpu_from_cgroup_delta_wins_over_stats(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.cpu", "9000000\n")  # usage_usec over the timed run
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.cpu", "9000000\n")  # usage_usec over the timed run
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertAlmostEqual(c["cpu_us_per_op"], 9000000 / 416298.0)
             self.assertEqual(c["mem_peak_bytes"], 2 << 30)  # memory still comes from docker stats
 
     def test_bad_cpu_file_falls_back_to_stats(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.cpu", "garbage\n")
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.cpu", "garbage\n")
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertAlmostEqual(c["cpu_us_per_op"], 200.0 / 100 * 3.0 * 1e6 / 416298)
 
     def test_settle_column_in_cpu_table(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W2.settle", "7\n")
+            _write(t, "larderkv/relaxed/W2.settle", "7\n")
             _write(t, "kvrocks/relaxed/W2.settle", "60 capped\n")
             meta, cells, disks, configs = report.load(t)
             c = _cellof(cells, "kvrocks", "relaxed", "W2")
             self.assertEqual((c["settle_s"], c["settle_capped"]), (60, True))
             md = report.render(meta, cells, disks, configs)
-            self.assertIn("| W | TidesKV CPU µs/op | Kvrocks CPU µs/op | TidesKV peak mem | Kvrocks peak mem "
-                          "| TidesKV settle s | Kvrocks settle s |", md)
+            self.assertIn("| W | LarderKV CPU µs/op | Kvrocks CPU µs/op | LarderKV peak mem | Kvrocks peak mem "
+                          "| LarderKV settle s | Kvrocks settle s |", md)
             self.assertIn("| 7 | ≥60 (cap) |", md)
             self.assertIn("| – | – |", md)  # cells without a .settle file
             self.assertEqual(report.main([t]), 0)  # a capped settle is not an error
@@ -429,15 +429,15 @@ class FinalFixTest(unittest.TestCase):
     def test_garbage_settle_is_dash(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/relaxed/W1.settle", "soon\n")
-            c = _cellof(report.collect(t), "tideskv", "relaxed", "W1")
+            _write(t, "larderkv/relaxed/W1.settle", "soon\n")
+            c = _cellof(report.collect(t), "larderkv", "relaxed", "W1")
             self.assertIsNone(c["settle_s"])
 
     def test_load_and_restart_settle_in_disk_table(self):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
-            _write(t, "tideskv/settle-load", "12\n")
-            _write(t, "tideskv/settle-restart", "600 capped\n")
+            _write(t, "larderkv/settle-load", "12\n")
+            _write(t, "larderkv/settle-restart", "600 capped\n")
             md = report.render(*report.load(t))
             self.assertIn("| settle after load | settle after restart |", md)
             self.assertIn("| 60s | 12 | ≥600 (cap) |", md)
@@ -446,11 +446,11 @@ class FinalFixTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             make_run(t)
             _set_meta(t, w6_del_target_per_s=20, w6_del_clients=20)
-            _del_ops(t, "tideskv", "relaxed", 4.13)
+            _del_ops(t, "larderkv", "relaxed", 4.13)
             _del_ops(t, "kvrocks", "relaxed", 19.6)
             md = report.render(*report.load(t))
-            self.assertIn("W6 delete traffic (target 20 DEL/s over 20 connections): TidesKV 4.1, Kvrocks 19.6 DEL/s.", md)
-            self.assertIn("Note: TidesKV relaxed W6 reached 4.1 of the 20 DEL/s target (21%)", md)
+            self.assertIn("W6 delete traffic (target 20 DEL/s over 20 connections): LarderKV 4.1, Kvrocks 19.6 DEL/s.", md)
+            self.assertIn("Note: LarderKV relaxed W6 reached 4.1 of the 20 DEL/s target (21%)", md)
             self.assertNotIn("Note: Kvrocks relaxed W6", md)
             self.assertEqual(report.main([t]), 0)  # a shortfall is a note, not an ERR
 
@@ -473,13 +473,13 @@ class FinalFixTest(unittest.TestCase):
 import report_w7  # noqa: E402
 
 W7 = os.path.join(HERE, "testdata", "w7")
-W7_SERVERS = ("tideskv", "kvrocks", "kvrocks-blob")
+W7_SERVERS = ("larderkv", "kvrocks", "kvrocks-blob")
 W7_PHASES = ("R1", "R4", "R32", "R32w16", "M32")
 
 
 def make_w7_run(root, servers=W7_SERVERS, phases=W7_PHASES, client_cpu="200.00%", fio_status="ok"):
     with open(os.path.join(root, "meta.json"), "w") as f:
-        json.dump({"tideskv_sha": "abc1234", "kvrocks_image": "apache/kvrocks:2.17.0",
+        json.dump({"larderkv_sha": "abc1234", "kvrocks_image": "apache/kvrocks:2.17.0",
                    "memtier_image": "redislabs/memtier_benchmark:2.1.4", "size": "large", "relaxed_mode": "none",
                    "warmup_s": 60, "duration_s": 180, "server_cpus": "0-3", "server_mem": "4g", "threads": 8,
                    "clients": 4, "client_cpus": "8-11", "client_cpu_count": 4, "w7_keys": 131072,
@@ -585,7 +585,7 @@ class W7ReportTest(unittest.TestCase):
             self.assertAlmostEqual(c["client_cpu_pct"], 50.0)
             self.assertFalse(c["client_bound"])
             self.assertIsNone(_w7(cells, "kvrocks", "R32")["write_amp"])  # write amp is M32's
-            self.assertIsNone(_w7(cells, "tideskv", "M32")["data_hit_pct"])  # a Kvrocks counter
+            self.assertIsNone(_w7(cells, "larderkv", "M32")["data_hit_pct"])  # a Kvrocks counter
 
     def test_render_w7_tables_and_fio(self):
         with tempfile.TemporaryDirectory() as t:
@@ -597,12 +597,12 @@ class W7ReportTest(unittest.TestCase):
             self.assertNotIn("## Relaxed durability", md)
             self.assertIn("| Server | Phase | GET/s | SET/s | GET p50 / p99 / p99.9 ms | SET p99 ms | CPU µs/op "
                           "| peak mem | client CPU | settle s |", md)
-            self.assertIn("| TidesKV | M32 | 13498 | 1500 | ", md)
+            self.assertIn("| LarderKV | M32 | 13498 | 1500 | ", md)
             self.assertIn("| 10.24 | 200.0 | 3.50 GiB | 50% | 5 |", md)
             self.assertIn("| Kvrocks+BlobDB | R32 (workers 16) | 13498 |", md)
             self.assertIn("| write amp | write amp incl. settle | aqu-sz | r_await ms | Kvrocks data-block hit % |", md)
             self.assertIn("| Kvrocks | M32 | nvme0n1 | 4423.1 | 786.6 | 1.25 | 2.00 | 2.50 | 4.00 | 2.50 | 25.0 |", md)
-            self.assertIn("| TidesKV | R32 | nvme0n1 | 4423.1 | 786.6 | 1.25 | – | – | 4.00 | 2.50 | – |", md)
+            self.assertIn("| LarderKV | R32 | nvme0n1 | 4423.1 | 786.6 | 1.25 | – | – | 4.00 | 2.50 | – |", md)
             # BlobDB values bypass the block cache: no data-block hit rate for it
             self.assertIn("| Kvrocks+BlobDB | M32 | nvme0n1 | 4423.1 | 786.6 | 1.25 | 2.00 | 2.50 | 4.00 | 2.50 "
                           "| – (index only) |", md)
@@ -618,7 +618,7 @@ class W7ReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             make_w7_run(t, client_cpu="360.00%")
             meta, _, _, _ = report.load(t)
-            c = _w7(report_w7.collect(t, meta), "tideskv", "R32")
+            c = _w7(report_w7.collect(t, meta), "larderkv", "R32")
             self.assertAlmostEqual(c["client_cpu_pct"], 90.0)
             self.assertTrue(c["client_bound"])
             md = report_w7.render(meta, [c], {}, {}, {})
@@ -636,7 +636,7 @@ class W7ReportTest(unittest.TestCase):
 
     def test_failed_server_is_not_run(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv", "kvrocks"))
+            make_w7_run(t, servers=("larderkv", "kvrocks"))
             os.makedirs(os.path.join(t, "kvrocks-blob"))
             with open(os.path.join(t, "kvrocks-blob", "run.failed"), "w") as f:
                 f.write("load failed or the load check did not pass; see kvrocks-blob/load/\n")
@@ -659,14 +659,14 @@ class W7ReportTest(unittest.TestCase):
 
     def test_garbage_measurement_files_leave_dashes(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("R1",))
-            d = os.path.join(t, "tideskv", "large")
+            make_w7_run(t, servers=("larderkv",), phases=("R1",))
+            d = os.path.join(t, "larderkv", "large")
             for ext, text in (("io1", "garbage\n"), ("diskstats", "T x\n1 2\n"), ("client.jsonl", "{bad")):
                 with open(os.path.join(d, "R1." + ext), "w") as f:
                     f.write(text)
             os.remove(os.path.join(d, "R1.io0"))
             meta, _, _, _ = report.load(t)
-            c = _w7(report_w7.collect(t, meta), "tideskv", "R1")
+            c = _w7(report_w7.collect(t, meta), "larderkv", "R1")
             self.assertIsNone(c["error"])
             self.assertIsNone(c["read_mbs"])
             self.assertIsNone(c["aqu_sz"])
@@ -675,32 +675,32 @@ class W7ReportTest(unittest.TestCase):
 
     def test_write_amp_counts_writeback_after_the_window(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("M32",))
-            d = os.path.join(t, "tideskv", "large")
+            make_w7_run(t, servers=("larderkv",), phases=("M32",))
+            d = os.path.join(t, "larderkv", "large")
             with open(os.path.join(W7, "M32.io1")) as f:
                 text = f.read()
             # another 45015 x 256 KiB written back once the host synced
             with open(os.path.join(d, "M32.io1s"), "w") as f:
                 f.write(text.replace("wbytes=24100824320", "wbytes=35901236480"))
             meta, _, _, _ = report.load(t)
-            c = _w7(report_w7.collect(t, meta), "tideskv", "M32")
+            c = _w7(report_w7.collect(t, meta), "larderkv", "M32")
             self.assertAlmostEqual(c["write_amp"], 3.0)
             self.assertAlmostEqual(c["write_mbs"], 23600.82432 / 30.002)  # MB/s stays the window's
 
     def test_no_server_io_leaves_queue_blank(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("R1",))
-            shutil.copy(os.path.join(W7, "M32.io0"), os.path.join(t, "tideskv", "large", "R1.io1"))
+            make_w7_run(t, servers=("larderkv",), phases=("R1",))
+            shutil.copy(os.path.join(W7, "M32.io0"), os.path.join(t, "larderkv", "large", "R1.io1"))
             meta, _, _, _ = report.load(t)
-            c = _w7(report_w7.collect(t, meta), "tideskv", "R1")
+            c = _w7(report_w7.collect(t, meta), "larderkv", "R1")
             self.assertEqual((c["read_mbs"], c["reads_per_get"]), (0.0, 0.0))
             self.assertEqual((c["device"], c["aqu_sz"], c["r_await_ms"]), (None, None, None))
 
-    def _m32(self, t, server="tideskv"):
+    def _m32(self, t, server="larderkv"):
         meta, _, _, _ = report.load(t)
         return _w7(report_w7.collect(t, meta), server, "M32")
 
-    def _edit_memtier(self, t, fn, server="tideskv", phase="M32"):
+    def _edit_memtier(self, t, fn, server="larderkv", phase="M32"):
         p = os.path.join(t, server, "large", phase + ".json")
         with open(p) as f:
             d = json.load(f)
@@ -715,7 +715,7 @@ class W7ReportTest(unittest.TestCase):
 
     def test_set_error_replies_are_err(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("M32",))
+            make_w7_run(t, servers=("larderkv",), phases=("M32",))
             # one SET answered "-ERR ... No space left on device\r\n" instead of +OK
             self._edit_memtier(t, lambda s: s["Sets"]["Time-Serie"]["0"].update(
                 {"Bytes RX": s["Sets"]["Time-Serie"]["0"]["Bytes RX"] + 40}))
@@ -725,22 +725,22 @@ class W7ReportTest(unittest.TestCase):
             self.assertEqual(report.main([t]), 1)
             with open(os.path.join(t, "report.md")) as f:
                 md = f.read()
-            self.assertIn("| TidesKV | M32 | ERR |", md)
-            self.assertNotIn("| TidesKV | M32 | nvme0n1", md)
+            self.assertIn("| LarderKV | M32 | ERR |", md)
+            self.assertNotIn("| LarderKV | M32 | nvme0n1", md)
 
     def test_get_misses_and_short_replies_are_err(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("M32",))
+            make_w7_run(t, servers=("larderkv",), phases=("M32",))
             self._edit_memtier(t, lambda s: s["Gets"].update({"Misses/sec": 100.0}))
             self.assertIn("3000 GET misses", self._m32(t)["error"])
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("M32",))
+            make_w7_run(t, servers=("larderkv",), phases=("M32",))
             self._edit_memtier(t, lambda s: s["Gets"]["Time-Serie"]["0"].update({"Bytes RX": 0}))
             self.assertIn("GET replies average", self._m32(t)["error"])
 
     def test_missing_byte_counts_are_err(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("M32",))
+            make_w7_run(t, servers=("larderkv",), phases=("M32",))
             self._edit_memtier(t, lambda s: (s["Sets"].pop("Time-Serie"), s["Gets"].pop("Time-Serie")))
             err = self._m32(t)["error"]
             self.assertIn("no SET byte counts", err)
@@ -764,30 +764,30 @@ class W7ReportTest(unittest.TestCase):
 
     def test_eviction_warning_keeps_numbers_and_notes_it(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("R32",))
-            with open(os.path.join(t, "tideskv", "large", "R32.status"), "w") as f:
+            make_w7_run(t, servers=("larderkv",), phases=("R32",))
+            with open(os.path.join(t, "larderkv", "large", "R32.status"), "w") as f:
                 f.write("ok\nwarning: the data dir could not be dropped from the page cache\n")
             meta, _, _, _ = report.load(t)
-            c = _w7(report_w7.collect(t, meta), "tideskv", "R32")
+            c = _w7(report_w7.collect(t, meta), "larderkv", "R32")
             self.assertIsNone(c["error"])
             self.assertEqual(c["warnings"], ["warning: the data dir could not be dropped from the page cache"])
             md = report_w7.render(meta, [c], {}, {}, {})
-            self.assertIn("- TidesKV R32: warning: the data dir could not be dropped from the page cache", md)
+            self.assertIn("- LarderKV R32: warning: the data dir could not be dropped from the page cache", md)
 
     def test_cache_not_dropped_flag_at_full_size_only(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("R1", "R4", "R32"))
+            make_w7_run(t, servers=("larderkv",), phases=("R1", "R4", "R32"))
             for p in ("R1", "R4"):  # no reads from disk at all
-                shutil.copy(os.path.join(W7, "M32.io0"), os.path.join(t, "tideskv", "large", p + ".io1"))
+                shutil.copy(os.path.join(W7, "M32.io0"), os.path.join(t, "larderkv", "large", p + ".io1"))
             meta, _, _, _ = report.load(t)
             cells = report_w7.collect(t, meta)
-            self.assertEqual(_w7(cells, "tideskv", "R4")["warnings"],
+            self.assertEqual(_w7(cells, "larderkv", "R4")["warnings"],
                              ["cache not dropped? 0.00 disk reads per GET, expected about 0.75"])
-            self.assertEqual(_w7(cells, "tideskv", "R1")["warnings"], [])  # R1 is expected to be cached
-            self.assertEqual(_w7(cells, "tideskv", "R32")["warnings"], [])  # 1.25 reads per GET
+            self.assertEqual(_w7(cells, "larderkv", "R1")["warnings"], [])  # R1 is expected to be cached
+            self.assertEqual(_w7(cells, "larderkv", "R32")["warnings"], [])  # 1.25 reads per GET
             _set_meta(t, size="large-smoke")  # 128 MiB fits in memory: no flag
             meta, _, _, _ = report.load(t)
-            self.assertEqual(_w7(report_w7.collect(t, meta), "tideskv", "R4")["warnings"], [])
+            self.assertEqual(_w7(report_w7.collect(t, meta), "larderkv", "R4")["warnings"], [])
 
     def _disk(self, t, server, after, logical=32 << 30):
         with open(os.path.join(t, server, "disk.json"), "w") as f:
@@ -796,39 +796,39 @@ class W7ReportTest(unittest.TestCase):
     def test_compressed_values_are_noted(self):
         with tempfile.TemporaryDirectory() as t:
             make_w7_run(t, phases=("R1",))
-            self._disk(t, "tideskv", 12 << 30)  # 32 GiB loaded as 12 GiB: lz4 on memtier's random data
+            self._disk(t, "larderkv", 12 << 30)  # 32 GiB loaded as 12 GiB: lz4 on memtier's random data
             self._disk(t, "kvrocks", int(0.81 * (32 << 30)))  # above 0.8: no note
-            self.assertAlmostEqual(report_w7.stored_ratio(t, "tideskv"), 0.375)
+            self.assertAlmostEqual(report_w7.stored_ratio(t, "larderkv"), 0.375)
             self.assertIsNone(report_w7.stored_ratio(t, "nonexistent"))
             self.assertEqual(report.main([t]), 0)  # a note, not an ERR
             with open(os.path.join(t, "report.md")) as f:
                 md = f.read()
-            self.assertIn("Errors:\n- TidesKV: values compressed (2.7×): working-set ratios are understated", md)
+            self.assertIn("Errors:\n- LarderKV: values compressed (2.7×): working-set ratios are understated", md)
             self.assertNotIn("Kvrocks: values compressed", md)
 
     def test_cache_check_scales_with_compression(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv", "kvrocks"), phases=("R4", "R32"))
+            make_w7_run(t, servers=("larderkv", "kvrocks"), phases=("R4", "R32"))
             # 0.30 disk reads per GET in R4 on both
-            for s in ("tideskv", "kvrocks"):
+            for s in ("larderkv", "kvrocks"):
                 with open(os.path.join(t, s, "large", "R4.io1"), "w") as f:
                     f.write("259:0 rbytes=%d wbytes=500000000\n" % (1000000000 + int(0.3 * 404973 * 262144)))
-            self._disk(t, "tideskv", 12 << 30)  # stored 0.375 of logical: 0.30 is what a cold start gives
+            self._disk(t, "larderkv", 12 << 30)  # stored 0.375 of logical: 0.30 is what a cold start gives
             meta, _, _, _ = report.load(t)
             cells = report_w7.collect(t, meta)
-            self.assertAlmostEqual(_w7(cells, "tideskv", "R4")["reads_per_get"], 0.3, places=3)
-            self.assertEqual(_w7(cells, "tideskv", "R4")["warnings"], [])
+            self.assertAlmostEqual(_w7(cells, "larderkv", "R4")["reads_per_get"], 0.3, places=3)
+            self.assertEqual(_w7(cells, "larderkv", "R4")["warnings"], [])
             self.assertEqual(_w7(cells, "kvrocks", "R4")["warnings"],  # stored 1.06x: 0.30 is too few
                              ["cache not dropped? 0.30 disk reads per GET, expected about 0.75"])
-            self._disk(t, "tideskv", 4 << 30)  # stored 0.125: threshold 0.0625, still not flagged
-            self.assertEqual(_w7(report_w7.collect(t, meta), "tideskv", "R4")["warnings"], [])
-            self._disk(t, "tideskv", 30 << 30)  # stored 0.94: threshold 0.47, 0.30 is flagged
-            self.assertEqual(_w7(report_w7.collect(t, meta), "tideskv", "R4")["warnings"],
+            self._disk(t, "larderkv", 4 << 30)  # stored 0.125: threshold 0.0625, still not flagged
+            self.assertEqual(_w7(report_w7.collect(t, meta), "larderkv", "R4")["warnings"], [])
+            self._disk(t, "larderkv", 30 << 30)  # stored 0.94: threshold 0.47, 0.30 is flagged
+            self.assertEqual(_w7(report_w7.collect(t, meta), "larderkv", "R4")["warnings"],
                              ["cache not dropped? 0.30 disk reads per GET, expected about 0.70"])
 
     def test_fio_queue_depths_come_from_the_files(self):
         with tempfile.TemporaryDirectory() as t:
-            make_w7_run(t, servers=("tideskv",), phases=("R1",))
+            make_w7_run(t, servers=("larderkv",), phases=("R1",))
             shutil.copy(os.path.join(W7, "fio-qd8.json"), os.path.join(t, "fio", "qd64.json"))
             with open(os.path.join(t, "fio", "qd3.json"), "w") as f:
                 f.write("{broken")

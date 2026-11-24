@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -181,4 +181,4 @@ TEST(SocketIo, RespCommandEncodesAnArrayOfBulks) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

@@ -11,7 +11,7 @@
 //   STRING : header + payload
 //   HASH/SET/ZSET : header + [oid u64][size u64]     (26 bytes)
 //   LIST   : header + [oid][size][head u64][tail u64] (42 bytes)
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 enum class ValueType : uint8_t { kString = 1, kHash = 2, kList = 3, kSet = 4, kZSet = 5 };
 
@@ -47,4 +47,4 @@ bool MetaIsSpecial(std::string_view encoded);
 bool PeekMetaOid(std::string_view encoded, uint64_t* oid);
 bool RewriteMetaOid(std::string* encoded, uint64_t oid);
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

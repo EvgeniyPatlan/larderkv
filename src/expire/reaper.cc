@@ -11,7 +11,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status ExpireReaper::CollectDue(uint8_t db, int64_t now_ms, std::vector<Due>* out, size_t* skipped) {
   out->clear();
@@ -170,4 +170,4 @@ void ExpireReaper::Loop() {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

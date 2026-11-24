@@ -12,7 +12,7 @@ PY_IMAGE=python@sha256:60d9996b6a8a3689d36db740b49f4327be3be09a21122bd02fb8895ab
 SERVER_CPUS=${SERVER_CPUS:-0-3}
 CLIENT_CPUS=${CLIENT_CPUS:-8-15}
 SERVER_MEM=${SERVER_MEM:-8g}
-# Docker's default is soft 1024 / hard 524288: Kvrocks raises its soft limit itself, TidesKV does not and clamps its
+# Docker's default is soft 1024 / hard 524288: Kvrocks raises its soft limit itself, LarderKV does not and clamps its
 # SST cache, so both get the same explicit limit.
 SERVER_NOFILE=65536
 # Parity settings both servers get; --large lowers the block cache to 1 GiB, its sweep raises workers to 16.
@@ -43,7 +43,7 @@ bench_cleanup() {
   for j in $(jobs -p); do pkill -P "$j" 2>/dev/null; kill "$j" 2>/dev/null; done
   for c in "${CONTAINERS[@]}"; do docker rm -f -v "$c" >/dev/null 2>&1 || true; done
   # containers started from background subshells (W6's DEL memtier) carry this run's $TS in their name
-  for c in $(docker ps -aq --filter "name=tideskv-bench-.*-$TS"); do docker rm -f -v "$c" >/dev/null 2>&1 || true; done
+  for c in $(docker ps -aq --filter "name=larderkv-bench-.*-$TS"); do docker rm -f -v "$c" >/dev/null 2>&1 || true; done
   if ((NET_CREATED)); then docker network rm "$NET" >/dev/null 2>&1 || true; fi
 }
 
@@ -62,7 +62,7 @@ resolve_out() {
 bench_init() {
   TS=$(date -u +%Y%m%dT%H%M%SZ)
   OUT=$(resolve_out "${1:-$ROOT/build/bench/$TS}") || exit 2
-  NET=tideskv-bench-$TS
+  NET=larderkv-bench-$TS
   mkdir -p "$OUT"
   trap bench_cleanup EXIT
   trap 'exit 130' INT TERM
@@ -71,26 +71,26 @@ bench_init() {
 }
 
 # Everything the image is built from; the tag, the dirty check and the build context share this list.
-IMAGE_PATHS=(src cmake CMakeLists.txt CMakePresets.json third_party bench/compare/tideskv.Dockerfile)
+IMAGE_PATHS=(src cmake CMakeLists.txt CMakePresets.json third_party bench/compare/larderkv.Dockerfile)
 
-build_tideskv_image() {
+build_larderkv_image() {
   local tag
   if [[ -n $(git -C "$ROOT" status --porcelain -- "${IMAGE_PATHS[@]}") ]]; then
     if ((!DIRTY)); then log "uncommitted changes under ${IMAGE_PATHS[*]}; commit them or pass --dirty"; return 2; fi
-    TIDESKV_IMAGE=tideskv-bench:$(git -C "$ROOT" rev-parse --short HEAD)-dirty
-    log "building $TIDESKV_IMAGE from the working tree"
+    LARDERKV_IMAGE=larderkv-bench:$(git -C "$ROOT" rev-parse --short HEAD)-dirty
+    log "building $LARDERKV_IMAGE from the working tree"
     (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard -- "${IMAGE_PATHS[@]}" | tar --null -T - -c) \
-      | docker build -q -t "$TIDESKV_IMAGE" -f bench/compare/tideskv.Dockerfile - >/dev/null
+      | docker build -q -t "$LARDERKV_IMAGE" -f bench/compare/larderkv.Dockerfile - >/dev/null
     return
   fi
   # tagged by content, so a commit that touches only bench scripts reuses the image
   tag=$(cd "$ROOT" && git rev-parse HEAD:src HEAD:cmake HEAD:CMakeLists.txt HEAD:CMakePresets.json \
-          HEAD:third_party HEAD:bench/compare/tideskv.Dockerfile | sha256sum | cut -c1-12)
-  TIDESKV_IMAGE=tideskv-bench:$tag
-  if ! docker image inspect "$TIDESKV_IMAGE" >/dev/null 2>&1; then
-    log "building $TIDESKV_IMAGE"
+          HEAD:third_party HEAD:bench/compare/larderkv.Dockerfile | sha256sum | cut -c1-12)
+  LARDERKV_IMAGE=larderkv-bench:$tag
+  if ! docker image inspect "$LARDERKV_IMAGE" >/dev/null 2>&1; then
+    log "building $LARDERKV_IMAGE"
     git -C "$ROOT" archive HEAD -- "${IMAGE_PATHS[@]}" \
-      | docker build -q -t "$TIDESKV_IMAGE" -f bench/compare/tideskv.Dockerfile - >/dev/null
+      | docker build -q -t "$LARDERKV_IMAGE" -f bench/compare/larderkv.Dockerfile - >/dev/null
   fi
 }
 
@@ -108,7 +108,7 @@ evict_cache() {
     return 0
   fi
   # some files are not readable by this user (the servers write as root or uid 999): evict from a container
-  local c=tideskv-bench-evict-$TS
+  local c=larderkv-bench-evict-$TS
   _track "$c"
   # -exec ... + (not ';') so that a failing dd fails find, and the run can record it
   # shellcheck disable=SC2016  # $f is expanded by the container's sh
@@ -156,16 +156,16 @@ quiesce() {
 write_server_conf() {
   local server=$1 level=$2 conf mode
   mkdir -p "$OUT/$server"
-  if [[ $server == tideskv ]]; then
+  if [[ $server == larderkv ]]; then
     mode=$([[ $level == strict ]] && echo full || echo "$RELAXED")
-    conf="$OUT/$server/tideskv-$level.conf"
+    conf="$OUT/$server/larderkv-$level.conf"
     local cache=${BLOCK_CACHE_MB}mb
     if ((BLOCK_CACHE_MB % 1024 == 0)); then cache=$((BLOCK_CACHE_MB / 1024))gb; fi
     sed -e "s/SYNC_MODE/$mode/" -e "s/^workers .*/workers $SERVER_WORKERS/" \
         -e "s/^block-cache-size .*/block-cache-size $cache/" -e "s/^compression .*/compression $COMPRESSION/" \
-        "$HERE/tideskv.conf" >"$conf" || return
-    # TIDESKV_EXTRA_CONF (env): extra config lines separated by ';', appended last so they win (experiments)
-    if [[ -n ${TIDESKV_EXTRA_CONF:-} ]]; then tr ';' '\n' <<<"$TIDESKV_EXTRA_CONF" >>"$conf"; fi
+        "$HERE/larderkv.conf" >"$conf" || return
+    # LARDERKV_EXTRA_CONF (env): extra config lines separated by ';', appended last so they win (experiments)
+    if [[ -n ${LARDERKV_EXTRA_CONF:-} ]]; then tr ';' '\n' <<<"$LARDERKV_EXTRA_CONF" >>"$conf"; fi
   else
     mode=$([[ $level == strict ]] && echo yes || echo no)
     conf="$OUT/$server/kvrocks-$level.conf"
@@ -190,16 +190,16 @@ start_server() {
   evict_cache "$data" || EVICT_FAILED=1
   chmod 0777 "$data"  # Kvrocks runs as uid 999 in its image (plan ruling 4)
   SERVER_NAME=$server
-  SERVER_CONTAINER=tideskv-bench-$server-$TS
+  SERVER_CONTAINER=larderkv-bench-$server-$TS
   _track "$SERVER_CONTAINER"
   local common=(--detach --name "$SERVER_CONTAINER" --network "$NET" --cpuset-cpus "$SERVER_CPUS"
                 --memory "$SERVER_MEM" --memory-swap "$SERVER_MEM" --ulimit "nofile=$SERVER_NOFILE:$SERVER_NOFILE")
   conf=$(write_server_conf "$server" "$level") || return 1
   local t_before t_after
   t_before=$(date +%s%3N)
-  if [[ $server == tideskv ]]; then
+  if [[ $server == larderkv ]]; then
     SERVER_PORT=6379
-    docker run "${common[@]}" -v "$data:/data" -v "$conf:/etc/tideskv.conf:ro" "$TIDESKV_IMAGE" /etc/tideskv.conf >/dev/null
+    docker run "${common[@]}" -v "$data:/data" -v "$conf:/etc/larderkv.conf:ro" "$LARDERKV_IMAGE" /etc/larderkv.conf >/dev/null
   else
     SERVER_PORT=6666
     docker run "${common[@]}" -v "$data:/var/lib/kvrocks/data" -v "$conf:/etc/kvrocks.conf:ro" \
@@ -240,13 +240,13 @@ stop_server() {
 }
 
 cli() {
-  docker run --rm --name "tideskv-bench-cli-$TS-$RANDOM" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" "$CLI_IMAGE" redis-cli -h "$SERVER_CONTAINER" -p "$SERVER_PORT" --raw "$@"
+  docker run --rm --name "larderkv-bench-cli-$TS-$RANDOM" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" "$CLI_IMAGE" redis-cli -h "$SERVER_CONTAINER" -p "$SERVER_PORT" --raw "$@"
 }
 
 # The keys and values each server must report back (spec §4 table).
 _parity_expect() {
   local server=$1 level=$2
-  if [[ $server == tideskv ]]; then
+  if [[ $server == larderkv ]]; then
     echo "workers $SERVER_WORKERS"; echo "block-cache-size $((BLOCK_CACHE_MB << 20))"; echo "memtable-size 268435456"
     echo "compression $COMPRESSION"; echo "sync-mode $([[ $level == strict ]] && echo full || echo "$RELAXED")"
   else
@@ -278,7 +278,7 @@ memtier() {
   mkdir -p "$dir"
   chmod 0777 "$dir"  # memtier writes its JSON as root inside the container
   # MEMTIER_CNAME names the container so a sampler can find it (W7's client CPU); it must carry $TS for bench_cleanup
-  local c=${MEMTIER_CNAME:-tideskv-bench-memtier-$TS-$RANDOM}
+  local c=${MEMTIER_CNAME:-larderkv-bench-memtier-$TS-$RANDOM}
   _track "$c"
   docker run --rm --name "$c" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" -v "$dir:/out" "$MEMTIER_IMAGE" \
     -s "$SERVER_CONTAINER" -p "$SERVER_PORT" --protocol=redis --hide-histogram \
@@ -338,7 +338,7 @@ run_fio() {
   fi
   mkdir -p "$dir"; chmod 0777 "$dir"
   for qd in $FIO_QDS; do
-    c=tideskv-bench-fio-$TS-qd$qd
+    c=larderkv-bench-fio-$TS-qd$qd
     _track "$c"
     log "fio QD $qd"
     docker run --rm --name "$c" --network none --cpuset-cpus "$CLIENT_CPUS" -v "$dir:/f" --entrypoint fio "$FIO_IMAGE" \
@@ -347,7 +347,7 @@ run_fio() {
       >"$dir/qd$qd.log" 2>&1 || { rc=$?; log "fio QD $qd failed ($rc); see fio/qd$qd.log"; break; }
   done
   # the file is root's; delete it from a container
-  docker run --rm --name "tideskv-bench-clean-fio-$TS" --network none -v "$dir:/f" --entrypoint rm "$CLI_IMAGE" \
+  docker run --rm --name "larderkv-bench-clean-fio-$TS" --network none -v "$dir:/f" --entrypoint rm "$CLI_IMAGE" \
     -f /f/fio.dat >/dev/null 2>&1 || log "could not delete $dir/fio.dat"
   if ((rc)); then FIO_STATUS="failed at QD $qd (exit $rc)"; else FIO_STATUS=ok; fi
 }
@@ -356,7 +356,7 @@ run_fio() {
 # give --rw and the flush), FIO_FSYNC_RUNTIME s on a FIO_FSYNC_SIZE file under DIR. Writes DIR/NAME.json (+ .log) and
 # deletes its file; returns fio's exit status, or 3 when the fio image cannot be pulled.
 _fio_flush_job() {
-  local dir=$1 name=$2 c=tideskv-bench-fio-$TS-$2-$RANDOM rc=0; shift 2
+  local dir=$1 name=$2 c=larderkv-bench-fio-$TS-$2-$RANDOM rc=0; shift 2
   if ! docker image inspect "$FIO_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$FIO_IMAGE" >/dev/null 2>&1; then
     log "fio: cannot pull $FIO_IMAGE; skipping the $name job"
     return 3
@@ -423,7 +423,7 @@ _du() { du -sb "$1" | cut -f1; }
 # Returns 1 when that failed (run.sh ignores it, as before; the use-case runner records it).
 remove_data() {
   [[ -d $OUT/data ]] || return 0
-  docker run --rm --name "tideskv-bench-clean-$TS" -v "$OUT/data:/d" --entrypoint find "$CLI_IMAGE" \
+  docker run --rm --name "larderkv-bench-clean-$TS" -v "$OUT/data:/d" --entrypoint find "$CLI_IMAGE" \
     /d -mindepth 1 -delete >/dev/null 2>&1 || { log "could not empty $OUT/data"; return 1; }
 }
 
@@ -440,11 +440,11 @@ server_cores() {
 
 # The timed-run measurement shared by run.sh's run_workload and the use-case runner: starts the docker stats sampler,
 # samples the server cgroup around one memtier run (NAME is relative to $OUT, the rest are memtier arguments) and writes
-# NAME.{json,stats.jsonl,cpu,io,status}, plus .info0/.info1 (INFO persistence) when $CUR is tideskv. MEASURE_INFO (the
+# NAME.{json,stats.jsonl,cpu,io,status}, plus .info0/.info1 (INFO persistence) when $CUR is larderkv. MEASURE_INFO (the
 # use-case suite sets "INFO") replaces that: those INFO arguments, on every server.
 measure_memtier() {
   local base=$1 stats_pid cpu0 cpu1 info=(INFO persistence) want_info=0; shift
-  if [[ ${CUR:-} == tideskv ]]; then want_info=1; fi
+  if [[ ${CUR:-} == larderkv ]]; then want_info=1; fi
   if [[ -n ${MEASURE_INFO:-} ]]; then read -ra info <<<"$MEASURE_INFO"; want_info=1; fi
   # docker stats gives peak memory; CPU is the cgroup's usage_usec delta over exactly the timed run
   ( while kill -0 $$ 2>/dev/null; do docker stats --no-stream --format '{{json .}}' "$SERVER_CONTAINER"; sleep 2; done ) \
@@ -471,7 +471,7 @@ meta_common_fields() {
   kv_digest=$(docker image inspect -f '{{index .RepoDigests 0}}' "$KVROCKS_IMAGE" 2>/dev/null || echo "$KVROCKS_IMAGE")
   sha=$(git -C "$ROOT" rev-parse --short HEAD)
   if ((${DIRTY:-0})); then sha+=-dirty; fi
-  printf '%s\n' "tideskv_sha=$sha" "kvrocks_image=$kv_digest" "tideskv_image=${TIDESKV_IMAGE:-}" "memtier_image=$MEMTIER_IMAGE" \
+  printf '%s\n' "larderkv_sha=$sha" "kvrocks_image=$kv_digest" "larderkv_image=${LARDERKV_IMAGE:-}" "memtier_image=$MEMTIER_IMAGE" \
     "server_cpus=$SERVER_CPUS" "server_cores=$(server_cores)" "server_mem=$SERVER_MEM" "#server_nofile=$SERVER_NOFILE" \
     "client_cpus=$CLIENT_CPUS" "memtier_run_flags=${MEMTIER_RUN_FLAGS[*]}" \
     "#quiesce_window_s=$QUIESCE_WINDOW" "#quiesce_cpu_pct=$QUIESCE_CPU_PCT" \

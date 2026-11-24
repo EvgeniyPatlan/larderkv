@@ -12,7 +12,7 @@
 #include "exec/recording_txn.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 uint64_t Engine::ChangeFence(const std::function<void(SlotBits&)>& edit) {
   assert(ActiveBatch() == nullptr && "a fence change inside a batch deadlocks on the gate");
@@ -88,4 +88,4 @@ Status Engine::CommitInternal(const std::vector<encoding::ReplOp>& ops) {
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

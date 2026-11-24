@@ -11,7 +11,7 @@
 #include "storage/tides_storage.h"
 #include "support/temp_dir.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr int kDeadKeys = 20000;
@@ -102,4 +102,4 @@ INSTANTIATE_TEST_SUITE_P(KeyspaceCfs, CompactionReclaim,
                          [](const auto& p) { return std::string(ColumnFamilyName(p.param)); });
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

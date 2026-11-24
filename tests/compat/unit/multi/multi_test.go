@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/multi/multi_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/multi/multi_test.go; changes are marked "larderkv:".
 
 package multi
 
@@ -29,7 +29,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestMulti(t *testing.T) {
@@ -107,7 +107,7 @@ func TestMulti(t *testing.T) {
 		require.NoError(t, rdb.Do(ctx, "SET", "foo1", "bar1").Err())
 		require.Error(t, rdb.Do(ctx, "non-existing-command").Err())
 		require.NoError(t, rdb.Do(ctx, "SET", "foo2", "bar2").Err())
-		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // larderkv: Redis 7.2 text
 		require.Zero(t, rdb.Exists(ctx, "foo1").Val())
 		require.Zero(t, rdb.Exists(ctx, "foo2").Val())
 	})
@@ -118,7 +118,7 @@ func TestMulti(t *testing.T) {
 		require.NoError(t, rdb.Do(ctx, "SET", "foo1", "bar1").Err())
 		require.Error(t, rdb.Do(ctx, "non-existing-command").Err())
 		require.NoError(t, rdb.Do(ctx, "SET", "foo2", "bar2").Err())
-		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // larderkv: Redis 7.2 text
 		require.Equal(t, "PONG", rdb.Ping(ctx).Val())
 	})
 
@@ -139,12 +139,12 @@ func TestMulti(t *testing.T) {
 		require.NoError(t, rdb.Do(ctx, "SET", "foo1", "bar1").Err())
 		require.Error(t, rdb.Do(ctx, "monitor").Err())
 		require.NoError(t, rdb.Do(ctx, "SET", "foo2", "bar2").Err())
-		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "EXEC").Err(), "^EXECABORT Transaction discarded.*") // larderkv: Redis 7.2 text
 		require.Equal(t, "PONG", rdb.Ping(ctx).Val())
 	})
 
 	t.Run("MULTI-EXEC used in redis-sentinel for failover", func(t *testing.T) {
-		t.Skip("tideskv: CLIENT KILL TYPE and CONFIG REWRITE inside MULTI are not implemented")
+		t.Skip("larderkv: CLIENT KILL TYPE and CONFIG REWRITE inside MULTI are not implemented")
 	})
 
 	t.Run("WATCH inside MULTI is not allowed", func(t *testing.T) {

@@ -4,7 +4,7 @@
 
 #include "common/coding.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status OidAllocator::Init() {
   auto view = storage_.BeginRead();
@@ -60,4 +60,4 @@ uint64_t OidAllocator::hwm() const {
   return limit_;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

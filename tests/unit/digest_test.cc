@@ -19,7 +19,7 @@
 #include "exec/engine.h"
 #include "support/command_harness.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -234,4 +234,4 @@ TEST(Digest, SlotRangeDigestIsTheSameInBothLayouts) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

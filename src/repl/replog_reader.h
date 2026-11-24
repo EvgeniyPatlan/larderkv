@@ -8,7 +8,7 @@
 #include "storage/storage.h"
 
 // Tails the replication log from a seq on (M6a D9; M7b D2, D19): the replica senders and the slot migrator.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 class ReplogReader {
  public:
@@ -30,4 +30,4 @@ class ReplogReader {
   uint64_t next_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

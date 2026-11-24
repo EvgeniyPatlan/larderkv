@@ -4,7 +4,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(CountArgs, RandomCount) {
@@ -34,4 +34,4 @@ TEST(CountArgs, NonNegativeCount) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

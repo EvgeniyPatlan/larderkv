@@ -47,7 +47,7 @@
 #include "strbuf.h"
 #include "fpconv.h"
 
-/* tideskv: removed Redis's solarisfixes.h include */
+/* larderkv: removed Redis's solarisfixes.h include */
 
 #ifndef CJSON_MODNAME
 #define CJSON_MODNAME   "cjson"

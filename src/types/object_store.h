@@ -10,7 +10,7 @@
 // The object lifecycle shared by every type (spec §4.2-4.5). This is the only code that
 // writes the meta and expire CFs, and it keeps the invariant:
 //   meta.expire_ms != 0  <=>  an entry ExpireKeyFor(db, expire_ms, key) -> oid exists.
-namespace tideskv {
+namespace larderkv {
 
 enum class ObjectState : uint8_t { kMissing, kExpired, kLive };
 
@@ -54,4 +54,4 @@ Status DeleteEmptyObject(WriteTxn& txn, uint8_t db, std::string_view key, const 
 // index entry (db, expire_ms, key) without touching meta.
 Status DeleteStaleExpireEntry(WriteTxn& txn, uint8_t db, std::string_view key, uint64_t expire_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

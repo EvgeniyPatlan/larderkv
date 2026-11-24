@@ -3,7 +3,7 @@
 #include "repl/socket_io.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 // The default ChunkerOptions::cfs (full_sync_frames.h) walks the same CFs: change both together.
@@ -109,4 +109,4 @@ Result<std::optional<std::string>> SnapshotChunker::Next(const std::function<Sta
   return std::optional<std::string>(encoding::EncodeReplogBatch(ops, timestamp_ms_, 0));
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

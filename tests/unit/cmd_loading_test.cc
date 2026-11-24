@@ -3,7 +3,7 @@
 #include "commands/info.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr std::string_view kLoading = "LOADING Redis is loading the dataset in memory";
@@ -116,4 +116,4 @@ TEST(Loading, PersistenceSectionShowsTheLoadingFields) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

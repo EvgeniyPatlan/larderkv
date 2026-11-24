@@ -12,7 +12,7 @@
 #include "server/blocking.h"
 #include "server/session.h"
 
-namespace tideskv::net {
+namespace larderkv::net {
 
 using CommandExecutor = std::function<void(Session&, const std::vector<std::string>&, resp::ReplyBuilder&)>;
 
@@ -76,4 +76,4 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   bool handoff_pending_ = false;  // Handoff() cancelled an in-flight read and waits for its completion
 };
 
-}  // namespace tideskv::net
+}  // namespace larderkv::net

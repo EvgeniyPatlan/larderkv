@@ -10,7 +10,7 @@
 #include "encoding/object_codec.h"
 #include "support/cluster_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Replies = std::vector<std::string>;
@@ -141,4 +141,4 @@ TEST(ClusterBlocking, AServeRefusedByTheFenceStaysBlocked) {  // D18
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

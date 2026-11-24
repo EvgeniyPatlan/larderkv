@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Profile TidesKV under bench/compare workloads with perf (frame-pointer build, call graphs).
+# Profile LarderKV under bench/compare workloads with perf (frame-pointer build, call graphs).
 # Usage: bench/compare/profile.sh [--quick|--medium] [--strict] [--seconds N] --out DIR W...   (W is W1..W6)
 #   Loads the data set once, then profiles each workload at the relaxed level. --strict then restarts the server in
 #   strict mode and profiles the same workloads again. perf samples for --seconds (default 30), starting 15 s into
 #   the timed run. Size defaults to medium. env: WARMUP/DURATION (default 40/60 here), plus run.sh's variables.
 #   Output: DIR/perf/<level>-<W>.{data,flat.txt,tree.txt,threads.txt}, DIR/info-<level>-<W>-{before,after}.txt and
-#   the usual memtier results under DIR/tideskv/<level>/.
+#   the usual memtier results under DIR/larderkv/<level>/.
 # shellcheck disable=SC2034  # SIZE, DIRTY and friends are read by run.sh and lib.sh
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,15 +53,15 @@ build_prof_images() {
   fi
   tag=$(cd "$ROOT" && git rev-parse HEAD:src HEAD:cmake HEAD:CMakeLists.txt HEAD:CMakePresets.json HEAD:third_party \
           HEAD:bench/compare/prof-server.Dockerfile HEAD:bench/compare/prof-perf.Dockerfile | sha256sum | cut -c1-12)
-  # ALLOCATOR (env, default mimalloc) selects TIDESKV_ALLOCATOR for an allocator A/B; it is part of the image tag
+  # ALLOCATOR (env, default mimalloc) selects LARDERKV_ALLOCATOR for an allocator A/B; it is part of the image tag
   local alloc=${ALLOCATOR:-mimalloc}
   [[ $alloc == mimalloc ]] || tag=$tag-$alloc
-  PROF_IMAGE=tideskv-prof:$tag PERF_IMAGE=tideskv-perf:$tag
+  PROF_IMAGE=larderkv-prof:$tag PERF_IMAGE=larderkv-perf:$tag
   if ! docker image inspect "$PROF_IMAGE" >/dev/null 2>&1; then
     log "building $PROF_IMAGE"
     (cd "$ROOT" && git archive HEAD --add-file=bench/compare/prof-server.Dockerfile -- \
         src cmake CMakeLists.txt CMakePresets.json third_party) \
-      | docker build -q -t "$PROF_IMAGE" --build-arg "TIDESKV_ALLOCATOR=$alloc" -f prof-server.Dockerfile - >/dev/null
+      | docker build -q -t "$PROF_IMAGE" --build-arg "LARDERKV_ALLOCATOR=$alloc" -f prof-server.Dockerfile - >/dev/null
   fi
   if ! docker image inspect "$PERF_IMAGE" >/dev/null 2>&1; then
     log "building $PERF_IMAGE"
@@ -74,7 +74,7 @@ build_prof_images() {
 perf_one() {
   local d="$OUT/perf"
   mkdir -p "$d"
-  docker run --rm --name "tideskv-bench-perf-$TS-$RANDOM" --pid="container:$SERVER_CONTAINER" --cpuset-cpus 4-7 \
+  docker run --rm --name "larderkv-bench-perf-$TS-$RANDOM" --pid="container:$SERVER_CONTAINER" --cpuset-cpus 4-7 \
     --cap-add PERFMON --cap-add SYS_PTRACE --cap-add IPC_LOCK -v "$d:/out" "$PERF_IMAGE" sh -c "
       perf record -F 499 --call-graph fp -m 256 -p 1 -o /out/$1.data -- sleep $SECONDS_PERF >/dev/null 2>&1
       perf report -i /out/$1.data --no-children --stdio --percent-limit 0.7 -g none --sort dso,sym 2>/dev/null > /out/$1.flat.txt
@@ -97,7 +97,7 @@ perf_when_timed() {
 prof_wl() {  # $1 level, $2 workload
   cli INFO all | tr -d '\r' >"$OUT/info-$1-$2-before.txt" || true
   perf_when_timed "$OUT/$CUR/$1/$2.stats.jsonl" "$1-$2" & local p=$!
-  log "tideskv $1 $2"
+  log "larderkv $1 $2"
   run_workload "$1" "$2" || true
   wait "$p" || log "perf failed for $1 $2"
   cli INFO all | tr -d '\r' >"$OUT/info-$1-$2-after.txt" || true
@@ -109,16 +109,16 @@ run_profile() {
   disk_check
   docker pull -q "$MEMTIER_IMAGE" >/dev/null; docker pull -q "$CLI_IMAGE" >/dev/null
   build_prof_images || exit 2
-  TIDESKV_IMAGE=$PROF_IMAGE
-  CUR=tideskv
-  start_server tideskv relaxed "$OUT/data/tideskv"
+  LARDERKV_IMAGE=$PROF_IMAGE
+  CUR=larderkv
+  start_server larderkv relaxed "$OUT/data/larderkv"
   load_all
-  settle "$OUT/tideskv/settle-load"
+  settle "$OUT/larderkv/settle-load"
   for w in "${PWLS[@]}"; do prof_wl relaxed "$w"; done
   if ((STRICT)); then
     stop_server
-    start_server tideskv strict "$OUT/data/tideskv"
-    settle "$OUT/tideskv/settle-strict"
+    start_server larderkv strict "$OUT/data/larderkv"
+    settle "$OUT/larderkv/settle-strict"
     for w in "${PWLS[@]}"; do prof_wl strict "$w"; done
   fi
   stop_server

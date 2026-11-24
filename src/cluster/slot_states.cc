@@ -1,6 +1,6 @@
 #include "cluster/slot_states.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 bool Contains(SlotRange r, uint16_t slot) { return slot >= r.start && slot <= r.end; }
 
@@ -57,4 +57,4 @@ bool SlotStates::Imported(uint16_t slot) const {
   return false;
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

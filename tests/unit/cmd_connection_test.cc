@@ -5,7 +5,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -162,4 +162,4 @@ TEST(Hello, ReportsClusterModeWhenEnabled) {  // Kvrocks cmd_server.cc:1018-1024
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

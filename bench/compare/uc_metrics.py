@@ -242,7 +242,7 @@ def _build_metrics():
     m["U1"] = [_m("closed-gauss_ops", "closed-gauss ops/s", True, True, ops("closed-gauss"), "ops/s", "closed-gauss"),
                _m("closed-uniform_ops", "closed-uniform ops/s", True, False, ops("closed-uniform"), "ops/s", "closed-uniform")] \
         + _open() + [_m("cache_hit", "block cache hit rate (closed-gauss)", True, False, cache_hit_rate("closed-gauss"), "%",
-                        "closed-gauss", info=True, only="kvrocks", note="Kvrocks only: TidesKV's INFO has no hit/miss counters")]
+                        "closed-gauss", info=True, only="kvrocks", note="Kvrocks only: LarderKV's INFO has no hit/miss counters")]
     basis = "{basis}, excl. WAL archive"
     m["U2"] = [_m("du_end", "disk at end (%s)" % basis, False, True, _du_last("du-end"), "bytes", disk_src="du-end"),
                _m("du_end_apparent", "disk at end (apparent size, excl. WAL archive)", False, False, _du_last("du-end", 3),
@@ -314,7 +314,7 @@ def _build_metrics():
                   disk_src=src + "du_after_age"),
                _m("after_compact", "disk after COMPACT (%s)" % basis, False, False, _u8("kvrocks_after_compact"), "bytes",
                   info=True, only="kvrocks", disk_src=src + "kvrocks_after_compact",
-                  note="Kvrocks only: TidesKV has no COMPACT. A fresh load of U1's data (same values) on an empty "
+                  note="Kvrocks only: LarderKV has no COMPACT. A fresh load of U1's data (same values) on an empty "
                        "server, then a full COMPACT")]
     return m
 

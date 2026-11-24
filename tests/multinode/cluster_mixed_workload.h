@@ -14,7 +14,7 @@
 // that follow MOVED and retry TRYAGAIN. A key's family fixes its type, so no reply is WRONGTYPE; TTLs are
 // long (600 s), so nothing expires while a test runs and a migrated range's digest can be compared across
 // shards.
-namespace tideskv::test::multinode {
+namespace larderkv::test::multinode {
 
 // The first `n` tags "t<i>" (i = 0, 1, ...) whose slot lies in [first, last].
 std::vector<std::string> TagsInRange(uint16_t first, uint16_t last, size_t n);
@@ -46,4 +46,4 @@ class ClusterMixedWorkload {
   std::map<std::string, uint64_t> errors_;  // guarded by mu_
 };
 
-}  // namespace tideskv::test::multinode
+}  // namespace larderkv::test::multinode

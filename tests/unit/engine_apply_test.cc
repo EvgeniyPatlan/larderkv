@@ -16,7 +16,7 @@
 #include "types/oid_allocator.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using namespace std::chrono_literals;
@@ -235,4 +235,4 @@ TEST_F(EngineApplyTest, ApplyWaitsThroughABusyScript) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

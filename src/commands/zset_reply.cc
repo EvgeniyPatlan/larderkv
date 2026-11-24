@@ -1,6 +1,6 @@
 #include "commands/zset_reply.h"
 
-namespace tideskv {
+namespace larderkv {
 
 void ReplyScored(ExecContext& ctx, const std::vector<ScoreMember>& items, bool with_scores) {
   if (!with_scores) {
@@ -36,4 +36,4 @@ void ReplyZPopped(ExecContext& ctx, const std::optional<ZPoppedFrom>& popped) {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

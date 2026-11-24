@@ -11,7 +11,7 @@
 #include "types/errors.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void GetEx(ExecContext& ctx, const ArgList& argv) {
@@ -85,4 +85,4 @@ void RegisterStringEditCommands(CommandRegistry& r) {
   r.Register({"substr", 4, kCmdReadOnly, 1, 1, 1, &GetRange});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

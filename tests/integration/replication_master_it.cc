@@ -15,7 +15,7 @@
 
 // The master side of replication end to end (M6a Task 11): PSYNC through the real server, the socket
 // hand-off, the BATCH stream and a clean shutdown with a replica attached.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
@@ -24,7 +24,7 @@ using namespace std::chrono_literals;
 struct ReplicationMasterIT : ::testing::Test {
   // An active log from the start: these cases CONTINUE over batches committed before any replica came
   // (repl-backlog-lazy would leave those unlogged; replication_lazy_it.cc covers that mode).
-  TestServer s{TIDESKV_SERVER_BIN, {.extra_args = {"--repl-backlog-lazy", "no"}}};
+  TestServer s{LARDERKV_SERVER_BIN, {.extra_args = {"--repl-backlog-lazy", "no"}}};
   std::unique_ptr<RespClient> Client() {
     auto c = s.Connect();
     EXPECT_NE(c, nullptr);
@@ -120,7 +120,7 @@ TEST_F(ReplicationMasterIT, FullResyncStreamsTheSnapshotThenTheTail) {
 // F4: replica links count against maxclients like the clients they were: once the limit is reached,
 // PSYNC gets the server's maxclients error before any hand-off, and a dropped link frees its slot.
 TEST(ReplicationLimitIT, ReplicaLinksCountAgainstMaxclients) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--maxclients", "2"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--maxclients", "2"}});
   std::vector<std::unique_ptr<RespClient>> links;
   for (int i = 0; i < 2; ++i) {
     // The server may still count the readiness probe's connection and refuse this one at accept.
@@ -156,4 +156,4 @@ TEST(ReplicationLimitIT, ReplicaLinksCountAgainstMaxclients) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

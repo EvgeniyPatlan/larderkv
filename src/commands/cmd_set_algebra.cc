@@ -9,7 +9,7 @@
 #include "common/string_util.h"
 #include "types/set_algebra.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void Combine(ExecContext& ctx, const ArgList& argv, SetOp op) {
@@ -77,4 +77,4 @@ void RegisterSetAlgebraCommands(CommandRegistry& r) {
   r.Register({"sintercard", -3, kCmdReadOnly, 0, 0, 0, &SInterCard});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

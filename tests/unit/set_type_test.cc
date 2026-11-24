@@ -8,7 +8,7 @@
 #include "types/errors.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct SetTypeTest : ::testing::Test {
@@ -130,4 +130,4 @@ TEST_F(SetTypeTest, MoveSemantics) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

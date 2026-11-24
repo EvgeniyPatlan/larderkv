@@ -12,7 +12,7 @@
 // The migration states routing reads (M7b D6): immutable once published next to the Topology (readers share
 // a std::shared_ptr<const SlotStates>), rebuilt by copy on every change. Plain data: cluster/ stays pure
 // (D26).
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 enum class MigrateState : uint8_t { kStart, kSuccess, kFail };
 enum class ImportState : uint8_t { kStart, kSuccess, kError };
@@ -61,4 +61,4 @@ void SetFenced(SlotStates& s, SlotRange r, bool on);
 std::string_view StateName(MigrateState s);  // start | success | fail
 std::string_view StateName(ImportState s);   // start | success | error
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

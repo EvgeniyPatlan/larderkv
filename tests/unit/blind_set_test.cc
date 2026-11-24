@@ -15,7 +15,7 @@
 
 // B1 blind SET: a plain SET skips its pre-write read when the special-key filter says the key never was a
 // collection or had a TTL, and must leave exactly what the read path would.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 uint64_t Skipped(CommandHarness& h) { return h.services.special_keys_.skipped_reads(); }
@@ -309,4 +309,4 @@ TEST(BlindSet, DifferentialMatchesReadPath) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

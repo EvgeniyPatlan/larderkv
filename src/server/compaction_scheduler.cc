@@ -7,7 +7,7 @@
 
 #include "encoding/object_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 
 void CompactionScheduler::OnCommitted(const std::vector<RangeDelete>& deletes) {
   const uint64_t threshold = options_.collection_delete_threshold();  // outside mu_: reads config
@@ -168,4 +168,4 @@ void CompactionScheduler::Loop() {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

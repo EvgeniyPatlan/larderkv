@@ -3,7 +3,7 @@
 #include "exec/repl_log.h"
 #include "storage/storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // What "an exact cut" means at its boundary (M6b D2), checked cheaply: replog[seq] and every keyspace
 // write of its batch are in the view, replog[seq+1] is not. Returns false on a mismatch.
@@ -21,4 +21,4 @@ inline bool CutBoundaryHolds(const SyncSnapshot& snap) {
   return true;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

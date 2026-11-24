@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/hash/hash_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/hash/hash_test.go; changes are marked "larderkv:".
 
 package hash
 
@@ -24,7 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	// tideskv: "math/rand" dropped, only the skipped async-io tests used it
+	// larderkv: "math/rand" dropped, only the skipped async-io tests used it
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +34,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func getKeys(hash map[string]string) []string {
@@ -53,7 +53,7 @@ func getVals(hash map[string]string) []string {
 	return r
 }
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled, hash-encoding-mode) has no TidesKV
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled, hash-encoding-mode) has no LarderKV
 // equivalent, so every suite runs once with default configs; go-redis already speaks RESP3 by default.
 func TestHash(t *testing.T) {
 	testHash(t, util.KvrocksServerConfigs{})
@@ -106,7 +106,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETEXPIRE wrong number of args", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		pattern := ".*wrong number.*"
 		ttlStr := "3600"
 		testKey := "hsetKey"
@@ -115,7 +115,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETEXPIRE incomplete pairs", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		pattern := ".*field-value pairs must be complete.*"
 		ttlStr := "3600"
 		testKey := "hsetKey"
@@ -124,7 +124,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSET/HSETEXPIRE/HSETEXPIRE/persist update expire time", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		ttlStr := "3600"
 		testKey := "hsetKeyUpdateTime"
 		// create an hash without expiration
@@ -176,7 +176,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETEXPIRE/HLEN/EXPIRETIME - Small hash creation", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		ttlStr := "3600"
 		testKey := "hsetexsmallhash"
 		hsetExSmallHash := make(map[string]string)
@@ -196,7 +196,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETEXPIRE/HLEN/EXPIRETIME - Big hash creation", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		ttlStr := "3600"
 		testKey := "hsetexbighash"
 		hsetExBigHash := make(map[string]string)
@@ -216,7 +216,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETEXPIRE/HLEN/EXPIRETIME - Multi field-value pairs creation", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only command HSETEXPIRE")
+		t.Skip("larderkv: Kvrocks-only command HSETEXPIRE")
 		ttlStr := "3600"
 		testKey := "hsetexbighashPair"
 		hsetExBigHash := make(map[string]string)
@@ -321,7 +321,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETNX multiple values, target keys missing", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
+		t.Skip("larderkv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
 		hashSetName := "test-hash-set"
 		r := rdb.Do(ctx, "HSETNX", hashSetName, "field1", "value1", "field2", "value2")
 		val, err := r.Int64()
@@ -332,7 +332,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETNX multiple values, target keys exist", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
+		t.Skip("larderkv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
 		hashSetName := "test-hash-set"
 		rdb.HSet(ctx, hashSetName, "field1", "value1")
 		rdb.HSet(ctx, hashSetName, "field2", "value2")
@@ -352,7 +352,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSETNX multiple values, some of the target keys exist", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
+		t.Skip("larderkv: Kvrocks extension, multi-field HSETNX (Redis 7.2 HSETNX takes one field)")
 		hashSetName := "test-hash-set"
 		rdb.HSet(ctx, hashSetName, "field1", "value1")
 		rdb.HSet(ctx, hashSetName, "field2", "value2")
@@ -633,7 +633,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	t.Run("HINCRBY fails against hash value with spaces (right)", func(t *testing.T) {
 		rdb.HSet(ctx, "samllhash", "str", "11 ")
 		rdb.HSet(ctx, "bighash", "str", "11 ")
-		pattern := "ERR.*not.*an integer.*" // tideskv: Redis 7.2 says "hash value is not an integer" for both left and right spaces
+		pattern := "ERR.*not.*an integer.*" // larderkv: Redis 7.2 says "hash value is not an integer" for both left and right spaces
 		util.ErrorRegexp(t, rdb.HIncrBy(ctx, "samllhash", "str", 1).Err(), pattern)
 		util.ErrorRegexp(t, rdb.HIncrBy(ctx, "bighash", "str", 1).Err(), pattern)
 	})
@@ -706,7 +706,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	t.Run("HINCRBYFLOAT fails against hash value with spaces (left)", func(t *testing.T) {
 		rdb.HSet(ctx, "samllhash", "str", " 11")
 		rdb.HSet(ctx, "bighash", "str", " 11")
-		pattern := "ERR.*not.*a float.*" // tideskv: Redis 7.2 says "hash value is not a float"
+		pattern := "ERR.*not.*a float.*" // larderkv: Redis 7.2 says "hash value is not a float"
 		util.ErrorRegexp(t, rdb.HIncrByFloat(ctx, "samllhash", "str", 1).Err(), pattern)
 		util.ErrorRegexp(t, rdb.HIncrByFloat(ctx, "bighash", "str", 1).Err(), pattern)
 	})
@@ -714,7 +714,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	t.Run("HINCRBYFLOAT fails against hash value with spaces (right)", func(t *testing.T) {
 		rdb.HSet(ctx, "samllhash", "str", "11 ")
 		rdb.HSet(ctx, "bighash", "str", "11 ")
-		pattern := "ERR.*not.*a float.*" // tideskv: Redis 7.2 says "hash value is not a float"
+		pattern := "ERR.*not.*a float.*" // larderkv: Redis 7.2 says "hash value is not a float"
 		util.ErrorRegexp(t, rdb.HIncrByFloat(ctx, "samllhash", "str", 1).Err(), pattern)
 		util.ErrorRegexp(t, rdb.HIncrByFloat(ctx, "bighash", "str", 1).Err(), pattern)
 	})
@@ -779,7 +779,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("HSCAN with NOVALUES", func(t *testing.T) {
-		t.Skip("tideskv: HSCAN NOVALUES was added after Redis 7.2")
+		t.Skip("larderkv: HSCAN NOVALUES was added after Redis 7.2")
 		rdb.Del(ctx, "langhash")
 		rdb.HMSet(ctx, "langhash", []string{"lang1", "C++", "lang2", "JavaScript", "lang3", "Python", "lang4", "GoLanguage"})
 		res, _, _ := rdb.HScanNoValues(ctx, "langhash", 0, "lang1", 0).Result()
@@ -860,7 +860,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 
 		kvArray := []string{"a", "a", "b", "b", "c", "c", "d", "d", "e", "e", "key1", "value1", "key2", "value2", "key3", "value3", "key10", "value10", "z", "z", "x", "x"}
 		t.Run("HrangeByLex BYLEX normal situation ", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.EqualValues(t, []interface{}{"key1", "value1", "key10", "value10"}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[key1", "[key10").Val())
@@ -876,7 +876,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex BYLEX stop < start", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.EqualValues(t, []interface{}{}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[key2", "[key1", "limit", 0, 100).Val())
@@ -884,7 +884,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex BYLEX limit", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.EqualValues(t, []interface{}{"a", "a", "b", "b"}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[a", "[z", "limit", 0, 2).Val())
@@ -897,7 +897,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex BYLEX limit is negative", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.EqualValues(t, []interface{}{"x", "x", "z", "z"}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[x", "[z", "limit", 0, -100).Val())
@@ -906,14 +906,14 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex BYLEX nonexistent key", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.EqualValues(t, []interface{}{}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[a", "[z").Val())
 			require.EqualValues(t, []interface{}{}, rdb.Do(ctx, "HrangeByLex", "hashkey", "[a", "[z").Val())
 		})
 
 		t.Run("HrangeByLex typo", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.ErrorContains(t, rdb.Do(ctx, "HrangeByLex", "hashkey", "[a", "[z", "limitzz", 0, 10000).Err(), "ERR syntax")
@@ -923,7 +923,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex wrong number of arguments", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			require.NoError(t, rdb.Del(ctx, "hashkey").Err())
 			require.NoError(t, rdb.HMSet(ctx, "hashkey", kvArray).Err())
 			require.ErrorContains(t, rdb.Do(ctx, "HrangeByLex", "hashkey", "[a", "[z", "limit", 10000, 1, 1, 1, 1).Err(), "syntax error")
@@ -934,7 +934,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 		})
 
 		t.Run("HrangeByLex - field with empty string as a value", func(t *testing.T) {
-			t.Skip("tideskv: Kvrocks-only command HRANGEBYLEX")
+			t.Skip("larderkv: Kvrocks-only command HRANGEBYLEX")
 			testKey := "test-hash-1"
 			require.NoError(t, rdb.Del(ctx, testKey).Err())
 
@@ -996,7 +996,7 @@ func testHash(t *testing.T, configs util.KvrocksServerConfigs) {
 }
 
 func TestHGetAllWithRESP3(t *testing.T) {
-	// tideskv: runWithHashConfigs matrix replaced by a single default-config server
+	// larderkv: runWithHashConfigs matrix replaced by a single default-config server
 	configs := util.KvrocksServerConfigs{}
 	srv := util.StartServer(t, configs)
 	defer srv.Close()
@@ -1019,12 +1019,12 @@ func TestHGetAllWithRESP3(t *testing.T) {
 	}, result)
 }
 
-// tideskv: TestHashWithAsyncIOEnabled / TestHashWithAsyncIODisabled need the rocksdb.read_options.async_io config
+// larderkv: TestHashWithAsyncIOEnabled / TestHashWithAsyncIODisabled need the rocksdb.read_options.async_io config
 // knob and the Kvrocks-only COMPACT command; both are skipped.
 func TestHashWithAsyncIOEnabled(t *testing.T) {
-	t.Skip("tideskv: rocksdb.read_options.async_io config knob and Kvrocks-only COMPACT command")
+	t.Skip("larderkv: rocksdb.read_options.async_io config knob and Kvrocks-only COMPACT command")
 }
 
 func TestHashWithAsyncIODisabled(t *testing.T) {
-	t.Skip("tideskv: rocksdb.read_options.async_io config knob and Kvrocks-only COMPACT command")
+	t.Skip("larderkv: rocksdb.read_options.async_io config knob and Kvrocks-only COMPACT command")
 }

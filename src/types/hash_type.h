@@ -13,7 +13,7 @@
 
 // Hash type logic (spec §4.4) over one ReadView/WriteTxn, on the collection layer.
 // Every function answers UserError(kErrWrongType) for a live key of another type.
-namespace tideskv {
+namespace larderkv {
 
 using FieldValue = std::pair<std::string_view, std::string_view>;
 
@@ -57,4 +57,4 @@ Result<std::vector<std::string>> HashRandomFields(ReadView& view, uint8_t db, st
                                                   int64_t count, bool with_values, std::mt19937_64& rng,
                                                   int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

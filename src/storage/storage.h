@@ -10,7 +10,7 @@
 // The engine boundary (spec §3.1). Everything above storage/ talks only to these
 // interfaces; TidesStorage and InMemoryStorage implement them and must pass the
 // same contract suite (tests/contract).
-namespace tideskv {
+namespace larderkv {
 
 inline constexpr size_t kMaxRangeBoundSize = 256;  // TidesDB TDB_MAX_RANGE_BOUND_SIZE
 // TidesDB reserves at most 32 distinct range intervals per commit. TidesStorage sends this many
@@ -118,4 +118,4 @@ class Storage {
   virtual void SetMetaPutHook(MetaPutHook* hook) = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

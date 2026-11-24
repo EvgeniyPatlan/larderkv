@@ -9,13 +9,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(PersistenceIT, ValuesAndTtlsSurviveRestart) {  // Review Focus #5
-  TempDir dir("tideskv-persist");
+  TempDir dir("larderkv-persist");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"SET", "plain", "v1"}).str, "OK");
@@ -24,7 +24,7 @@ TEST(PersistenceIT, ValuesAndTtlsSurviveRestart) {  // Review Focus #5
     EXPECT_EQ(c->Command({"SET", "db5", "v3"}).str, "OK");
     EXPECT_EQ(s.Terminate(), 0);
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"GET", "plain"}).str, "v1");
@@ -36,9 +36,9 @@ TEST(PersistenceIT, ValuesAndTtlsSurviveRestart) {  // Review Focus #5
 }
 
 TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Focus #5
-  TempDir dir("tideskv-persist");
+  TempDir dir("larderkv-persist");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 50; ++i) {
@@ -50,7 +50,7 @@ TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Foc
     EXPECT_EQ(s.Terminate(), 0);
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(3500));
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"GET", "e0"}).type, RespValue::Type::kNull);
@@ -64,7 +64,7 @@ TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Foc
 }
 
 TEST(PersistenceIT, InfoReportsStorageFields) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   const std::string info = c->Command({"INFO", "persistence"}).str;
@@ -78,7 +78,7 @@ TEST(PersistenceIT, InfoReportsStorageFields) {
 }
 
 TEST(PersistenceIT, FlushDbOnHighDbLeavesOtherDbsOnRealBackend) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "zero", "v0"}).str, "OK");
@@ -93,4 +93,4 @@ TEST(PersistenceIT, FlushDbOnHighDbLeavesOtherDbsOnRealBackend) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

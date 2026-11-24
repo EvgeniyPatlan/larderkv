@@ -10,7 +10,7 @@
 #include "commands/server_services.h"
 #include "types/set_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void ReplySet(ExecContext& ctx, const std::vector<std::string>& members) {
@@ -146,4 +146,4 @@ void RegisterSetCommands(CommandRegistry& r) {
   r.Register({"smove", 4, kCmdWrite | kCmdFast, 1, 2, 1, &SMove});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -6,7 +6,7 @@
 #include <chrono>
 #include <thread>
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using namespace std::chrono_literals;
@@ -38,4 +38,4 @@ TEST(RateLimiter, ACancelEndsTheWait) {
 }
 
 }  // namespace
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

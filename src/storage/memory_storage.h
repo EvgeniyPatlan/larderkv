@@ -10,7 +10,7 @@
 
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Test fake. Copy-on-write: every commit copies the tables, so snapshots are just
 // shared_ptrs. Correct and simple, deliberately not fast. Unlike TidesDB it has no limit on the
@@ -46,4 +46,4 @@ class InMemoryStorage final : public Storage {
   std::atomic<MetaPutHook*> meta_hook_{nullptr};
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

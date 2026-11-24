@@ -8,13 +8,13 @@
 // Designated initializers deliberately leave most TestServer::Options fields defaulted.
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 
 TEST(ServerIT, PingEchoAndBinarySafety) {  // Review Focus #3
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"PING"}).str, "PONG");
@@ -23,7 +23,7 @@ TEST(ServerIT, PingEchoAndBinarySafety) {  // Review Focus #3
 }
 
 TEST(ServerIT, InlineAndPipelinedRequests) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_TRUE(c->SendRaw("PING\r\nPING\r\n"));
@@ -43,7 +43,7 @@ TEST(ServerIT, InlineAndPipelinedRequests) {
 }
 
 TEST(ServerIT, Hello3ReturnsMap) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   const RespValue r = c->Command({"HELLO", "3"});
@@ -53,7 +53,7 @@ TEST(ServerIT, Hello3ReturnsMap) {
 }
 
 TEST(ServerIT, RequirePassFlow) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--requirepass", "s3cret"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--requirepass", "s3cret"}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"PING"}).str, "NOAUTH Authentication required.");
@@ -63,7 +63,7 @@ TEST(ServerIT, RequirePassFlow) {
 }
 
 TEST(ServerIT, ConfigSetRequirepassAffectsNewConnectionsOnly) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c1 = s.Connect();
   ASSERT_NE(c1, nullptr);
   EXPECT_EQ(c1->Command({"CONFIG", "SET", "requirepass", "x"}).str, "OK");
@@ -74,7 +74,7 @@ TEST(ServerIT, ConfigSetRequirepassAffectsNewConnectionsOnly) {
 }
 
 TEST(ServerIT, UnknownCommandAndProtocolError) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"NOPE"}).str, "ERR unknown command 'NOPE', with args beginning with: ");
@@ -86,7 +86,7 @@ TEST(ServerIT, UnknownCommandAndProtocolError) {
 }
 
 TEST(ServerIT, InfoReportsPortAndClients) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   // WaitReady's probe connection is released asynchronously; poll until it is gone.
@@ -102,7 +102,7 @@ TEST(ServerIT, InfoReportsPortAndClients) {
 }
 
 TEST(ServerIT, ShutdownCommandExitsZero) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_TRUE(c->Send({"SHUTDOWN"}));
@@ -111,7 +111,7 @@ TEST(ServerIT, ShutdownCommandExitsZero) {
 }
 
 TEST(ServerIT, SigtermExitsZeroWithClientsConnected) {  // Review Focus #4
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto idle = s.Connect();
   auto partial = s.Connect();
   ASSERT_NE(idle, nullptr);
@@ -121,7 +121,7 @@ TEST(ServerIT, SigtermExitsZeroWithClientsConnected) {  // Review Focus #4
 }
 
 TEST(ServerIT, AbruptClientDisconnectDoesNotAffectServer) {  // Review Focus #4
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   {
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
@@ -133,8 +133,8 @@ TEST(ServerIT, AbruptClientDisconnectDoesNotAffectServer) {  // Review Focus #4
 }
 
 TEST(ServerIT, SecondInstanceOnSameDirExitsWithCode2) {  // Review Focus #5
-  TestServer first(TIDESKV_SERVER_BIN);
-  TestServer second(TIDESKV_SERVER_BIN, {.dir = first.dir(), .wait_ready = false});
+  TestServer first(LARDERKV_SERVER_BIN);
+  TestServer second(LARDERKV_SERVER_BIN, {.dir = first.dir(), .wait_ready = false});
   EXPECT_EQ(second.Wait(), 2);
   EXPECT_NE(second.Stderr().find("locked"), std::string::npos) << second.Stderr();
   auto c = first.Connect();
@@ -143,30 +143,30 @@ TEST(ServerIT, SecondInstanceOnSameDirExitsWithCode2) {  // Review Focus #5
 }
 
 TEST(ServerIT, RestartReusesDataDirectory) {  // Review Focus #5
-  TempDir dir("tideskv-it-restart");
+  TempDir dir("larderkv-it-restart");
   {
-    TestServer a(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer a(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     EXPECT_EQ(a.Terminate(), 0) << a.Stderr();
   }
-  TestServer b(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer b(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = b.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"PING"}).str, "PONG");
 }
 
 TEST(ServerIT, PortInUseExitsWithCode3) {
-  TestServer first(TIDESKV_SERVER_BIN);
-  TestServer second(TIDESKV_SERVER_BIN, {.port = first.port(), .wait_ready = false});
+  TestServer first(LARDERKV_SERVER_BIN);
+  TestServer second(LARDERKV_SERVER_BIN, {.port = first.port(), .wait_ready = false});
   EXPECT_EQ(second.Wait(), 3) << second.Stderr();
 }
 
 TEST(ServerIT, BadConfigExitsWithCode1) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--port", "0"}, .wait_ready = false});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--port", "0"}, .wait_ready = false});
   EXPECT_EQ(s.Wait(), 1) << s.Stderr();
 }
 
 TEST(ServerIT, RequirepassFromEnvironment) {
-  TestServer s(TIDESKV_SERVER_BIN, {.env = {{"TIDESKV_REQUIREPASS", "envpw"}}});
+  TestServer s(LARDERKV_SERVER_BIN, {.env = {{"LARDERKV_REQUIREPASS", "envpw"}}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"PING"}).str, "NOAUTH Authentication required.");
@@ -175,4 +175,4 @@ TEST(ServerIT, RequirepassFromEnvironment) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

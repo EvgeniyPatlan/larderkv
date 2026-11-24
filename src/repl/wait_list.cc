@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 int64_t CountAtLeast(const std::vector<uint64_t>& acks, uint64_t seq) {
   return static_cast<int64_t>(
@@ -55,4 +55,4 @@ size_t WaitList::size() const {
   return entries_.size();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

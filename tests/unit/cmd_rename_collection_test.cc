@@ -9,7 +9,7 @@
 #include "encoding/object_codec.h"
 #include "support/command_harness.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Arr;
@@ -134,4 +134,4 @@ TEST_F(RenameCollection, ZsetEntriesMoveToo) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

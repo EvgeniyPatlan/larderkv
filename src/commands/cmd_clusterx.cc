@@ -14,7 +14,7 @@
 
 // CLUSTERX (Kvrocks v2.17.0 cmd_cluster.cc CommandClusterX; M7a D8, D11): parsed first, then refused when
 // cluster mode is off, as Kvrocks. MIGRATE and FLUSHSLOTS run in cmd_clusterx_migrate.cc (M7b).
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using cluster::ClusterManager;
@@ -119,4 +119,4 @@ void RegisterClusterxCommand(CommandRegistry& r) {
       {"clusterx", -2, kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdLoading | kCmdStale, 0, 0, 0, &Clusterx});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

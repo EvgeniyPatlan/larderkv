@@ -5,7 +5,7 @@
 
 #include "exec/thread_commit_seq.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string KeyOf(uint8_t db, std::string_view key) {
@@ -210,4 +210,4 @@ size_t BlockingRegistry::blocking_keys() const {
   return by_key_.size();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

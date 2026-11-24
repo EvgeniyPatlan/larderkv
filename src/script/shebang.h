@@ -4,7 +4,7 @@
 
 #include "common/status.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Script flags from a "#!lua flags=..." first line (eval.c evalExtractShebangFlags, M5b H8).
 struct ScriptFlags {
@@ -24,4 +24,4 @@ struct ParsedScript {
 // UserError with Redis's text for a bad shebang.
 Result<ParsedScript> ParseShebang(std::string_view body);
 
-}  // namespace tideskv
+}  // namespace larderkv

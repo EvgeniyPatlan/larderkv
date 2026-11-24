@@ -15,8 +15,8 @@
 #include "types/special_key_filter.h"
 
 // DEBUG: only the DIGEST / DIGEST-VALUE subcommands (debug.c), with Redis's exact algorithm, plus the
-// TidesKV-only DIGEST-INDEX (M7a D23) and SPECIAL-KEYS (B1).
-namespace tideskv {
+// LarderKV-only DIGEST-INDEX (M7a D23) and SPECIAL-KEYS (B1).
+namespace larderkv {
 namespace {
 
 void DebugHelp(ExecContext& ctx) {
@@ -64,7 +64,7 @@ void DebugDigestValue(ExecContext& ctx, const ArgList& argv) {
   for (const auto& d : digests) ctx.reply.SimpleString(DigestHex(d));
 }
 
-// M7a D23: TidesKV only. DEBUG DIGEST stays byte-identical to Redis (R6).
+// M7a D23: LarderKV only. DEBUG DIGEST stays byte-identical to Redis (R6).
 void DebugDigestIndex(ExecContext& ctx) {
   IndexDigest d;
   const Engine::LoadingReadScope during_load;  // CF6: DEBUG works while a full sync loads
@@ -78,7 +78,7 @@ void DebugDigestIndex(ExecContext& ctx) {
   ctx.reply.Integer(static_cast<int64_t>(d.orphans));
 }
 
-// B1: TidesKV only. Every meta record that is a collection or has a TTL, and how many of them the
+// B1: LarderKV only. Every meta record that is a collection or has a TTL, and how many of them the
 // special-key filter lacks (any is a bug: a blind SET could then overwrite a live collection or TTL).
 void DebugSpecialKeys(ExecContext& ctx) {
   SpecialKeyCheck c;
@@ -93,7 +93,7 @@ void DebugSpecialKeys(ExecContext& ctx) {
   ctx.reply.Integer(static_cast<int64_t>(c.missing));
 }
 
-// M7b D23: TidesKV only. One slot range of db 0; TTL mixes each key's exact deadline.
+// M7b D23: LarderKV only. One slot range of db 0; TTL mixes each key's exact deadline.
 void DebugDigestSlots(ExecContext& ctx, const ArgList& argv) {
   if (argv.size() > 4 || (argv.size() == 4 && !EqualsIgnoreCase(argv[3], "ttl"))) {
     return ctx.reply.Error(kErrSyntax);
@@ -127,4 +127,4 @@ void RegisterDebugCommands(CommandRegistry& r) {
   r.Register({"debug", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &Debug});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

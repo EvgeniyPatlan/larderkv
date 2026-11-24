@@ -5,7 +5,7 @@
 #include "encoding/key_layout.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 inline constexpr std::string_view kFormatVersionKey = "format_version";  // in the sys CF
 // The M2 plan D1/D2 layout; "2" is the same without the slot in the keyspace keys (slotless layout design).
@@ -34,4 +34,4 @@ struct OpenedFormat {
 // version.
 Result<OpenedFormat> OpenFormat(Storage& storage, bool cluster_enabled);
 
-}  // namespace tideskv
+}  // namespace larderkv

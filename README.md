@@ -1,6 +1,6 @@
-# TidesKV
+# LarderKV
 
-TidesKV is a Redis-compatible key-value server written in C++20. It stores data on disk, using the [TidesDB](https://github.com/tidesdb/tidesdb) storage engine.
+LarderKV is a Redis-compatible key-value server written in C++20. It stores data on disk, using the [TidesDB](https://github.com/tidesdb/tidesdb) storage engine.
 
 It speaks RESP2 and RESP3 and follows Redis 7.2 semantics for the commands it supports. It also offers master–replica replication and a cluster mode that the [Apache Kvrocks](https://kvrocks.apache.org/) controller can manage.
 
@@ -38,14 +38,14 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 
 **Cluster mode** (`cluster-enabled yes`)
 - Redis Cluster routing: `MOVED`, `ASK`, `CROSSSLOT`, `CLUSTERDOWN` and `TRYAGAIN`.
-- `CLUSTER` views, and topology pushed through Kvrocks's `CLUSTERX` protocol, so [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a TidesKV cluster.
+- `CLUSTER` views, and topology pushed through Kvrocks's `CLUSTERX` protocol, so [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a LarderKV cluster.
 - Online slot migration (`CLUSTERX MIGRATE`), with a per-slot write fence and no lost acknowledged writes.
 
 **Not supported yet** (planned for v1.x): Streams, Bitmaps, HyperLogLog, Geo, Pub/Sub, JSON, Search, TLS and ACLs. `MOVE`, `COPY` and `SWAPDB` are also missing. On-disk compatibility with Redis RDB or Kvrocks is a non-goal. See the [roadmap](ROADMAP.md) for what comes next.
 
 Run `COMMAND LIST` against a server for the exact command set.
 
-For a guided demo and a tour of how TidesKV works, see the [tutorial](docs/tutorial.md).
+For a guided demo and a tour of how LarderKV works, see the [tutorial](docs/tutorial.md).
 
 ## Quick start
 
@@ -59,17 +59,17 @@ cmake --preset release
 cmake --build --preset release -j
 ```
 
-The binary is `build/release/src/tideskv-server`. CMake fetches its dependencies, TidesDB, asio, spdlog and GoogleTest, at pinned versions. To build without compression libraries, add `-DTIDESKV_COMPRESSION=OFF`.
+The binary is `build/release/src/larderkv-server`. CMake fetches its dependencies, TidesDB, asio, spdlog and GoogleTest, at pinned versions. To build without compression libraries, add `-DLARDERKV_COMPRESSION=OFF`.
 
 ### Run
 
 ```bash
-build/release/src/tideskv-server                       # defaults: 127.0.0.1:6666, data in ./data
-build/release/src/tideskv-server tideskv.conf          # Redis-style "name value" config file
-build/release/src/tideskv-server --port 6380 --dir /var/lib/tideskv --sync-mode full
+build/release/src/larderkv-server                       # defaults: 127.0.0.1:6666, data in ./data
+build/release/src/larderkv-server larderkv.conf          # Redis-style "name value" config file
+build/release/src/larderkv-server --port 6380 --dir /var/lib/larderkv --sync-mode full
 ```
 
-Settings are applied in this order of precedence: config file < environment (`TIDESKV_REQUIREPASS`) < command-line `--name value` pairs.
+Settings are applied in this order of precedence: config file < environment (`LARDERKV_REQUIREPASS`) < command-line `--name value` pairs.
 
 Connect with any Redis client:
 
@@ -138,7 +138,7 @@ ctest --preset debug -j8                                # unit, contract, integr
 cmake --preset asan  && cmake --build --preset asan -j && ctest --preset asan -j8
 cmake --preset tsan  && cmake --build --preset tsan -j && ctest --preset tsan -j8
 scripts/coverage.sh                                     # llvm-cov line coverage, gate 80 %
-scripts/compat.sh build/release/src/tideskv-server      # Go compatibility suites (needs Go ≥ 1.22)
+scripts/compat.sh build/release/src/larderkv-server      # Go compatibility suites (needs Go ≥ 1.22)
 scripts/docker-ci.sh                                    # every CI job in a clean Ubuntu 24.04 container
 ```
 
@@ -179,6 +179,6 @@ data, a check of behaviour rather than a performance claim: see
 
 ## License
 
-TidesKV is released under the [MIT License](LICENSE).
+LarderKV is released under the [MIT License](LICENSE).
 
 Some test code is derived from Apache Kvrocks and is licensed under the Apache License 2.0. `third_party/` contains Lua, fpconv and sha1 under their own licenses. See [NOTICE](NOTICE) for the attributions.

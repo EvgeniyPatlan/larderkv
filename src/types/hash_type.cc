@@ -8,7 +8,7 @@
 #include "types/collection.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kHash = encoding::ValueType::kHash;
@@ -185,4 +185,4 @@ Result<std::vector<std::string>> HashRandomFields(ReadView& view, uint8_t db, st
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

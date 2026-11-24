@@ -20,7 +20,7 @@
 #include "support/latched_storage.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ReplOp;
@@ -328,10 +328,10 @@ TEST(ReplLogConcurrentTest, AFailedHeadCommitLeavesTheNextOneToCarryTheHead) {
 }
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define TIDESKV_UNIT_SANITIZED 1
+#define LARDERKV_UNIT_SANITIZED 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define TIDESKV_UNIT_SANITIZED 1
+#define LARDERKV_UNIT_SANITIZED 1
 #endif
 #endif
 
@@ -342,7 +342,7 @@ TEST(ReplLogConcurrentTest, ConcurrentDormantCommitsAreGapFreeAndCumIsExact) {
   ASSERT_TRUE(log.Recover().ok());
   constexpr int kThreads = 8;
   // InMemoryStorage copies every table on each commit (see repl_log_test.cc's gap-free test).
-#ifdef TIDESKV_UNIT_SANITIZED
+#ifdef LARDERKV_UNIT_SANITIZED
   constexpr int kPerThread = 150;
 #else
   constexpr int kPerThread = 500;
@@ -388,4 +388,4 @@ TEST(ReplLogConcurrentTest, AnActiveLogStillSerializesCommits) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

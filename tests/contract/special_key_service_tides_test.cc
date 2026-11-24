@@ -18,7 +18,7 @@
 
 // B1 on the real engine: the startup scan (fresh read views per chunk) against TidesDB's commit visibility
 // while writers add collections and TTL keys through the Engine.
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string Meta(encoding::ValueType type, int64_t expire_ms) {
@@ -127,4 +127,4 @@ TEST(SpecialKeyServiceTides, ScanLeavesBlockCacheUntouched) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

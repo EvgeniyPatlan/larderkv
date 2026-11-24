@@ -2,7 +2,7 @@
 
 #include "commands/info.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void Add(std::string& out, const std::string& key, const std::string& value) {
@@ -61,4 +61,4 @@ std::string FormatReplicationSection(const ReplicationStats& r) {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

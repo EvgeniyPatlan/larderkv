@@ -4,7 +4,7 @@
 #include "encoding/meta_codec.h"
 #include "types/slot_keys.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Result<ExpireDeletes> CollectExpireDeletes(ReadView& view, uint16_t first, uint16_t last,
                                            std::string_view after, size_t limit) {
@@ -41,4 +41,4 @@ std::vector<encoding::ReplOp> SlotRangeDeletes(uint16_t first, uint16_t last) {
   return ops;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -6,7 +6,7 @@ import uc_report_method
 from uc_report_f1 import f1_items, render_f1
 
 CASES = ("U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "F1")
-NAMES = {"tideskv": "TidesKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB", "kvrocks-cron": "Kvrocks+cron"}
+NAMES = {"larderkv": "LarderKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB", "kvrocks-cron": "Kvrocks+cron"}
 F1_NOT_RUN = "F1 not run"
 F2_NOT_RUN = "F2 not run"
 QUICK_BANNER = "quick: not a disk result, no verdicts"
@@ -65,7 +65,7 @@ OTHER_NOTES = {
            "acked-at-signal row is the count when the signal was sent (the 50 ms poll overshoots a little). The fill "
            "counts the writer's writes only, not the preload or what a restart's WAL replay leaves in the memtable. A "
            "point that did not reach its count in time is ERR."],
-    "U8": ["TidesKV has no COMPACT, so the compaction figure exists for Kvrocks only. It comes from a fresh load of "
+    "U8": ["LarderKV has no COMPACT, so the compaction figure exists for Kvrocks only. It comes from a fresh load of "
            "U1's data on an empty server followed by a full COMPACT, so it is the steady state of the same data.",
            "Kvrocks' disk after a load depends on how much data compaction has moved into its bottom level, the only "
            "compressed one by default; the share left uncompressed is shown beside it.",
@@ -150,18 +150,18 @@ def _vs_text(case_s, head):
 
 
 def _reason(head):
-    t = head["configs"].get("tideskv")
+    t = head["configs"].get("larderkv")
     ks = [(s, c) for s, c in head["configs"].items() if s.startswith("kvrocks") and c]
     vs = next(((s, c) for s, c in ks if s == head["vs"]), ks[0] if ks else None)
     if not t or not vs:
         return head["title"]
-    return "%s: TidesKV %s vs %s %s" % (head["title"], fmt_cell(t, head["unit"], cap=head.get("cap")), NAMES[vs[0]],
+    return "%s: LarderKV %s vs %s %s" % (head["title"], fmt_cell(t, head["unit"], cap=head.get("cap")), NAMES[vs[0]],
                                         fmt_cell(vs[1], head["unit"], cap=head.get("cap")))
 
 
 def _non_tie(cs):
-    """'title (label)' for every counted metric with a TidesKV- or Kvrocks-better verdict (spec 5a: a row lists each)."""
-    wins = ("TidesKV better", "Kvrocks better")
+    """'title (label)' for every counted metric with a LarderKV- or Kvrocks-better verdict (spec 5a: a row lists each)."""
+    wins = ("LarderKV better", "Kvrocks better")
     return ["%s (%s)" % (e["title"], e["verdict"]["label"]) for e in cs["metrics"]
             if e["verdict"] and (e["headline"] or e["pros_cons"]) and e["verdict"]["label"] in wins]
 
@@ -192,7 +192,7 @@ def _item(case, e):
 
 def _pros_cons(summary):
     out = ["## Pros and cons", ""]
-    lists = {k: [] for k in ("tideskv_pros", "tideskv_cons", "kvrocks_pros", "kvrocks_cons", "even")}
+    lists = {k: [] for k in ("larderkv_pros", "larderkv_cons", "kvrocks_pros", "kvrocks_cons", "even")}
     skipped = 0
     if summary["quick"]:  # no performance verdicts, but F1 results count
         out += ["No verdicts in a quick run, so the performance cases draw no pros and cons; the F1 command results below do.", ""]
@@ -201,17 +201,17 @@ def _pros_cons(summary):
             v = e["verdict"]
             if not v or not (e["headline"] or e["pros_cons"]):
                 continue
-            if v["label"] == "TidesKV better":
-                lists["tideskv_pros"].append("TidesKV: " + _item(case, e)); lists["kvrocks_cons"].append("TidesKV: " + _item(case, e))
+            if v["label"] == "LarderKV better":
+                lists["larderkv_pros"].append("LarderKV: " + _item(case, e)); lists["kvrocks_cons"].append("LarderKV: " + _item(case, e))
             elif v["label"] == "Kvrocks better":
-                lists["kvrocks_pros"].append("Kvrocks: " + _item(case, e)); lists["tideskv_cons"].append("Kvrocks: " + _item(case, e))
+                lists["kvrocks_pros"].append("Kvrocks: " + _item(case, e)); lists["larderkv_cons"].append("Kvrocks: " + _item(case, e))
             elif v["label"] == "tie":
                 lists["even"].append("%s (%s)" % (e["title"], case))
             else:
                 skipped += 1
     for k, items in (f1_items(summary["f1"]) if summary["f1"] else {}).items():
         lists.setdefault(k, []).extend(items)
-    for title, key in (("TidesKV pros", "tideskv_pros"), ("TidesKV cons", "tideskv_cons"), ("Kvrocks pros", "kvrocks_pros"),
+    for title, key in (("LarderKV pros", "larderkv_pros"), ("LarderKV cons", "larderkv_cons"), ("Kvrocks pros", "kvrocks_pros"),
                        ("Kvrocks cons", "kvrocks_cons"), ("Even (inside the noise band)", "even")):
         out += ["**%s**" % title, ""] + ["- " + x for x in lists[key]] + ([] if lists[key] else ["- none"]) + [""]
     if skipped:
@@ -382,7 +382,7 @@ def _case_section(case, cs, summary):
     title, _models, question = INFO[case]
     out = ["### %s: %s" % (case, title), "", "**Question.** " + question, ""]
     out += _setup(case, cs, summary)
-    out += ["**Results** (median [min–max] over repetitions; ratio above 1 means TidesKV is better):", ""]
+    out += ["**Results** (median [min–max] over repetitions; ratio above 1 means LarderKV is better):", ""]
     out += _results(cs) + [""] + _notes(cs)
     out += _extras(case, cs, summary) + _timelines(case, cs)
     notes = list(OTHER_NOTES.get(case, []))
@@ -403,11 +403,11 @@ def _case_section(case, cs, summary):
 
 def render(summary):
     meta, quick = summary["meta"], summary["quick"]
-    out = ["# TidesKV vs Kvrocks: use-case suite", ""]
+    out = ["# LarderKV vs Kvrocks: use-case suite", ""]
     if quick:
         out += ["> **%s**" % QUICK_BANNER, ""]
-    out += ["Run %s on %s. TidesKV %s against %s." % (meta.get("started_utc", "?"), meta.get("host", "?"),
-                                                      meta.get("tideskv_sha", "?"), meta.get("kvrocks_image", "?")), ""]
+    out += ["Run %s on %s. LarderKV %s against %s." % (meta.get("started_utc", "?"), meta.get("host", "?"),
+                                                      meta.get("larderkv_sha", "?"), meta.get("kvrocks_image", "?")), ""]
     out += ["## Summary", ""] + _matrix(summary) + [""]
     out += _pros_cons(summary)
     out += ["## Per-case results", ""]

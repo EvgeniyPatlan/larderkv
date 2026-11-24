@@ -20,7 +20,7 @@
 
 // CLUSTER (M7a D11, D12): Redis 7.2 subcommand names and shapes, Kvrocks texts where the controller parses
 // them.
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using cluster::ClusterManager;
@@ -268,4 +268,4 @@ void RegisterClusterCommands(CommandRegistry& r) {
   r.Register({"asking", 1, kCmdFast, 0, 0, 0, &AskingCmd});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

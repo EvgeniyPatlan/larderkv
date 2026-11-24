@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <unordered_set>
 
-namespace tideskv {
+namespace larderkv {
 
 std::vector<uint64_t> SamplePositions(uint64_t n, uint64_t count, bool distinct, std::mt19937_64& rng) {
   std::vector<uint64_t> out;
@@ -28,4 +28,4 @@ std::vector<uint64_t> SamplePositions(uint64_t n, uint64_t count, bool distinct,
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

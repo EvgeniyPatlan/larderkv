@@ -4,7 +4,7 @@
 
 #include <string>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Reference SipHash-2-4 vectors (Aumasson & Bernstein, vectors.h / paper appendix A):
@@ -36,4 +36,4 @@ TEST(SipHash24, PositionDigestIsStableWithinTheProcess) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

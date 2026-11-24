@@ -16,7 +16,7 @@
 // Shared logic of the collection types (hash, set; M3 plan E2). A collection is one meta
 // record {type, oid, size} plus one subkey entry per element: [db][slot][oid][field] -> value.
 // meta.size is kept exact, and a collection with 0 elements is never stored.
-namespace tideskv {
+namespace larderkv {
 
 struct Collection {
   uint8_t db = 0;
@@ -78,4 +78,4 @@ struct Element {
 Result<std::vector<Element>> RandomElements(ReadView& view, const Collection& c, int64_t count,
                                             std::mt19937_64& rng);
 
-}  // namespace tideskv
+}  // namespace larderkv

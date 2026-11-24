@@ -4,7 +4,7 @@
 
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::string Call(ScriptBridge& b, const ArgList& argv, int resp = 2) {
@@ -69,4 +69,4 @@ TEST(ScriptBridge, PushesSignalWaitersThroughTheCallersReadyList) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

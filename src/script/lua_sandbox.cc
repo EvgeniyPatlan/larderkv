@@ -15,7 +15,7 @@
 // and luaCallFunction. Functions run by Lua (lua_CFunction or under lua_cpcall) have no C++ object
 // with a destructor alive when Lua may raise (lua-integration.md §6).
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // The globals allowed while the state is built (sl:46-115): libraries, the Redis API, the Lua
@@ -350,7 +350,7 @@ void WriteScriptError(lua_State* L, const std::string& sha, resp::ReplyBuilder& 
     lua_pop(L, 2);  // its error, then the error table
     return;
   }
-  std::string text = std::move(info.msg);  // Redis would crash without `err`; TidesKV sends "-"
+  std::string text = std::move(info.msg);  // Redis would crash without `err`; LarderKV sends "-"
   if (info.has_source && info.has_line) {
     text += " script: " + sha + ", on " + info.source + ":" + info.line + ".";
   }
@@ -427,4 +427,4 @@ LuaSandbox::RunResult LuaSandbox::Run(const std::string& sha, const std::vector<
 
 size_t LuaSandbox::memory_bytes() const { return static_cast<size_t>(lua_gc(L_, LUA_GCCOUNT, 0)) * 1024; }
 
-}  // namespace tideskv
+}  // namespace larderkv

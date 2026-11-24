@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"tideskv.local/compat/util"
+	"larderkv.local/compat/util"
 )
 
 func TestDumpStateCanonical(t *testing.T) {
@@ -46,7 +46,7 @@ func TestDiffStateReportsBothSides(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("want 2 lines, got %v", got)
 	}
-	if got[0] != `k1: tideskv=x kvrocks=y` {
+	if got[0] != `k1: larderkv=x kvrocks=y` {
 		t.Fatalf("line0 %q", got[0])
 	}
 }

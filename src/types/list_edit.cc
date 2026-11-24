@@ -8,7 +8,7 @@
 #include "types/collection.h"
 #include "types/list_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kList = encoding::ValueType::kList;
@@ -208,4 +208,4 @@ Result<std::optional<std::vector<int64_t>>> ListPos(ReadView& view, uint8_t db, 
   return Out(std::move(out));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

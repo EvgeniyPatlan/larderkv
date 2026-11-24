@@ -8,7 +8,7 @@
 #include "common/string_util.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status ParseBlockTimeout(std::string_view arg, int64_t now_ms, int64_t* timeout_ms) {
   long double v = 0;
@@ -33,4 +33,4 @@ Status ParseMsTimeout(std::string_view arg, int64_t now_ms, int64_t* ms) {
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

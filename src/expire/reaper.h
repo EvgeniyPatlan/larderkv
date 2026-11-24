@@ -15,7 +15,7 @@
 #include "common/status.h"
 #include "exec/engine.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Active expiry (spec §4.5): deletes objects whose deadline has passed, through Engine
 // like any write command. Reads already hide expired objects; this reclaims them.
@@ -91,4 +91,4 @@ class ExpireReaper {
   std::thread thread_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

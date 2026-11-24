@@ -2,7 +2,7 @@
 
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status ValidateKey(std::string_view key) {
   return key.empty() ? Status::InvalidArgument("key must not be empty") : Status::Ok();
@@ -30,4 +30,4 @@ Status ValidateSavepointName(std::string_view name) {
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

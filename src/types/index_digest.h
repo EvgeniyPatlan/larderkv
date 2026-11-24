@@ -5,11 +5,11 @@
 #include "storage/storage.h"
 #include "types/digest.h"
 
-// DEBUG DIGEST-INDEX (M7a D23, a TidesKV extension): what DEBUG DIGEST deliberately leaves out (Redis mixes
+// DEBUG DIGEST-INDEX (M7a D23, a LarderKV extension): what DEBUG DIGEST deliberately leaves out (Redis mixes
 // only the constant "!!expire!!" per key with a TTL): the exact deadlines and the expire index itself. Two
 // nodes with the same op history have the same result; `missing` must be 0 on any node (a lost expire entry
 // is a key that never expires). Stale entries (`orphans`) are legal on a master (spec §4.5).
-namespace tideskv {
+namespace larderkv {
 
 struct IndexDigest {
   Digest20 digest{};     // xor of SHA1 over each meta-with-TTL (db, deadline, key) and each raw expire entry
@@ -21,4 +21,4 @@ struct IndexDigest {
 // Walks the meta and expire CFs of every db; pass a snapshot view.
 Result<IndexDigest> ComputeIndexDigest(ReadView& view);
 
-}  // namespace tideskv
+}  // namespace larderkv

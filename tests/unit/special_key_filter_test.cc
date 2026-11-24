@@ -14,7 +14,7 @@
 #include "encoding/meta_codec.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string RandomKey(std::mt19937_64& rng) {
@@ -106,15 +106,15 @@ TEST(SpecialKeyFilter, GrowthAndSaturation) {
 
 // ASan and TSan abort on an allocation this large instead of throwing std::bad_alloc.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define TIDESKV_FILTER_TEST_SANITIZED 1
+#define LARDERKV_FILTER_TEST_SANITIZED 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define TIDESKV_FILTER_TEST_SANITIZED 1
+#define LARDERKV_FILTER_TEST_SANITIZED 1
 #endif
 #endif
 
 TEST(SpecialKeyFilter, FailedResetKeepsTheOldFilterIntact) {
-#ifdef TIDESKV_FILTER_TEST_SANITIZED
+#ifdef LARDERKV_FILTER_TEST_SANITIZED
   GTEST_SKIP() << "sanitizer allocators abort on oversized requests";
 #endif
   SpecialKeyFilter f(1000, size_t{1} << 58);
@@ -200,4 +200,4 @@ TEST(SpecialKeyFilter, CheckSpecialKeysCountsMissing) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

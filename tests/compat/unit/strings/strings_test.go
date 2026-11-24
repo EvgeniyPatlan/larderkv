@@ -18,7 +18,7 @@
 * specific language governing permissions and limitations
 * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/strings/strings_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/strings/strings_test.go; changes are marked "larderkv:".
 
 package strings
 
@@ -32,11 +32,11 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestString(t *testing.T) {
-	testString(t, util.KvrocksServerConfigs{}) // tideskv: no txn-context-enabled option
+	testString(t, util.KvrocksServerConfigs{}) // larderkv: no txn-context-enabled option
 }
 
 func testString(t *testing.T, configs util.KvrocksServerConfigs) {
@@ -267,7 +267,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("DelEX command no args", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		key := "test-string-key69"
 		value := "test-strings-value69"
 		require.NoError(t, rdb.Set(ctx, key, value, 0).Err())
@@ -285,7 +285,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("DelEX command with args", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		key := "test-string-key69"
 		value := "Hello world"
 		require.NoError(t, rdb.Set(ctx, key, value, 0).Err())
@@ -342,7 +342,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("DelEX IFDEQ and IFDNE accept uppercase digest", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		key := "test-string-key-uppercase-digest"
 		value := "Hello world"
 		var digest string
@@ -360,7 +360,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("DelEX IFDEQ and IFDNE reject invalid digest length", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		key := "test-string-key-invalid-digest"
 		value := "Hello world"
 
@@ -418,7 +418,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("MSETEX wrong args", func(t *testing.T) {
-		t.Skip("tideskv: MSETEX is Redis 8.x")
+		t.Skip("larderkv: MSETEX is Redis 8.x")
 		r := rdb.Do(ctx, "msetex", "0").Err()
 		require.ErrorContains(t, r, "wrong number")
 		r = rdb.Do(ctx, "msetex", "0", "a", "1").Err()
@@ -434,7 +434,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("MSETEX with NX|XX", func(t *testing.T) {
-		t.Skip("tideskv: MSETEX is Redis 8.x")
+		t.Skip("larderkv: MSETEX is Redis 8.x")
 		require.NoError(t, rdb.Del(ctx, "xx1", "xx2").Err())
 		res := rdb.MSetEX(ctx, redis.MSetEXArgs{Condition: redis.NX}, "xx1", "1", "xx2", "2")
 		require.EqualValues(t, 1, res.Val())
@@ -459,7 +459,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("MSETEX with TTL", func(t *testing.T) {
-		t.Skip("tideskv: MSETEX is Redis 8.x")
+		t.Skip("larderkv: MSETEX is Redis 8.x")
 		require.NoError(t, rdb.Del(ctx, "a", "b").Err())
 		res := rdb.MSetEX(ctx, redis.MSetEXArgs{
 			Condition: redis.NX,
@@ -495,7 +495,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("MSETEX with KEEPTTL", func(t *testing.T) {
-		t.Skip("tideskv: MSETEX is Redis 8.x")
+		t.Skip("larderkv: MSETEX is Redis 8.x")
 		require.NoError(t, rdb.Set(ctx, "k1", "v", 5*time.Second).Err())
 		require.NoError(t, rdb.Del(ctx, "k2").Err())
 		res := rdb.MSetEX(ctx, redis.MSetEXArgs{
@@ -510,7 +510,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("MSETEX with TXN", func(t *testing.T) {
-		t.Skip("tideskv: MSETEX is Redis 8.x")
+		t.Skip("larderkv: MSETEX is Redis 8.x")
 		require.NoError(t, rdb.Del(ctx, "k1", "k2").Err())
 		res := rdb.MSetEX(ctx, redis.MSetEXArgs{}, "k1", "v1")
 		require.EqualValues(t, 1, res.Val())
@@ -573,21 +573,21 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("SETBIT against key with wrong type", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		require.NoError(t, rdb.Del(ctx, "mykey").Err())
 		require.NoError(t, rdb.LPush(ctx, "mykey", "foo").Err())
 		require.ErrorContains(t, rdb.SetBit(ctx, "mykey", 0, 1).Err(), "WRONGTYPE")
 	})
 
 	t.Run("SETBIT with out of range bit offset", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		require.NoError(t, rdb.Del(ctx, "mykey").Err())
 		require.ErrorContains(t, rdb.SetBit(ctx, "mykey", 4*1024*1024*1024+2, 1).Err(), "out of range")
 		require.ErrorContains(t, rdb.SetBit(ctx, "mykey", -1, 1).Err(), "an integer")
 	})
 
 	t.Run("SETBIT with non-bit argument", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		require.NoError(t, rdb.Del(ctx, "mykey").Err())
 		require.ErrorContains(t, rdb.SetBit(ctx, "mykey", 1, -1).Err(), "out of range")
 		require.ErrorContains(t, rdb.SetBit(ctx, "mykey", 1, 2).Err(), "out of range")
@@ -596,7 +596,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("SETBIT/GETBIT/BITCOUNT/BITPOS boundary check (type string)", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		// When setting the last possible bit (offset equal to 2^32 -1) and the string value stored at key
 		// does not yet hold a string value, or holds a small string value, Kvrocks needs to allocate all
 		// intermediate memory which can block the server for some time. See also https://redis.io/commands/setbit/.
@@ -621,7 +621,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("GETBIT against string-encoded key", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		// Single byte with 2nd and 3rd bit set
 		require.NoError(t, rdb.Set(ctx, "mykey", "`", 0).Err())
 
@@ -638,7 +638,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("GETBIT against integer-encoded key", func(t *testing.T) {
-		t.Skip("tideskv: bit commands are v1.x")
+		t.Skip("larderkv: bit commands are v1.x")
 		require.NoError(t, rdb.Set(ctx, "mykey", 1, 0).Err())
 
 		// Ascii "1" is integer 49 = 00 11 00 01
@@ -711,13 +711,13 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 
 	t.Run("SETRANGE with negative offset", func(t *testing.T) {
 		require.ErrorContains(t, rdb.SetRange(ctx, "setrange_negative_offset", -1, "bar").Err(),
-			"ERR offset is out of range") // tideskv: Redis 7.2 text
+			"ERR offset is out of range") // larderkv: Redis 7.2 text
 		require.ErrorContains(t, rdb.SetRange(ctx, "setrange_negative_offset", -2147483599, "bar").Err(),
-			"ERR offset is out of range") // tideskv: Redis 7.2 text
+			"ERR offset is out of range") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("SETRANGE with offset + value length too large", func(t *testing.T) {
-		t.Skip("tideskv: proto-max-bulk-len is fixed at 512 MiB; no CONFIG option in M2")
+		t.Skip("larderkv: proto-max-bulk-len is fixed at 512 MiB; no CONFIG option in M2")
 		protoMaxBulkLen := int64(1024 * 1024)
 		require.NoError(t, rdb.ConfigSet(ctx, "proto-max-bulk-len", strconv.FormatInt(protoMaxBulkLen, 10)).Err())
 		require.ErrorContains(t, rdb.SetRange(ctx, "setrange_out_of_range", protoMaxBulkLen, "world").Err(),
@@ -756,7 +756,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	// Since go-redis does not support SUBSTR, use Do to call the SUBSTR command.
 	t.Run("SUBSTR against non-existing key", func(t *testing.T) {
 		require.NoError(t, rdb.Del(ctx, "mykey").Err())
-		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 0, -1).Val()) // tideskv: Redis 7.2 replies an empty bulk string, not nil
+		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 0, -1).Val()) // larderkv: Redis 7.2 replies an empty bulk string, not nil
 	})
 
 	t.Run("SUBSTR against string value", func(t *testing.T) {
@@ -765,7 +765,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 		require.EqualValues(t, "ll", rdb.Do(ctx, "SUBSTR", "mykey", 2, 3).Val())
 		require.EqualValues(t, "Hello World", rdb.Do(ctx, "SUBSTR", "mykey", 0, -1).Val())
 		require.EqualValues(t, "orld", rdb.Do(ctx, "SUBSTR", "mykey", -4, -1).Val())
-		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 5, 3).Val()) // tideskv: Redis 7.2 replies an empty bulk string, not nil
+		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 5, 3).Val()) // larderkv: Redis 7.2 replies an empty bulk string, not nil
 		require.EqualValues(t, " World", rdb.Do(ctx, "SUBSTR", "mykey", 5, 5000).Val())
 		require.EqualValues(t, "Hello World", rdb.Do(ctx, "SUBSTR", "mykey", -5000, 10000).Val())
 	})
@@ -775,7 +775,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 		require.EqualValues(t, "123", rdb.Do(ctx, "SUBSTR", "mykey", 0, 2).Val())
 		require.EqualValues(t, "1234", rdb.Do(ctx, "SUBSTR", "mykey", 0, -1).Val())
 		require.EqualValues(t, "234", rdb.Do(ctx, "SUBSTR", "mykey", -3, -1).Val())
-		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 5, 3).Val()) // tideskv: Redis 7.2 replies an empty bulk string, not nil
+		require.Equal(t, "", rdb.Do(ctx, "SUBSTR", "mykey", 5, 3).Val()) // larderkv: Redis 7.2 replies an empty bulk string, not nil
 		require.EqualValues(t, "4", rdb.Do(ctx, "SUBSTR", "mykey", 3, 5000).Val())
 		require.EqualValues(t, "1234", rdb.Do(ctx, "SUBSTR", "mykey", -5000, 10000).Val())
 	})
@@ -911,12 +911,12 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("Extended SET with incorrect expire value", func(t *testing.T) {
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "ex", "1234xyz").Err(), "value is not an integer or out of range")   // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "ex", "0").Err(), "invalid expire time in 'set' command")            // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "exat", "1234xyz").Err(), "value is not an integer or out of range") // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "exat", "0").Err(), "invalid expire time in 'set' command")          // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "pxat", "1234xyz").Err(), "value is not an integer or out of range") // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "pxat", "0").Err(), "invalid expire time in 'set' command")          // tideskv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "ex", "1234xyz").Err(), "value is not an integer or out of range")   // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "ex", "0").Err(), "invalid expire time in 'set' command")            // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "exat", "1234xyz").Err(), "value is not an integer or out of range") // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "exat", "0").Err(), "invalid expire time in 'set' command")          // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "pxat", "1234xyz").Err(), "value is not an integer or out of range") // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "SET", "foo", "bar", "pxat", "0").Err(), "invalid expire time in 'set' command")          // larderkv: Redis 7.2 text
 	})
 
 	t.Run("Extended SET using multiple options at once", func(t *testing.T) {
@@ -1021,7 +1021,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS normal case", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 
 		require.EqualValues(t, -1, rdb.Do(ctx, "CAS", "cas_key", "old_value", "new_value").Val())
@@ -1032,14 +1032,14 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS wrong key type", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "a_list_key").Err())
 		require.NoError(t, rdb.LPush(ctx, "a_list_key", "123").Err())
 		require.ErrorContains(t, rdb.Do(ctx, "CAS", "a_list_key", "123", "234").Err(), "WRONGTYPE")
 	})
 
 	t.Run("CAS invalid param num", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.ErrorContains(t, rdb.Do(ctx, "CAS", "cas_key", "123").Err(), "ERR wrong number of arguments")
@@ -1047,7 +1047,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 
@@ -1060,7 +1060,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire EX option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.EqualValues(t, 1, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "ex", 10).Val())
@@ -1068,7 +1068,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire Duplicate EX option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.EqualValues(t, 1, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "ex", 100, "ex", 10).Val())
@@ -1076,7 +1076,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire PX option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.EqualValues(t, 1, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "px", 10000).Val())
@@ -1084,7 +1084,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire Duplicate PX option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.EqualValues(t, 1, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "px", 1000, "px", 10000).Val())
@@ -1092,7 +1092,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire EXAT option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.NoError(t, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "exat", time.Now().Add(10*time.Second).Unix()).Err())
@@ -1100,7 +1100,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS Duplicate EXAT option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.NoError(t, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "exat", time.Now().Add(100*time.Second).Unix(), "exat", time.Now().Add(10*time.Second).Unix()).Err())
@@ -1108,7 +1108,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire PXAT option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.NoError(t, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "pxat", time.Now().Add(10*time.Second).UnixMilli()).Err())
@@ -1116,7 +1116,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS Duplicate PXAT option", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.NoError(t, rdb.Do(ctx, "cas", "cas_key", "123", "234", "pxat", time.Now().Add(100*time.Second).UnixMilli(), "pxat", time.Now().Add(10*time.Second).UnixMilli()).Err())
@@ -1124,7 +1124,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAS expire mutually exclusive options exist at the same time", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Del(ctx, "cas_key").Err())
 		require.NoError(t, rdb.Set(ctx, "cas_key", "123", 0).Err())
 		require.ErrorContains(t, rdb.Do(ctx, "CAS", "cas_key", "123", "234", "ex", 100, "px", 100000).Err(), "syntax error")
@@ -1138,7 +1138,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAD normal case", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.EqualValues(t, -1, rdb.Do(ctx, "CAD", "cad_key", "123").Val())
 		require.NoError(t, rdb.Set(ctx, "cad_key", "123", 0).Err())
 		require.EqualValues(t, 0, rdb.Do(ctx, "CAD", "cad_key", "234").Val())
@@ -1147,7 +1147,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("CAD invalid param num", func(t *testing.T) {
-		t.Skip("tideskv: CAS/CAD are a Kvrocks extension")
+		t.Skip("larderkv: CAS/CAD are a Kvrocks extension")
 		require.NoError(t, rdb.Set(ctx, "cad_key", "123", 0).Err())
 
 		require.ErrorContains(t, rdb.Do(ctx, "CAD", "cad_key").Err(), "ERR wrong number of arguments")
@@ -1259,7 +1259,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("DelEX IFDEQ and IFDNE reject invalid digest length", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		key := "test-string-key-invalid-digest"
 		value := "Hello world"
 
@@ -1275,52 +1275,52 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ missing cmp_value returns error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "IFEQ").Err()
 		require.Error(t, err)
 	})
 
 	t.Run("IFNE missing cmp_value returns error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "IFNE").Err()
 		require.Error(t, err)
 	})
 
 	t.Run("IFDEQ missing cmp_value returns error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "IFDEQ").Err()
 		require.Error(t, err)
 	})
 
 	t.Run("IFDNE missing cmp_value returns error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "IFDNE").Err()
 		require.Error(t, err)
 	})
 
 	t.Run("NX and IFEQ together returns syntax error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "NX", "IFEQ", "x").Err()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "syntax")
 	})
 
 	t.Run("XX and IFNE together returns syntax error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "XX", "IFNE", "x").Err()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "syntax")
 	})
 
 	t.Run("IFEQ and IFDEQ together returns syntax error", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		err := rdb.Do(ctx, "SET", "k", "v", "IFEQ", "x", "IFDEQ", "y").Err()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "syntax")
 	})
 
 	t.Run("WRONGTYPE error when key is not a string", func(t *testing.T) {
-		t.Skip("tideskv: IFEQ is Redis 8.x")
+		t.Skip("larderkv: IFEQ is Redis 8.x")
 		require.NoError(t, rdb.Del(ctx, "listkey").Err())
 		require.NoError(t, rdb.RPush(ctx, "listkey", "a").Err())
 		err := rdb.Do(ctx, "SET", "listkey", "v", "IFEQ", "a").Err()
@@ -1330,14 +1330,14 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ: key not found returns nil", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Del(ctx, "ifeq1").Err())
 		res := rdb.Do(ctx, "SET", "ifeq1", "new", "IFEQ", "anything").Val()
 		require.Nil(t, res)
 	})
 
 	t.Run("IFEQ: value matches writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq2", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifeq2", "world", "IFEQ", "hello").Val()
 		require.Equal(t, "OK", res)
@@ -1345,7 +1345,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ: value mismatches returns nil and no write", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq3", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifeq3", "world", "IFEQ", "wrong").Val()
 		require.Nil(t, res)
@@ -1353,7 +1353,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFNE: key not found writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Del(ctx, "ifne1").Err())
 		res := rdb.Do(ctx, "SET", "ifne1", "created", "IFNE", "anything").Val()
 		require.Equal(t, "OK", res)
@@ -1361,7 +1361,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFNE: value matches returns nil and no write", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifne2", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifne2", "world", "IFNE", "hello").Val()
 		require.Nil(t, res)
@@ -1369,7 +1369,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFNE: value mismatches writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifne3", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifne3", "world", "IFNE", "wrong").Val()
 		require.Equal(t, "OK", res)
@@ -1377,14 +1377,14 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ: key not found returns nil", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Del(ctx, "ifdeq1").Err())
 		res := rdb.Do(ctx, "SET", "ifdeq1", "new", "IFDEQ", "xxxxxxxxxxxxxxxx").Val()
 		require.Nil(t, res)
 	})
 
 	t.Run("IFDEQ: digest matches writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdeq2", "hello", 0).Err())
 		digest, err := rdb.Do(ctx, "DIGEST", "ifdeq2").Result()
 		require.NoError(t, err)
@@ -1394,7 +1394,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ: digest mismatches returns nil and no write", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdeq3", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifdeq3", "world", "IFDEQ", "xxxxxxxxxxxxxxxx").Val()
 		require.Nil(t, res)
@@ -1402,7 +1402,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE: key not found writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Del(ctx, "ifdne1").Err())
 		res := rdb.Do(ctx, "SET", "ifdne1", "created", "IFDNE", "xxxxxxxxxxxxxxxx").Val()
 		require.Equal(t, "OK", res)
@@ -1410,7 +1410,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE: digest matches returns nil and no write", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdne2", "hello", 0).Err())
 		digest, err := rdb.Do(ctx, "DIGEST", "ifdne2").Result()
 		require.NoError(t, err)
@@ -1420,7 +1420,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE: digest mismatches writes and returns OK", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdne3", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifdne3", "world", "IFDNE", "xxxxxxxxxxxxxxxx").Val()
 		require.Equal(t, "OK", res)
@@ -1428,7 +1428,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ with GET: condition met returns old value", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq-get1", "old", 0).Err())
 		res, err := rdb.Do(ctx, "SET", "ifeq-get1", "new", "IFEQ", "old", "GET").Result()
 		require.NoError(t, err)
@@ -1437,7 +1437,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ with GET: condition not met returns old value", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq-get2", "hello", 0).Err())
 		res, err := rdb.Do(ctx, "SET", "ifeq-get2", "new", "IFEQ", "wrong", "GET").Result()
 		require.NoError(t, err)
@@ -1446,7 +1446,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ with EX: condition met sets TTL", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq-ex1", "hello", 0).Err())
 		res, err := rdb.Do(ctx, "SET", "ifeq-ex1", "world", "IFEQ", "hello", "EX", "10").Result()
 		require.NoError(t, err)
@@ -1457,7 +1457,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ with EX: condition not met leaves TTL unchanged", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifeq-ex2", "hello", 5*time.Second).Err())
 		res := rdb.Do(ctx, "SET", "ifeq-ex2", "world", "IFEQ", "wrong", "EX", "100").Val()
 		require.Nil(t, res)
@@ -1467,7 +1467,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ consistent with DIGEST command output", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "digest-check", "somevalue", 0).Err())
 		digest, err := rdb.Do(ctx, "DIGEST", "digest-check").Result()
 		require.NoError(t, err)
@@ -1477,7 +1477,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ accepts uppercase digest", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdeq-upper", "hello", 0).Err())
 		digest, err := rdb.Do(ctx, "DIGEST", "ifdeq-upper").Text()
 		require.NoError(t, err)
@@ -1489,7 +1489,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE treats uppercase digest as a match", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifdne-upper", "hello", 0).Err())
 		digest, err := rdb.Do(ctx, "DIGEST", "ifdne-upper").Text()
 		require.NoError(t, err)
@@ -1500,7 +1500,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ and IFDNE reject malformed digest lengths", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifd-bad-digest", "hello", 0).Err())
 
 		testCases := []struct {
@@ -1526,7 +1526,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ and IFDNE: non-hex 16-char digest treated as non-match", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		require.NoError(t, rdb.Set(ctx, "ifd-nonhex", "hello", 0).Err())
 		res := rdb.Do(ctx, "SET", "ifd-nonhex", "world", "IFDEQ", "GGGGGGGGGGGGGGGG").Val()
 		require.Nil(t, res, "IFDEQ with non-hex 16-char digest should return nil (no match)")
@@ -1538,7 +1538,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ writes when value matches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop1-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1553,7 +1553,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFEQ does not write when value mismatches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop2-" + strconv.Itoa(i)
 			val := "value-" + strconv.Itoa(i)
@@ -1567,7 +1567,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFNE writes when value mismatches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop3-" + strconv.Itoa(i)
 			val := "value-" + strconv.Itoa(i)
@@ -1583,7 +1583,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFNE does not write when value matches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop4-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1596,7 +1596,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ writes when digest matches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop5-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1613,7 +1613,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDEQ does not write when digest mismatches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop6-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1626,7 +1626,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE writes when digest mismatches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop7-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1641,7 +1641,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("IFDNE does not write when digest matches (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop8-" + strconv.Itoa(i)
 			val := util.RandString(1, 20, util.Alpha)
@@ -1656,7 +1656,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("TTL unchanged when condition not met (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop9-" + strconv.Itoa(i)
 			val := "value-" + strconv.Itoa(i)
@@ -1671,7 +1671,7 @@ func testString(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 
 	t.Run("TTL correctly set when condition met (100 iterations)", func(t *testing.T) {
-		t.Skip("tideskv: Redis 8.x command; target is 7.2")
+		t.Skip("larderkv: Redis 8.x command; target is 7.2")
 		for i := 0; i < 100; i++ {
 			key := "prop10-" + strconv.Itoa(i)
 			val := "value-" + strconv.Itoa(i)

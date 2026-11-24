@@ -1,8 +1,8 @@
 {
  "meta": {
-  "tideskv_sha": "5db560b",
+  "larderkv_sha": "5db560b",
   "kvrocks_image": "apache/kvrocks@sha256:a1e99b3653fb900d5a17b80a9487f74079edc6d5e9b70e3103c01cbfc0d5146a",
-  "tideskv_image": "tideskv-bench:7e95e116d84c",
+  "larderkv_image": "larderkv-bench:7e95e116d84c",
   "memtier_image": "redislabs/memtier_benchmark:2.1.4",
   "server_cpus": "0-3",
   "server_cores": "4 logical CPUs on 2 physical cores",
@@ -24,7 +24,7 @@
   "fio_fsync_status": "ok",
   "fio_append_status": "ok",
   "fio_status": "ok",
-  "tideskv_image_id": "sha256:4c9ac720391871329adbe3492efe165d4affa7b9d3e3a462c5e110c7caf4be9a",
+  "larderkv_image_id": "sha256:4c9ac720391871329adbe3492efe165d4affa7b9d3e3a462c5e110c7caf4be9a",
   "warmup_s": 10,
   "duration_s": 30,
   "threads": 4,
@@ -34,7 +34,7 @@
  "cases": {
   "U1": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -55,7 +55,7 @@
      "phase": "closed-gauss",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 291096.46,
        "lo": 291096.46,
        "hi": 291096.46,
@@ -96,7 +96,7 @@
      "phase": "closed-uniform",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 274388.03,
        "lo": 274388.03,
        "hi": 274388.03,
@@ -133,11 +133,11 @@
      "headline": false,
      "info": true,
      "pros_cons": true,
-     "note": "Kvrocks only: TidesKV's INFO has no hit/miss counters",
+     "note": "Kvrocks only: LarderKV's INFO has no hit/miss counters",
      "phase": "closed-gauss",
      "withheld": null,
      "configs": {
-      "tideskv": null,
+      "larderkv": null,
       "kvrocks": {
        "median": 98.84682183221398,
        "lo": 98.84682183221398,
@@ -157,7 +157,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -173,7 +173,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 1610653696,
+     "larderkv": 1610653696,
      "kvrocks": 1566089216
     },
     "workload": {
@@ -196,7 +196,7 @@
   },
   "U2": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks",
     "kvrocks-cron"
    ],
@@ -218,7 +218,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1223331840.0,
        "lo": 1223331840.0,
        "hi": 1223331840.0,
@@ -266,7 +266,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1223268444.0,
        "lo": 1223268444.0,
        "hi": 1223268444.0,
@@ -306,7 +306,7 @@
      "phase": "churn",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 3.535,
        "lo": 3.535,
        "hi": 3.535,
@@ -354,7 +354,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 2028724224.0,
        "lo": 2028724224.0,
        "hi": 2028724224.0,
@@ -402,7 +402,7 @@
      "phase": "churn",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 4999.96,
        "lo": 4999.96,
        "hi": 4999.96,
@@ -442,7 +442,7 @@
      "phase": "churn",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.03360026880215042,
        "lo": 0.03360026880215042,
        "hi": 0.03360026880215042,
@@ -482,7 +482,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -515,7 +515,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -542,7 +542,7 @@
     "workload": null
    },
    "timelines": {
-    "tideskv": {
+    "larderkv": {
      "1": [
       67133440,
       134242304,
@@ -740,7 +740,7 @@
    },
    "extras": {
     "end_state": {
-     "tideskv": {
+     "larderkv": {
       "1": {
        "dbsize": 0,
        "value_size": 1024,
@@ -774,7 +774,7 @@
   },
   "U3": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -795,7 +795,7 @@
      "phase": "closed",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 6.623,
        "lo": 6.623,
        "hi": 6.623,
@@ -828,7 +828,7 @@
      "phase": "closed",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 274931.84,
        "lo": 274931.84,
        "hi": 274931.84,
@@ -869,7 +869,7 @@
      "phase": "closed",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -907,7 +907,7 @@
      "phase": "closed",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 43.89705791012375,
        "lo": 43.89705791012375,
        "hi": 43.89705791012375,
@@ -933,7 +933,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -949,7 +949,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 166125568,
+     "larderkv": 166125568,
      "kvrocks": 511561728
     },
     "workload": {
@@ -966,7 +966,7 @@
     }
    },
    "timelines": {
-    "tideskv": {
+    "larderkv": {
      "1": [
       6.687,
       7.647,
@@ -1037,7 +1037,7 @@
    },
    "extras": {
     "debt": {
-     "tideskv": {
+     "larderkv": {
       "1": {
        "storage_memtable_queue_bytes": [
         0.0,
@@ -1100,7 +1100,7 @@
   },
   "U4": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -1121,7 +1121,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 207734.5,
        "lo": 207734.5,
        "hi": 207734.5,
@@ -1162,7 +1162,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1.783,
        "lo": 1.783,
        "hi": 1.783,
@@ -1195,7 +1195,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 103883.86,
        "lo": 103883.86,
        "hi": 103883.86,
@@ -1236,7 +1236,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 62314.02,
        "lo": 62314.02,
        "hi": 62314.02,
@@ -1277,7 +1277,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 31153.0,
        "lo": 31153.0,
        "hi": 31153.0,
@@ -1318,7 +1318,7 @@
      "phase": "mix",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 10383.62,
        "lo": 10383.62,
        "hi": 10383.62,
@@ -1352,7 +1352,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -1368,7 +1368,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 284676096,
+     "larderkv": 284676096,
      "kvrocks": 700178432
     },
     "workload": {
@@ -1392,7 +1392,7 @@
   },
   "U5": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks",
     "kvrocks-blob"
    ],
@@ -1414,7 +1414,7 @@
      "phase": "v1k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 249530.98,
        "lo": 249530.98,
        "hi": 249530.98,
@@ -1462,7 +1462,7 @@
      "phase": "v1k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1.687,
        "lo": 1.687,
        "hi": 1.687,
@@ -1502,7 +1502,7 @@
      "phase": "v1k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 223.2985862005221,
        "lo": 223.2985862005221,
        "hi": 223.2985862005221,
@@ -1542,7 +1542,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469782528.0,
        "lo": 469782528.0,
        "hi": 469782528.0,
@@ -1590,7 +1590,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469762749.0,
        "lo": 469762749.0,
        "hi": 469762749.0,
@@ -1630,7 +1630,7 @@
      "phase": "v4k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 194039.21,
        "lo": 194039.21,
        "hi": 194039.21,
@@ -1678,7 +1678,7 @@
      "phase": "v4k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1.679,
        "lo": 1.679,
        "hi": 1.679,
@@ -1718,7 +1718,7 @@
      "phase": "v4k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 750.7812021311278,
        "lo": 750.7812021311278,
        "hi": 750.7812021311278,
@@ -1758,7 +1758,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469786624.0,
        "lo": 469786624.0,
        "hi": 469786624.0,
@@ -1806,7 +1806,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469762749.0,
        "lo": 469762749.0,
        "hi": 469762749.0,
@@ -1846,7 +1846,7 @@
      "phase": "v16k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 107496.95,
        "lo": 107496.95,
        "hi": 107496.95,
@@ -1894,7 +1894,7 @@
      "phase": "v16k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 3.887,
        "lo": 3.887,
        "hi": 3.887,
@@ -1934,7 +1934,7 @@
      "phase": "v16k",
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 2325.645595360008,
        "lo": 2325.645595360008,
        "hi": 2325.645595360008,
@@ -1974,7 +1974,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469786624.0,
        "lo": 469786624.0,
        "hi": 469786624.0,
@@ -2022,7 +2022,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 469762749.0,
        "lo": 469762749.0,
        "hi": 469762749.0,
@@ -2055,7 +2055,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -2080,7 +2080,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 469786624,
+     "larderkv": 469786624,
      "kvrocks": 838307840,
      "kvrocks-blob": 515080192
     },
@@ -2104,7 +2104,7 @@
   },
   "U6": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -2125,7 +2125,7 @@
      "phase": "c1",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 2752.36,
        "lo": 2752.36,
        "hi": 2752.36,
@@ -2166,7 +2166,7 @@
      "phase": "c1",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1.103,
        "lo": 1.103,
        "hi": 1.103,
@@ -2199,7 +2199,7 @@
      "phase": "c1",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 11.625466543354285,
        "lo": 11.625466543354285,
        "hi": 11.625466543354285,
@@ -2232,7 +2232,7 @@
      "phase": "c8",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 3196.18,
        "lo": 3196.18,
        "hi": 3196.18,
@@ -2273,7 +2273,7 @@
      "phase": "c8",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 9.343,
        "lo": 9.343,
        "hi": 9.343,
@@ -2306,7 +2306,7 @@
      "phase": "c8",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 13.500081259914435,
        "lo": 13.500081259914435,
        "hi": 13.500081259914435,
@@ -2339,7 +2339,7 @@
      "phase": "c64",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 4338.36,
        "lo": 4338.36,
        "hi": 4338.36,
@@ -2380,7 +2380,7 @@
      "phase": "c64",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 50.175,
        "lo": 50.175,
        "hi": 50.175,
@@ -2413,7 +2413,7 @@
      "phase": "c64",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 18.324441218818208,
        "lo": 18.324441218818208,
        "hi": 18.324441218818208,
@@ -2446,7 +2446,7 @@
      "phase": "c256",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 5482.89,
        "lo": 5482.89,
        "hi": 5482.89,
@@ -2487,7 +2487,7 @@
      "phase": "c256",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 92.159,
        "lo": 92.159,
        "hi": 92.159,
@@ -2520,7 +2520,7 @@
      "phase": "c256",
      "withheld": "unstable: ops/s varied between seconds (CV above 0.25), the disk was not steady",
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 23.15872714902548,
        "lo": 23.15872714902548,
        "hi": 23.15872714902548,
@@ -2542,14 +2542,14 @@
    ],
    "flags": [
     {
-     "server": "tideskv",
+     "server": "larderkv",
      "rep": 1,
      "phase": "c64",
      "kind": "unstable",
      "detail": 0.5715039300589729
     },
     {
-     "server": "tideskv",
+     "server": "larderkv",
      "rep": 1,
      "phase": "c8",
      "kind": "unstable",
@@ -2589,7 +2589,7 @@
    "setup": {
     "level": "strict",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -2605,7 +2605,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 201351168,
+     "larderkv": 201351168,
      "kvrocks": 299827200
     },
     "workload": {
@@ -2624,7 +2624,7 @@
    "timelines": {},
    "extras": {
     "fio": {
-     "tideskv": {
+     "larderkv": {
       "1": {
        "mbs": 0.801355,
        "iops": 195.643485,
@@ -2646,7 +2646,7 @@
      }
     },
     "fio_append": {
-     "tideskv": {
+     "larderkv": {
       "1": {
        "mbs": 0.969738,
        "iops": 236.752649,
@@ -2673,7 +2673,7 @@
   },
   "U7": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -2694,7 +2694,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -2732,7 +2732,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -2770,7 +2770,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -2808,7 +2808,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 134.5,
        "lo": 134.5,
        "hi": 134.5,
@@ -2849,7 +2849,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 338.5,
        "lo": 338.5,
        "hi": 338.5,
@@ -2890,7 +2890,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -2928,7 +2928,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -2966,7 +2966,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3004,7 +3004,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 436.0,
        "lo": 436.0,
        "hi": 436.0,
@@ -3045,7 +3045,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 436.0,
        "lo": 436.0,
        "hi": 436.0,
@@ -3086,7 +3086,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 217.0,
        "lo": 217.0,
        "hi": 217.0,
@@ -3119,7 +3119,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1281.0,
        "lo": 1281.0,
        "hi": 1281.0,
@@ -3152,7 +3152,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.068,
        "lo": 0.068,
        "hi": 0.068,
@@ -3185,7 +3185,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.2,
        "lo": 0.2,
        "hi": 0.2,
@@ -3218,7 +3218,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3256,7 +3256,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3294,7 +3294,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3332,7 +3332,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 87.0,
        "lo": 87.0,
        "hi": 87.0,
@@ -3373,7 +3373,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 188.0,
        "lo": 188.0,
        "hi": 188.0,
@@ -3414,7 +3414,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 134.0,
        "lo": 134.0,
        "hi": 134.0,
@@ -3447,7 +3447,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 6577.0,
        "lo": 6577.0,
        "hi": 6577.0,
@@ -3480,7 +3480,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.064,
        "lo": 0.064,
        "hi": 0.064,
@@ -3513,7 +3513,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.177,
        "lo": 0.177,
        "hi": 0.177,
@@ -3546,7 +3546,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3584,7 +3584,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3622,7 +3622,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3660,7 +3660,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 141.0,
        "lo": 141.0,
        "hi": 141.0,
@@ -3701,7 +3701,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 241.0,
        "lo": 241.0,
        "hi": 241.0,
@@ -3742,7 +3742,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 140.0,
        "lo": 140.0,
        "hi": 140.0,
@@ -3775,7 +3775,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 11657.0,
        "lo": 11657.0,
        "hi": 11657.0,
@@ -3808,7 +3808,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.068,
        "lo": 0.068,
        "hi": 0.068,
@@ -3841,7 +3841,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.21,
        "lo": 0.21,
        "hi": 0.21,
@@ -3874,7 +3874,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3912,7 +3912,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3950,7 +3950,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -3988,7 +3988,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 74.0,
        "lo": 74.0,
        "hi": 74.0,
@@ -4029,7 +4029,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 476.0,
        "lo": 476.0,
        "hi": 476.0,
@@ -4070,7 +4070,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 213.0,
        "lo": 213.0,
        "hi": 213.0,
@@ -4103,7 +4103,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1290.0,
        "lo": 1290.0,
        "hi": 1290.0,
@@ -4136,7 +4136,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.07,
        "lo": 0.07,
        "hi": 0.07,
@@ -4169,7 +4169,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4207,7 +4207,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4245,7 +4245,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4283,7 +4283,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 128.0,
        "lo": 128.0,
        "hi": 128.0,
@@ -4324,7 +4324,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 228.0,
        "lo": 228.0,
        "hi": 228.0,
@@ -4365,7 +4365,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 159.0,
        "lo": 159.0,
        "hi": 159.0,
@@ -4398,7 +4398,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 6531.0,
        "lo": 6531.0,
        "hi": 6531.0,
@@ -4431,7 +4431,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.054,
        "lo": 0.054,
        "hi": 0.054,
@@ -4464,7 +4464,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4502,7 +4502,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4540,7 +4540,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.0,
        "lo": 0.0,
        "hi": 0.0,
@@ -4578,7 +4578,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 189.0,
        "lo": 189.0,
        "hi": 189.0,
@@ -4619,7 +4619,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 491.0,
        "lo": 491.0,
        "hi": 491.0,
@@ -4660,7 +4660,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 148.0,
        "lo": 148.0,
        "hi": 148.0,
@@ -4693,7 +4693,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 11582.0,
        "lo": 11582.0,
        "hi": 11582.0,
@@ -4726,7 +4726,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 0.064,
        "lo": 0.064,
        "hi": 0.064,
@@ -4752,7 +4752,7 @@
    "setup": {
     "level": "strict",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -4768,7 +4768,7 @@
      ]
     },
     "after_load": {
-     "tideskv": 67133440,
+     "larderkv": 67133440,
      "kvrocks": 299823104
     },
     "workload": null
@@ -4780,7 +4780,7 @@
   },
   "U8": {
    "servers": [
-    "tideskv",
+    "larderkv",
     "kvrocks"
    ],
    "reps": [
@@ -4801,7 +4801,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1610653696.0,
        "lo": 1610653696.0,
        "hi": 1610653696.0,
@@ -4842,7 +4842,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 1610613437.0,
        "lo": 1610613437.0,
        "hi": 1610613437.0,
@@ -4875,7 +4875,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 265604.0,
        "lo": 265604.0,
        "hi": 265604.0,
@@ -4916,7 +4916,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 301386.0,
        "lo": 301386.0,
        "hi": 301386.0,
@@ -4949,7 +4949,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": null,
+      "larderkv": null,
       "kvrocks": {
        "median": 37.169999999999995,
        "lo": 37.169999999999995,
@@ -4976,7 +4976,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 2617298944.0,
        "lo": 2617298944.0,
        "hi": 2617298944.0,
@@ -5009,7 +5009,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 5.0,
        "lo": 5.0,
        "hi": 5.0,
@@ -5050,7 +5050,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 166125568.0,
        "lo": 166125568.0,
        "hi": 166125568.0,
@@ -5083,7 +5083,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 212119552.0,
        "lo": 212119552.0,
        "hi": 212119552.0,
@@ -5116,7 +5116,7 @@
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": {
+      "larderkv": {
        "median": 378245120.0,
        "lo": 378245120.0,
        "hi": 378245120.0,
@@ -5153,11 +5153,11 @@
      "headline": false,
      "info": true,
      "pros_cons": true,
-     "note": "Kvrocks only: TidesKV has no COMPACT. A fresh load of U1's data (same values) on an empty server, then a full COMPACT",
+     "note": "Kvrocks only: LarderKV has no COMPACT. A fresh load of U1's data (same values) on an empty server, then a full COMPACT",
      "phase": null,
      "withheld": null,
      "configs": {
-      "tideskv": null,
+      "larderkv": null,
       "kvrocks": {
        "median": 1069465600.0,
        "lo": 1069465600.0,
@@ -5177,7 +5177,7 @@
    "setup": {
     "level": "relaxed",
     "config": {
-     "tideskv": [
+     "larderkv": [
       "workers 4",
       "block-cache-size 2147483648",
       "memtable-size 268435456",
@@ -5202,10 +5202,10 @@
   }
  },
  "f1": {
-  "ref": "redis 7.2.5 at tideskv-bench-redis-20261116T144637Z-17137:6379",
+  "ref": "redis 7.2.5 at larderkv-bench-redis-20261116T144637Z-17137:6379",
   "targets": [
    "kvrocks",
-   "tideskv"
+   "larderkv"
   ],
   "cases": [
    {
@@ -5221,7 +5221,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5244,7 +5244,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5267,7 +5267,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5290,7 +5290,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5324,7 +5324,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5353,7 +5353,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5382,7 +5382,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5405,7 +5405,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5444,7 +5444,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5473,7 +5473,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5496,7 +5496,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5519,7 +5519,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5542,7 +5542,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5565,7 +5565,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5588,7 +5588,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5657,7 +5657,7 @@
        "STRLEN l"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5680,7 +5680,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5703,7 +5703,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5726,7 +5726,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5749,7 +5749,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5772,7 +5772,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5795,7 +5795,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5818,7 +5818,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5841,7 +5841,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5883,7 +5883,7 @@
        "SCAN abc"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5932,7 +5932,7 @@
        "RANDOMKEY"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -5968,7 +5968,7 @@
        "TOUCH a b missing"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -6040,7 +6040,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6099,7 +6099,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6141,7 +6141,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6200,7 +6200,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6223,7 +6223,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -6329,7 +6329,7 @@
        "EXISTS a"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -6412,7 +6412,7 @@
        "SWAPDB 0 1"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -6494,7 +6494,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -6536,7 +6536,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -6605,7 +6605,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6641,7 +6641,7 @@
        "PTTL a"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6732,7 +6732,7 @@
        "TTL a"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6771,7 +6771,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6794,7 +6794,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6817,7 +6817,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6840,7 +6840,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6863,7 +6863,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6886,7 +6886,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6922,7 +6922,7 @@
        "GET b"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6945,7 +6945,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6968,7 +6968,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -6991,7 +6991,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7020,7 +7020,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7043,7 +7043,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7066,7 +7066,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7095,7 +7095,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7118,7 +7118,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7141,7 +7141,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7164,7 +7164,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7222,7 +7222,7 @@
        "HLEN s"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7245,7 +7245,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7268,7 +7268,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7291,7 +7291,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7314,7 +7314,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7343,7 +7343,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7366,7 +7366,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7389,7 +7389,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7412,7 +7412,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7448,7 +7448,7 @@
        "LPOS l b COUNT 0"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7471,7 +7471,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7547,7 +7547,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7594,7 +7594,7 @@
        "BLPOP missing other 0.1"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7641,7 +7641,7 @@
        "BLMPOP 0.1 1 missing LEFT"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7699,7 +7699,7 @@
        "LLEN s"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7722,7 +7722,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7745,7 +7745,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7768,7 +7768,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7791,7 +7791,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7814,7 +7814,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7837,7 +7837,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7860,7 +7860,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7883,7 +7883,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7906,7 +7906,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7935,7 +7935,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -7958,7 +7958,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8027,7 +8027,7 @@
        "SINTER l s"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8050,7 +8050,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8073,7 +8073,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8096,7 +8096,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8125,7 +8125,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8148,7 +8148,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8171,7 +8171,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8194,7 +8194,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8217,7 +8217,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8240,7 +8240,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8263,7 +8263,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8286,7 +8286,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8309,7 +8309,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8345,7 +8345,7 @@
        "ZMPOP 1 z MIN COUNT 5"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8368,7 +8368,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8391,7 +8391,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8484,7 +8484,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8513,7 +8513,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8536,7 +8536,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8594,7 +8594,7 @@
        "ZCARD s"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8617,7 +8617,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8640,7 +8640,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8663,7 +8663,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8686,7 +8686,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8709,7 +8709,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8743,7 +8743,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8777,7 +8777,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8800,7 +8800,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8823,7 +8823,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8846,7 +8846,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8869,7 +8869,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8892,7 +8892,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8915,7 +8915,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8951,7 +8951,7 @@
        "EXEC"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -8993,7 +8993,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9029,7 +9029,7 @@
        "EVAL return {ok='fine'} 0"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9052,7 +9052,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9075,7 +9075,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9122,7 +9122,7 @@
        "EVAL return redis.pcall('INCR', KEYS[1]) 1 s"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9145,7 +9145,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9174,7 +9174,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9203,7 +9203,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9232,7 +9232,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9279,7 +9279,7 @@
        "EVAL return type(redis.REDIS_VERSION) 0"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9302,7 +9302,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9336,7 +9336,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9370,7 +9370,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9393,7 +9393,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9435,7 +9435,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9464,7 +9464,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -9512,7 +9512,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9541,7 +9541,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9564,7 +9564,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -9600,7 +9600,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9623,7 +9623,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9659,7 +9659,7 @@
        "CONFIG GET databases"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -9695,7 +9695,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9729,7 +9729,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [
@@ -9763,7 +9763,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9786,7 +9786,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9809,7 +9809,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -9845,7 +9845,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -9893,7 +9893,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [
@@ -9935,7 +9935,7 @@
        "HELLO 2"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -9971,7 +9971,7 @@
        "ROLE"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10007,7 +10007,7 @@
        "COMMAND INFO get"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -10056,7 +10056,7 @@
        "COMMAND DOCS get"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -10092,7 +10092,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10163,7 +10163,7 @@
        "LATENCY LATEST"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10221,7 +10221,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10263,7 +10263,7 @@
        "AUTH user secret"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10299,7 +10299,7 @@
        "WAIT 0 0"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10333,7 +10333,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10367,7 +10367,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "extra",
       "diffs": [
        {
@@ -10407,7 +10407,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [
@@ -10452,7 +10452,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10475,7 +10475,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10546,7 +10546,7 @@
        "FLUSHALL SYNC"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10569,7 +10569,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10645,7 +10645,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10721,7 +10721,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10793,7 +10793,7 @@
        "GEODIST g Palermo Catania km"
       ]
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10852,7 +10852,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -10932,7 +10932,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -10966,7 +10966,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -11010,7 +11010,7 @@
       "documented": null,
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "same",
       "diffs": [],
       "error_text": [],
@@ -11069,7 +11069,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "differs",
       "diffs": [
        {
@@ -11152,7 +11152,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -11252,7 +11252,7 @@
       ],
       "undocumented": []
      },
-     "tideskv": {
+     "larderkv": {
       "status": "unsupported",
       "diffs": [
        {
@@ -11317,7 +11317,7 @@
    }
   ]
  },
- "f2": "Facts about operating each server, each with the source it comes from. No scores. Kvrocks facts are from its official\ndocumentation or GitHub repositories; TidesKV facts are from this repository's README and tutorial, named by their paths. **TidesKV is pre-1.0\n(version 0.1.0): its interfaces and on-disk format may still change.** \"Not verified\" means the source was read and does not\nsettle the point; it does not mean the feature is absent. The Kvrocks pages were read on 2026-11-12.\n\n| Topic | TidesKV (pre-1.0) | Kvrocks |\n|---|---|---|\n| Backup and restore | No backup or checkpoint command is documented (README (`README.md`), tutorial (`docs/tutorial.md`)). A new replica gets a full sync, a logical snapshot stream (README: Replication (`README.md#replication`)). It cannot read Redis RDB files or a Kvrocks data directory (tutorial: Differences from Redis (`docs/tutorial.md#differences-from-redis`)). | `BGSAVE` makes a backup; copy its files with rsync, fully or incrementally ([backup doc](https://kvrocks.apache.org/docs/backup)). That page does not explain how to restore: not verified. |\n| Metrics | `INFO` has the sections server, clients, memory, stats, persistence, replication, cluster and keyspace (tutorial: Observability (`docs/tutorial.md#observability`)). No exporter is documented. | Metrics are exposed through `INFO` ([INFO sections](https://kvrocks.apache.org/docs/info-sections)). A separate project, kvrocks_exporter, exposes them for Prometheus ([exporter doc](https://kvrocks.apache.org/docs/kvrocks-exporter)). |\n| Online config | `CONFIG GET` and `CONFIG SET`; the tutorial marks which settings change at runtime, the others need a restart (tutorial: Configuration (`docs/tutorial.md`)). `CONFIG REWRITE` is not documented: not verified. Command support is partial per subcommand: in this run's F1 section TidesKV refused `LATENCY LATEST` and `SLOWLOG`, and answered `CONFIG GET databases` with an empty reply. | `CONFIG GET`, `SET` and `REWRITE` are listed as supported since v1.0.0; `CONFIG RESETSTAT` is not ([supported commands](https://kvrocks.apache.org/docs/supported-commands)). Support is partial per subcommand: in this run's F1 section Kvrocks refused `LATENCY LATEST`, rejected `WAIT 0 0` (\"numreplicas should be a positive integer\") and answered `CONFIG GET databases` with an empty reply. |\n| TLS | Not supported yet, planned for v1.x (README (`README.md`)). | `tls-port`, `tls-cert-file` and `tls-replication` settings exist in `kvrocks.conf` on the `unstable` branch ([kvrocks.conf](https://github.com/apache/kvrocks/blob/unstable/kvrocks.conf)); building with TLS needs OpenSSL ([README](https://github.com/apache/kvrocks)). Whether the 2.17.0 image is built with TLS: not verified. |\n| ACL | Not supported yet, planned for v1.x (README (`README.md`)). `AUTH` with `requirepass` is available (README: configuration (`README.md`)). | The supported-commands page has no ACL section and `kvrocks.conf` (`unstable` branch) has no ACL setting ([supported commands](https://kvrocks.apache.org/docs/supported-commands)); passwords and per-namespace tokens are documented ([namespace doc](https://kvrocks.apache.org/docs/namespace)). |\n| Cluster controller | [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a TidesKV cluster through the `CLUSTERX` commands; nodes do not gossip (README: Cluster mode (`README.md#cluster-mode`)). | kvrocks-controller handles failover and removal of failed nodes, scales out clusters, and uses etcd as its default store ([controller README](https://github.com/apache/kvrocks-controller)); topology is set through `CLUSTERX` ([cluster doc](https://kvrocks.apache.org/docs/cluster)). |\n| CDC hooks | No change-capture tool or hook is documented. Replicas follow an internal replication log (tutorial: Replication (`docs/tutorial.md#replication`)). | kvrocks2redis loads the local data directory and then follows the change stream with `psync` to a Redis or Kvrocks target; it must run on the same machine and flushes the target first ([kvrocks2redis doc](https://kvrocks.apache.org/docs/kvrocks2redis)). |\n| Upgrade path | None promised: pre-1.0, the on-disk format may change between versions (tutorial: Differences from Redis (`docs/tutorial.md#differences-from-redis`)). | Each release lists compatibility notes; 2.17.0's cover admin-only commands, slot migration types and client output-buffer limits ([releases](https://github.com/apache/kvrocks/releases)). Rolling-upgrade procedure: not verified. |\n| Release history | Version 0.1.0 (CMakeLists.txt (`CMakeLists.txt`), README status (`README.md`)); the repository has no tagged releases. | The releases page lists, newest first, with the day and month it shows: 2.17.0 (19 Sep), 2.16.0 (21 Jun), 2.15.0 (27 Feb), 2.14.0 (11 Nov), 2.13.0 (05 Aug), 2.12.1 (06 May), 2.12.0 (date not shown), 2.11.0 (26 Jan; a 2.11.1-rc1 is named only in a compare link), 2.10.1 (24 Oct). 2.17.0 is the version benchmarked here ([releases](https://github.com/apache/kvrocks/releases)). The page shows no year: not verified. |\n| Named production users | None published (README (`README.md`)). | The project's users page lists 26 names, with no workload detail: Ahoy Games, Baidu, BaiShanCloud, Biqutex, CIRCL, CoinIndex, CTrip, CVAT, Datavisor, Gcore, Huolala, iFlytek ADX, iQIYI, Jiatou, Meitu, Netease Hangzhou Institute, Opera, RAGFlow, Ruangao Mobile Private Marketplace, Shoplazza, TongCheng, U-NEXT, WakaTime, Xueqiu, Youdao, ZTO Express ([users](https://kvrocks.apache.org/users/)). |",
+ "f2": "Facts about operating each server, each with the source it comes from. No scores. Kvrocks facts are from its official\ndocumentation or GitHub repositories; LarderKV facts are from this repository's README and tutorial, named by their paths. **LarderKV is pre-1.0\n(version 0.1.0): its interfaces and on-disk format may still change.** \"Not verified\" means the source was read and does not\nsettle the point; it does not mean the feature is absent. The Kvrocks pages were read on 2026-11-12.\n\n| Topic | LarderKV (pre-1.0) | Kvrocks |\n|---|---|---|\n| Backup and restore | No backup or checkpoint command is documented (README (`README.md`), tutorial (`docs/tutorial.md`)). A new replica gets a full sync, a logical snapshot stream (README: Replication (`README.md#replication`)). It cannot read Redis RDB files or a Kvrocks data directory (tutorial: Differences from Redis (`docs/tutorial.md#differences-from-redis`)). | `BGSAVE` makes a backup; copy its files with rsync, fully or incrementally ([backup doc](https://kvrocks.apache.org/docs/backup)). That page does not explain how to restore: not verified. |\n| Metrics | `INFO` has the sections server, clients, memory, stats, persistence, replication, cluster and keyspace (tutorial: Observability (`docs/tutorial.md#observability`)). No exporter is documented. | Metrics are exposed through `INFO` ([INFO sections](https://kvrocks.apache.org/docs/info-sections)). A separate project, kvrocks_exporter, exposes them for Prometheus ([exporter doc](https://kvrocks.apache.org/docs/kvrocks-exporter)). |\n| Online config | `CONFIG GET` and `CONFIG SET`; the tutorial marks which settings change at runtime, the others need a restart (tutorial: Configuration (`docs/tutorial.md`)). `CONFIG REWRITE` is not documented: not verified. Command support is partial per subcommand: in this run's F1 section LarderKV refused `LATENCY LATEST` and `SLOWLOG`, and answered `CONFIG GET databases` with an empty reply. | `CONFIG GET`, `SET` and `REWRITE` are listed as supported since v1.0.0; `CONFIG RESETSTAT` is not ([supported commands](https://kvrocks.apache.org/docs/supported-commands)). Support is partial per subcommand: in this run's F1 section Kvrocks refused `LATENCY LATEST`, rejected `WAIT 0 0` (\"numreplicas should be a positive integer\") and answered `CONFIG GET databases` with an empty reply. |\n| TLS | Not supported yet, planned for v1.x (README (`README.md`)). | `tls-port`, `tls-cert-file` and `tls-replication` settings exist in `kvrocks.conf` on the `unstable` branch ([kvrocks.conf](https://github.com/apache/kvrocks/blob/unstable/kvrocks.conf)); building with TLS needs OpenSSL ([README](https://github.com/apache/kvrocks)). Whether the 2.17.0 image is built with TLS: not verified. |\n| ACL | Not supported yet, planned for v1.x (README (`README.md`)). `AUTH` with `requirepass` is available (README: configuration (`README.md`)). | The supported-commands page has no ACL section and `kvrocks.conf` (`unstable` branch) has no ACL setting ([supported commands](https://kvrocks.apache.org/docs/supported-commands)); passwords and per-namespace tokens are documented ([namespace doc](https://kvrocks.apache.org/docs/namespace)). |\n| Cluster controller | [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a LarderKV cluster through the `CLUSTERX` commands; nodes do not gossip (README: Cluster mode (`README.md#cluster-mode`)). | kvrocks-controller handles failover and removal of failed nodes, scales out clusters, and uses etcd as its default store ([controller README](https://github.com/apache/kvrocks-controller)); topology is set through `CLUSTERX` ([cluster doc](https://kvrocks.apache.org/docs/cluster)). |\n| CDC hooks | No change-capture tool or hook is documented. Replicas follow an internal replication log (tutorial: Replication (`docs/tutorial.md#replication`)). | kvrocks2redis loads the local data directory and then follows the change stream with `psync` to a Redis or Kvrocks target; it must run on the same machine and flushes the target first ([kvrocks2redis doc](https://kvrocks.apache.org/docs/kvrocks2redis)). |\n| Upgrade path | None promised: pre-1.0, the on-disk format may change between versions (tutorial: Differences from Redis (`docs/tutorial.md#differences-from-redis`)). | Each release lists compatibility notes; 2.17.0's cover admin-only commands, slot migration types and client output-buffer limits ([releases](https://github.com/apache/kvrocks/releases)). Rolling-upgrade procedure: not verified. |\n| Release history | Version 0.1.0 (CMakeLists.txt (`CMakeLists.txt`), README status (`README.md`)); the repository has no tagged releases. | The releases page lists, newest first, with the day and month it shows: 2.17.0 (19 Sep), 2.16.0 (21 Jun), 2.15.0 (27 Feb), 2.14.0 (11 Nov), 2.13.0 (05 Aug), 2.12.1 (06 May), 2.12.0 (date not shown), 2.11.0 (26 Jan; a 2.11.1-rc1 is named only in a compare link), 2.10.1 (24 Oct). 2.17.0 is the version benchmarked here ([releases](https://github.com/apache/kvrocks/releases)). The page shows no year: not verified. |\n| Named production users | None published (README (`README.md`)). | The project's users page lists 26 names, with no workload detail: Ahoy Games, Baidu, BaiShanCloud, Biqutex, CIRCL, CoinIndex, CTrip, CVAT, Datavisor, Gcore, Huolala, iFlytek ADX, iQIYI, Jiatou, Meitu, Netease Hangzhou Institute, Opera, RAGFlow, Ruangao Mobile Private Marketplace, Shoplazza, TongCheng, U-NEXT, WakaTime, Xueqiu, Youdao, ZTO Express ([users](https://kvrocks.apache.org/users/)). |",
  "fio": {
   "read": {
    "1": {

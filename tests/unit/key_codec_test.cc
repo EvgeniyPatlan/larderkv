@@ -6,7 +6,7 @@
 #include "common/crc16.h"
 #include "encoding/key_layout.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(MetaKey, LayoutIsDbSlotKey) {
@@ -120,4 +120,4 @@ TEST(KeyCodec, PrefixUpperBound) {
   EXPECT_EQ(PrefixUpperBound(""), "");
 }
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

@@ -22,7 +22,7 @@
 // after 55k pops on a 60k zset). M8: tombstone-aware zscore compaction or an order-statistics
 // structure. Bulk ZPOPMIN n / ZREM of many members in one command is also superlinear in n (M8, with
 // E7).
-namespace tideskv {
+namespace larderkv {
 
 struct ZAddFlags {
   bool nx = false, xx = false, gt = false, lt = false, ch = false, incr = false;
@@ -79,4 +79,4 @@ Status ForEachInScoreRange(ReadView& view, const Collection& c, const ScoreRange
 Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& range, bool reverse,
                          const ScoredFn& fn);
 
-}  // namespace tideskv
+}  // namespace larderkv

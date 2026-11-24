@@ -7,7 +7,7 @@
 
 #include "encoding/key_layout.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(ObjectCodec, PrefixIsElevenBytesDbSlotOid) {
@@ -105,4 +105,4 @@ TEST(ObjectCodec, PeeksAndRewritesTheOidOfSubkeyAndZscoreKeys) {  // M7b D2
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

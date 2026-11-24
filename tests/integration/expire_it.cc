@@ -7,11 +7,11 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(ExpireIT, ExpireTtlPersistInRealTime) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
@@ -30,4 +30,4 @@ TEST(ExpireIT, ExpireTtlPersistInRealTime) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

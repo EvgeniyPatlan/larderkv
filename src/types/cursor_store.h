@@ -10,7 +10,7 @@
 #include "encoding/key_codec.h"
 #include "types/scan_position.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // What a saved position points into: the keyspace (SCAN) or one collection's elements
 // (HSCAN/SSCAN). A cursor loaded as the other kind is treated as unknown and restarts.
@@ -58,4 +58,4 @@ class CursorStore {
   std::array<std::string, encoding::kNumDatabases> random_key_cursors_;  // under mu_
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -3,7 +3,7 @@
 #include "script/sha1hex.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr std::string_view kMasterDown =
@@ -75,4 +75,4 @@ TEST(StaleReplica, NothingIsRefusedWhileServingStaleData) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -2,7 +2,7 @@
 #include "commands/registry.h"
 #include "script/script_engine.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // redis.call/pcall into command handlers (M5b H4): the script's own session (the caller's db,
 // RESP from redis.setresp), no blocking, ready keys go to the caller's list.
@@ -26,4 +26,4 @@ class ScriptBridge final : public ScriptCaller {
   int first_slot_ = -1;  // Redis original_c->slot
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -11,7 +11,7 @@
 
 #include "support/fake_link.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using namespace std::chrono_literals;
@@ -203,4 +203,4 @@ TEST(ClientPause, ShutdownReleasesAWaiter) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

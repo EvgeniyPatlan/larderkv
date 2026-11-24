@@ -5,7 +5,7 @@
 #include "encoding/replog_codec.h"
 #include "repl/repl_errors.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 Status ReplogReader::Read(uint64_t last, size_t max_bytes, const BatchFn& fn) {
   if (next_ > last) return Status::Ok();
@@ -33,4 +33,4 @@ Status ReplogReader::Read(uint64_t last, size_t max_bytes, const BatchFn& fn) {
   return Status::Ok();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

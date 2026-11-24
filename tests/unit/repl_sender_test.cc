@@ -19,7 +19,7 @@
 #include "storage/memory_storage.h"
 #include "support/fake_clock.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -424,4 +424,4 @@ TEST_F(SenderTest, SlowKeysAreKeptAliveWithPingAndStopIsPrompt) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

@@ -20,7 +20,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -346,7 +346,7 @@ TEST_F(ReaperTest, AFencedReplicaReapsNothingAndStaysQuiet) {
 }
 
 TEST(Reaper, LeavesTheSlotsItIsToldToSkip) {  // M7b D20
-  TIDESKV_SKIP_IF_SLOTLESS();
+  LARDERKV_SKIP_IF_SLOTLESS();
   CommandHarness h;
   ASSERT_EQ(h.Run({"SET", "b", "v", "PX", "10"}), kOk);    // slot 3300
   ASSERT_EQ(h.Run({"SET", "foo", "v", "PX", "10"}), kOk);  // slot 12182
@@ -376,4 +376,4 @@ TEST(Reaper, AFenceThatWinsTheRaceIsRetriedNextCycle) {  // M7b D20: the Engine 
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -15,7 +15,7 @@
 #include "support/fake_clock.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ReplOp;
@@ -498,4 +498,4 @@ TEST(ReplogCodecSize, BatchSizeMatchesTheEncoding) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

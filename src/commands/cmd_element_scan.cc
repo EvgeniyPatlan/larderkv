@@ -14,7 +14,7 @@
 #include "types/zset_pop.h"
 #include "types/zset_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -120,4 +120,4 @@ void RegisterElementScanCommands(CommandRegistry& r) {
   r.Register({"zscan", -3, kCmdReadOnly, 1, 1, 1, &ZScan});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

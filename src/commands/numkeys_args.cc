@@ -5,7 +5,7 @@
 #include "common/string_util.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Status Err(std::string_view text) { return Status::UserError(std::string(text)); }
@@ -39,4 +39,4 @@ Status ParseMultiPop(const ArgList& argv, size_t numkeys_idx, std::string_view f
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

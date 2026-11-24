@@ -9,7 +9,7 @@
 
 #include <cerrno>
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 std::string EncodeCommand(const std::vector<std::string>& argv) {
   std::string out = "*" + std::to_string(argv.size()) + "\r\n";
@@ -196,4 +196,4 @@ bool RespClient::WaitForClose(std::chrono::milliseconds timeout) {
   return false;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -10,7 +10,7 @@
 #include "common/string_util.h"
 #include "types/zset_query.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // What a legacy command fixes in advance (nullopt: chosen by the arguments, as for ZRANGE/ZRANGESTORE).
@@ -141,4 +141,4 @@ void RegisterZsetRangeCommands(CommandRegistry& r) {
   r.Register({"zrevrank", -3, kCmdReadOnly | kCmdFast, 1, 1, 1, &ZRevRank});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -29,7 +29,7 @@
 // it applied with `REPLCONF ACK <seq>`. After +FULLRESYNC it first loads the master's snapshot in place
 // (FullSyncLoader, M6b D5), then streams on the same link. It is the only committer on a replica: identity
 // changes (adopting the master's replid) and loads are committed on this thread, between batches.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 class ReplClient {
  public:
@@ -164,4 +164,4 @@ class ReplClient {
   std::thread thread_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

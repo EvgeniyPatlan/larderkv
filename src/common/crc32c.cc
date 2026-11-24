@@ -8,7 +8,7 @@
 #include <nmmintrin.h>
 #endif
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr uint32_t kPoly = 0x82F63B78U;
@@ -69,4 +69,4 @@ uint32_t Crc32c(std::string_view data, uint32_t seed) {
   return ~Update(~seed, reinterpret_cast<const unsigned char*>(data.data()), data.size());
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

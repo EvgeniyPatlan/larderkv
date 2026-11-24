@@ -5,8 +5,8 @@ find_package(Threads REQUIRED)
 set(TIDESDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TIDESDB_WARN_STRICT OFF CACHE BOOL "" FORCE)
 set(TIDESDB_WITH_SNAPPY OFF CACHE BOOL "" FORCE)
-set(TIDESDB_WITH_LZ4 ${TIDESKV_COMPRESSION} CACHE BOOL "" FORCE)
-set(TIDESDB_WITH_ZSTD ${TIDESKV_COMPRESSION} CACHE BOOL "" FORCE)
+set(TIDESDB_WITH_LZ4 ${LARDERKV_COMPRESSION} CACHE BOOL "" FORCE)
+set(TIDESDB_WITH_ZSTD ${LARDERKV_COMPRESSION} CACHE BOOL "" FORCE)
 # Applied in order by cmake/apply-patch-chain.sh, which skips what a re-run finds applied already, so a
 # tree that holds only the first few patches gets the rest.
 #  1. A planner loop: with only the largest level over its capacity, 10.1.1 merges into a smaller level
@@ -97,14 +97,14 @@ FetchContent_Declare(asio
 # --- mimalloc (pinned: v2.1.7): the process allocator, TidesDB's C code included ---
 # The server executable links mimalloc's object file, so its malloc/free/calloc/... definitions come first in
 # the global symbol scope and interpose libc's for every shared library the process loads (libtidesdb.so too).
-set(TIDESKV_MIMALLOC_VERSION "2.1.7")
+set(LARDERKV_MIMALLOC_VERSION "2.1.7")
 # What INFO's mem_allocator reports, and what the integration test expects.
-if(TIDESKV_ALLOCATOR STREQUAL "mimalloc")
-  set(TIDESKV_ALLOCATOR_NAME "mimalloc-${TIDESKV_MIMALLOC_VERSION}")
+if(LARDERKV_ALLOCATOR STREQUAL "mimalloc")
+  set(LARDERKV_ALLOCATOR_NAME "mimalloc-${LARDERKV_MIMALLOC_VERSION}")
 else()
-  set(TIDESKV_ALLOCATOR_NAME "libc")
+  set(LARDERKV_ALLOCATOR_NAME "libc")
 endif()
-if(TIDESKV_ALLOCATOR STREQUAL "mimalloc")
+if(LARDERKV_ALLOCATOR STREQUAL "mimalloc")
   set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
   set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
@@ -112,7 +112,7 @@ if(TIDESKV_ALLOCATOR STREQUAL "mimalloc")
   set(MI_BUILD_OBJECT ON CACHE BOOL "" FORCE)
   FetchContent_Declare(mimalloc
     GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
-    GIT_TAG v${TIDESKV_MIMALLOC_VERSION})
+    GIT_TAG v${LARDERKV_MIMALLOC_VERSION})
   FetchContent_MakeAvailable(mimalloc)
 endif()
 
@@ -123,7 +123,7 @@ target_include_directories(asio SYSTEM INTERFACE ${asio_SOURCE_DIR}/asio/include
 target_compile_definitions(asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED)
 target_link_libraries(asio INTERFACE Threads::Threads)
 
-if(TIDESKV_BUILD_TESTS)
+if(LARDERKV_BUILD_TESTS)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(googletest
     GIT_REPOSITORY https://github.com/google/googletest.git

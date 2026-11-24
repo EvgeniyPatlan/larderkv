@@ -16,7 +16,7 @@
 #include "support/replica_stack.h"
 #include "types/errors.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -182,4 +182,4 @@ TEST(SlotFence, AnyTracksTheBitsAndAnyKeyHashesKeys) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

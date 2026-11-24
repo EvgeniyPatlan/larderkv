@@ -3,7 +3,7 @@
 #include "commands/reply_util.h"
 #include "support/command_harness.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Arr;
@@ -222,4 +222,4 @@ TEST_F(StringCmds, ExpiredButStoredKeys) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

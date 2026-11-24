@@ -8,7 +8,7 @@
 #include "encoding/replog_codec.h"
 #include "support/command_harness.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using test::CommandHarness;
@@ -62,4 +62,4 @@ TEST(ReplogReader, AnErrorFromTheCallbackStopsBeforeThatBatch) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

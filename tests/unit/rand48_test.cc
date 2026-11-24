@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // The stream is process-global and starts at drand48's fixed seed.
@@ -16,4 +16,4 @@ TEST(Rand48, MatchesRedisFromAFreshProcessAndAfterSeeding) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -4,7 +4,7 @@
 
 #include <chrono>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -23,4 +23,4 @@ TEST(DebugDelay, ZeroAndNegativeAreCheap) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -2,7 +2,7 @@
 """Statistics and verdict rule for the use-case suite (stdlib only).
 
 summarize() reduces repetitions to median/lo/hi/n over the non-None values, keeping the error strings of failed
-repetitions. ratio() is oriented so that >1 means TidesKV is better. verdict() labels one metric against one Kvrocks
+repetitions. ratio() is oriented so that >1 means LarderKV is better. verdict() labels one metric against one Kvrocks
 config; case_label() reduces a row's verdicts to one label. flag_under_target() marks a fixed-rate cell that did not
 reach its target.
 """
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 MIN_BAND = 0.05
 UNDER_TARGET_FRACTION = 0.95
-LABEL_TIDESKV = "TidesKV better"
+LABEL_LARDERKV = "LarderKV better"
 LABEL_KVROCKS = "Kvrocks better"
 LABEL_TIE = "tie"
 LABEL_NO_VERDICT = "no verdict"
@@ -60,7 +60,7 @@ def summarize(values: list[float | None], errors: list[str]) -> Summary:
 
 
 def ratio(t: Summary, k: Summary, higher_is_better: bool) -> float | None:
-    """TidesKV-over-Kvrocks ratio, oriented so >1 means TidesKV is better; None if either side has errors."""
+    """LarderKV-over-Kvrocks ratio, oriented so >1 means LarderKV is better; None if either side has errors."""
     if t.errors or k.errors:
         return None
     if higher_is_better:
@@ -103,7 +103,7 @@ def verdict(t: Summary, k: Summary, higher_is_better: bool, quick: bool) -> Verd
     if math.isinf(band):
         return Verdict(LABEL_TIE, r, band, "zero median with spread")
     if r > 1 + band:
-        return Verdict(LABEL_TIDESKV, r, band, "")
+        return Verdict(LABEL_LARDERKV, r, band, "")
     if r < 1 / (1 + band):
         return Verdict(LABEL_KVROCKS, r, band, "")
     return Verdict(LABEL_TIE, r, band, "")
@@ -119,11 +119,11 @@ def best_kvrocks(configs: dict[str, Summary], higher_is_better: bool) -> str:
 
 
 def case_label(verdicts: list[Verdict]) -> str:
-    """Row label: 'mixed' when TidesKV and Kvrocks both win some metric, else the headline (first) verdict's label."""
+    """Row label: 'mixed' when LarderKV and Kvrocks both win some metric, else the headline (first) verdict's label."""
     if not verdicts:
         return LABEL_NO_VERDICT
     labels = {v.label for v in verdicts}
-    if LABEL_TIDESKV in labels and LABEL_KVROCKS in labels:
+    if LABEL_LARDERKV in labels and LABEL_KVROCKS in labels:
         return "mixed"
     return verdicts[0].label
 

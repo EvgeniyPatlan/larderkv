@@ -8,7 +8,7 @@
 
 // Keyspace queries of cluster mode over raw meta records (logically expired, unreaped keys count, as Redis
 // counts what its slot dict holds): the startup check (M7a D19) and CLUSTER RESET's emptiness (D11).
-namespace tideskv {
+namespace larderkv {
 
 Result<bool> HasKeysOutsideDb0(ReadView& view);  // a meta record in dbs 1..15
 Result<bool> KeyspaceEmpty(ReadView& view);      // no meta record in any db
@@ -22,4 +22,4 @@ Result<std::vector<std::string>> KeysInSlot(ReadView& view, uint16_t slot, uint6
 // upper bound of 16383 is [0][0x40][0x00], after every slot.
 IterOptions SlotRangeBounds(uint16_t first, uint16_t last);
 
-}  // namespace tideskv
+}  // namespace larderkv

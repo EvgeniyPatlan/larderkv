@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/util/slot.go; unchanged.
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/util/slot.go; unchanged.
 
 package util
 

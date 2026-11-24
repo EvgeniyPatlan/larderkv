@@ -5,7 +5,7 @@
 #include "commands/registry.h"
 #include "common/version.h"
 
-namespace tideskv {
+namespace larderkv {
 
 void RegisterConnectionCommands(CommandRegistry& registry);    // cmd_connection.cc
 void RegisterServerCommands(CommandRegistry& registry);        // cmd_server.cc (Task 17)
@@ -40,4 +40,4 @@ void RegisterClusterCommands(CommandRegistry& registry);       // cmd_cluster.cc
 std::string ScriptSubcommandError(const ArgList& argv);
 void RegisterAllCommands(CommandRegistry& registry);
 
-}  // namespace tideskv
+}  // namespace larderkv

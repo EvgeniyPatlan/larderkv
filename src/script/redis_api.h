@@ -7,7 +7,7 @@
 struct lua_State;
 struct lua_Debug;
 
-namespace tideskv {
+namespace larderkv {
 
 // What a running script asks of the server (M5b H5).
 class SandboxHost {
@@ -37,7 +37,7 @@ void RegisterRedisApi(lua_State* L);
 ScriptRun* CurrentRun(lua_State* L);  // nullptr when no script runs
 void SetCurrentRun(lua_State* L, ScriptRun* run);
 
-}  // namespace tideskv
+}  // namespace larderkv
 
 // luaMaskCountHook: raises the SCRIPT KILL error when the host says so, then keeps raising on
 // every line so pcall cannot swallow it.

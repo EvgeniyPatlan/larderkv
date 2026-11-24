@@ -15,7 +15,7 @@
 #include "types/list_move.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Redis 7.2 linsertCommand: the BEFORE/AFTER token is checked before the key.
@@ -154,4 +154,4 @@ void RegisterListEditCommands(CommandRegistry& r) {
   r.Register({"lmpop", -4, kCmdWrite, 0, 0, 0, &LMPop});  // keynum-based key spec
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

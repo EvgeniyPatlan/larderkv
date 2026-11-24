@@ -17,7 +17,7 @@
 #include "types/errors.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -396,4 +396,4 @@ TEST_F(EngineLoadTest, RestartAfterAnAbortLeavesASeqZeroNode) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

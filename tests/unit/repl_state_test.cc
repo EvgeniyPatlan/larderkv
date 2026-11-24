@@ -8,7 +8,7 @@
 #include "storage/memory_storage.h"
 #include "support/faulty_storage.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 std::string Id(char c) { return std::string(kReplIdLength, c); }
@@ -268,4 +268,4 @@ TEST(DecidePsync, AReplicaOfAnotherKeyLayoutAlwaysGetsAFullResync) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

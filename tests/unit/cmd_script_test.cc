@@ -3,7 +3,7 @@
 #include "script/sha1hex.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::string Suffix(const std::string& code, int line = 1) {
@@ -180,4 +180,4 @@ TEST(ScriptCmd, InfoMemoryAndConfig) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

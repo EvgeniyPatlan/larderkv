@@ -9,7 +9,7 @@
 
 #include "server/blocking.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 std::shared_ptr<BlockedClient> Client(BlockingRegistry& reg, uint64_t id) {
@@ -73,4 +73,4 @@ TEST(WaitList, PruneDropsEndedWaits) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

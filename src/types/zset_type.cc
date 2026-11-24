@@ -10,7 +10,7 @@
 #include "encoding/score_codec.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kZSet = encoding::ValueType::kZSet;
@@ -220,4 +220,4 @@ Result<int64_t> ZsetLexCount(ReadView& view, uint8_t db, std::string_view key, c
   return n;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

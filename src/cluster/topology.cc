@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 const ClusterNode* Topology::OwnerOf(uint16_t slot) const {
   const int16_t i = owner[slot];
@@ -58,4 +58,4 @@ std::string FormatRanges(const std::vector<SlotRange>& ranges) {
   return out;
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

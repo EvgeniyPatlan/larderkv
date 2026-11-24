@@ -17,7 +17,7 @@
 * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/integration/cluster/cluster_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/integration/cluster/cluster_test.go; changes are marked "larderkv:".
 
 package cluster
 
@@ -30,7 +30,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestDisableCluster(t *testing.T) {
@@ -43,7 +43,7 @@ func TestDisableCluster(t *testing.T) {
 	defer func() { require.NoError(t, rdb.Close()) }()
 
 	t.Run("can't execute cluster command if disabled", func(t *testing.T) {
-		// tideskv: Redis 7.2 text (cluster.c:5995); Kvrocks says "Cluster mode is not enabled"
+		// larderkv: Redis 7.2 text (cluster.c:5995); Kvrocks says "Cluster mode is not enabled"
 		require.ErrorContains(t, rdb.ClusterNodes(ctx).Err(), "cluster support disabled")
 	})
 }
@@ -101,10 +101,10 @@ func TestClusterNodes(t *testing.T) {
 	})
 
 	t.Run("enable/disable the persist cluster nodes", func(t *testing.T) {
-		t.Skip("tideskv: the topology is always persisted in sys/cluster_cfg (no persist-cluster-nodes-enabled, M7a D20)")
+		t.Skip("larderkv: the topology is always persisted in sys/cluster_cfg (no persist-cluster-nodes-enabled, M7a D20)")
 	})
 
-	t.Run("the topology survives a restart", func(t *testing.T) { // tideskv: M7a D20
+	t.Run("the topology survives a restart", func(t *testing.T) { // larderkv: M7a D20
 		srv.Restart()
 		require.EqualValues(t, "2", rdb.Do(ctx, "clusterx", "version").Val())
 	})
@@ -474,7 +474,7 @@ func TestClusterMultiple(t *testing.T) {
 		require.NoError(t, rdb[1].Do(ctx, "MULTI").Err())
 		require.NoError(t, rdb[1].Set(ctx, util.SlotTable[0], 0, 0).Err())
 		require.NoError(t, rdb[1].Set(ctx, util.SlotTable[1], 0, 0).Err())
-		// tideskv: Redis 7.2 routes the whole queue at EXEC (server.c:3959) and answers CROSSSLOT (M7a D14);
+		// larderkv: Redis 7.2 routes the whole queue at EXEC (server.c:3959) and answers CROSSSLOT (M7a D14);
 		// Kvrocks runs a cross-slot transaction whose slots are on one node
 		require.ErrorContains(t, rdb[1].Do(ctx, "EXEC").Err(), "CROSSSLOT")
 	})
@@ -577,7 +577,7 @@ func TestClusterReset(t *testing.T) {
 		// before migration completes (especially on fast hardware like macOS ARM)
 		require.NoError(t, rdb0.ConfigSet(ctx, "migrate-batch-size-kb", "1").Err())
 		require.NoError(t, rdb0.ConfigSet(ctx, "migrate-batch-rate-limit-mb", "1").Err())
-		// tideskv: the RPUSHes go to "my-list", not slot 2, so slot 2 is empty and migrates in microseconds;
+		// larderkv: the RPUSHes go to "my-list", not slot 2, so slot 2 is empty and migrates in microseconds;
 		// hold the job in its snapshot phase so "start" is observable (M7b D25)
 		require.NoError(t, rdb0.ConfigSet(ctx, "migrate-delay-ms", "1000").Err())
 		value := strings.Repeat("a", 512)

@@ -6,7 +6,7 @@
 
 #include "common/status.h"
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 
 // One RESP2/RESP3 reply as a tree (M5b H5): what a command handler wrote, read back for Lua.
 struct ReplyNode {
@@ -39,4 +39,4 @@ struct ReplyNode {
 // the input always comes from our own ReplyBuilder.
 Result<ReplyNode> ParseReply(std::string_view data);
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

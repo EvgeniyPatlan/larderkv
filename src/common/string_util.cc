@@ -4,7 +4,7 @@
 #include <charconv>
 #include <limits>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
@@ -96,4 +96,4 @@ bool ConstantTimeEquals(std::string_view a, std::string_view b) {
   return diff == 0;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

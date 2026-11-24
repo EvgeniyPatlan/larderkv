@@ -1,4 +1,4 @@
-// TidesKV-authored (not ported): Redis 7.2 scripting semantics the Kvrocks suite does not cover.
+// LarderKV-authored (not ported): Redis 7.2 scripting semantics the Kvrocks suite does not cover.
 package scripting
 
 import (
@@ -11,7 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util"
+	"larderkv.local/compat/util"
 )
 
 // evalErr runs EVAL with numkeys=0 plus extra args and returns the error text ("" when there is none).
@@ -288,7 +288,7 @@ func TestScriptingSandbox(t *testing.T) {
 		for _, name := range []string{"print", "loadfile", "dofile", "os", "io", "require", "package", "debug", "module"} {
 			require.Contains(t, evalErr(ctx, rdb, "return "+name), "nonexistent global variable '"+name+"'", name)
 		}
-		// tideskv: getfenv/setfenv/newproxy are absent from the Redis 7.2.16 sandbox (7.2.5 still has them)
+		// larderkv: getfenv/setfenv/newproxy are absent from the Redis 7.2.16 sandbox (7.2.5 still has them)
 		for _, name := range []string{"getfenv", "setfenv", "newproxy"} {
 			require.Contains(t, evalErr(ctx, rdb, "return "+name), "nonexistent global variable '"+name+"'", name)
 		}
@@ -313,7 +313,7 @@ func TestScriptingSandbox(t *testing.T) {
 	})
 
 	t.Run("redis.REDIS_VERSION, replicate_commands and set_repl", func(t *testing.T) {
-		// tideskv: TidesKV reports exactly "7.2.0" (ruled value); live Redis 7.2.5 reports "7.2.5"
+		// larderkv: LarderKV reports exactly "7.2.0" (ruled value); live Redis 7.2.5 reports "7.2.5"
 		require.Equal(t, "7.2.0", rdb.Eval(ctx, `return redis.REDIS_VERSION`, nil).Val())
 		num := rdb.Eval(ctx, `return redis.REDIS_VERSION_NUM`, nil).Val().(int64)
 		require.GreaterOrEqual(t, num, int64(0x070200))

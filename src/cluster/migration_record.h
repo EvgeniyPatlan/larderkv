@@ -17,7 +17,7 @@
 //   [migrated count u16 {from, to, id, host, port}...] [cleanup count u16 {from, to}...]
 //   [import present u8 {from, to, state u8}] [imported count u16 {from, to}...]
 // A running `start` job is never persisted (decoding one is Corruption).
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 inline constexpr std::string_view kSysMigration = "migration";
 inline constexpr uint8_t kMigrationRecordFormat = 1;
@@ -38,4 +38,4 @@ encoding::ReplOp MigrationRecordPut(const MigrationRecord& r);                 /
 MigrationRecord RecordOf(const SlotStates& s);                                 // the persisted part
 SlotStates StatesFromRecord(const MigrationRecord& r);  // boot/promotion: fenced = migrated + cleanup
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

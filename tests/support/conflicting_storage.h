@@ -7,7 +7,7 @@
 
 #include "storage/memory_storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Forwards to a real transaction but fails the first `failures` commits with Conflict.
 class ConflictingTxn final : public WriteTxn {
@@ -57,4 +57,4 @@ class ConflictingStorage final : public Storage {
   std::atomic<int> failures_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

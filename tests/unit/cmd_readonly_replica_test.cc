@@ -3,7 +3,7 @@
 #include "script/sha1hex.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr std::string_view kReadOnly = "READONLY You can't write against a read only replica.";
@@ -127,4 +127,4 @@ TEST(ReadOnlyReplica, PlainScriptInMultiFailsAtRunTime) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

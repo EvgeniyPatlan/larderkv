@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(CursorStore, SaveLoadRoundTrip) {
@@ -103,4 +103,4 @@ TEST(CursorStore, KindsDoNotMix) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -11,7 +11,7 @@
 #include "storage/memory_storage.h"
 #include "support/fake_clock.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::FakeClock;
@@ -305,4 +305,4 @@ TEST_F(BatchTest, RollingBackForgetsTheLaterMarks) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

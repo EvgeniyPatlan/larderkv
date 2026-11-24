@@ -4,7 +4,7 @@
 
 #include <chrono>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(Glob, RedisDocExamples) {
@@ -59,4 +59,4 @@ TEST(Glob, PathologicalPatternIsFast) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

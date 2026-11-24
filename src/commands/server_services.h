@@ -5,7 +5,7 @@
 
 #include "server/config.h"
 
-namespace tideskv {
+namespace larderkv {
 
 namespace cluster {
 class ClusterManager;
@@ -34,7 +34,7 @@ struct ReplicaLine {
   std::string state = "online";  // "send_bulk" until the sender is online (offset and lag 0 then)
 };
 
-// What INFO's Replication, Keyspace `sequence` and sync counters show (M6a D16). Offsets are TidesKV seqs.
+// What INFO's Replication, Keyspace `sequence` and sync counters show (M6a D16). Offsets are LarderKV seqs.
 struct ReplicationStats {
   bool replica = false;
   std::string master_host;
@@ -146,4 +146,4 @@ class ServerServices {
   virtual SpecialKeyFilter& special_keys() = 0;        // blind SET (B1); fed by the storage hook
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

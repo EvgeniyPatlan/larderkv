@@ -4,7 +4,7 @@
 
 #include "encoding/key_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Physically present (expired or not). A read error counts as present: a spurious abort is safe.
@@ -142,4 +142,4 @@ void WatchRegistry::OnDatasetReplaced() {  // M6b D5: Redis invalidates every WA
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

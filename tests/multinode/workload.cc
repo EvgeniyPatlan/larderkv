@@ -8,7 +8,7 @@
 
 #include "support/resp_client.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Command = std::vector<std::string>;
@@ -230,4 +230,4 @@ void Workload::RunClient(uint32_t seed) {
   }
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

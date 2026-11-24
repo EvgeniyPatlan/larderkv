@@ -11,7 +11,7 @@
 #include "storage/compactor.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 enum class SyncMode : uint8_t { kNone, kInterval, kFull };
 
@@ -111,4 +111,4 @@ class TidesStorage final : public Storage, public Compactor {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

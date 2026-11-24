@@ -24,7 +24,7 @@
 // 1, then the outcome is published (migrated persisted only now, D8). Any failure: IMPORT <R> 2 (best
 // effort), the fence lowered, the block says fail. job_mu_ is a leaf; the thread never takes apply_mu_ or
 // role_mu_.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 class MigrationService;
 
@@ -101,4 +101,4 @@ class SlotMigrator {
   std::atomic<uint64_t> next_seq_;
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

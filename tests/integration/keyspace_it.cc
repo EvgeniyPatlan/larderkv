@@ -4,11 +4,11 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(KeyspaceIT, SelectIsPerConnection) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c1 = s.Connect();
   auto c2 = s.Connect();
   ASSERT_NE(c1, nullptr);
@@ -21,7 +21,7 @@ TEST(KeyspaceIT, SelectIsPerConnection) {
 }
 
 TEST(KeyspaceIT, FlushAllAndDbSize) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
@@ -33,4 +33,4 @@ TEST(KeyspaceIT, FlushAllAndDbSize) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

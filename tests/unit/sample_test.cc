@@ -6,7 +6,7 @@
 #include <map>
 #include <set>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(SamplePositions, DistinctIsSortedUniqueAndInRange) {
@@ -53,4 +53,4 @@ TEST(SamplePositions, DistinctIsRoughlyUniform) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

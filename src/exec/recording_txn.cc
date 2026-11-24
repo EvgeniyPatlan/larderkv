@@ -4,7 +4,7 @@
 
 #include "encoding/key_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 
 namespace {
 Status ReplogRefused() { return Status::InvalidArgument("replog is written only by ReplLog"); }
@@ -103,4 +103,4 @@ Status RecordingTxn::Rollback() {
   return inner_.Rollback();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -8,7 +8,7 @@
 
 // Redis 7.2 mpop argument parsing (lmpopGenericCommand / zmpopGenericCommand):
 //   ... numkeys key [key ...] FIRST|SECOND [COUNT count]
-namespace tideskv {
+namespace larderkv {
 
 struct MultiPopArgs {
   size_t first_key = 0;  // argv index of the first key
@@ -24,4 +24,4 @@ struct MultiPopArgs {
 Status ParseMultiPop(const ArgList& argv, size_t numkeys_idx, std::string_view first_word,
                      std::string_view second_word, MultiPopArgs* out);
 
-}  // namespace tideskv
+}  // namespace larderkv

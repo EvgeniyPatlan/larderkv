@@ -21,7 +21,7 @@
 #include "server/config.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // H3: run inside a batch (our own, or EXEC's); a killed script is undone to its mark; the reply is
@@ -201,4 +201,4 @@ void RegisterScriptCommands(CommandRegistry& r) {
   r.Register({"script", -2, kCmdNoScript | kCmdAllowBusy, 0, 0, 0, &Script});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

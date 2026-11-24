@@ -10,7 +10,7 @@
 
 // The topology a controller pushes with CLUSTERX (Kvrocks model, M7a D3). Immutable once published:
 // readers share it as std::shared_ptr<const Topology>. Per-node slot lists are derived from `owner`.
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 inline constexpr size_t kNodeIdLength = 40;     // any bytes: controller ids are [A-Za-z0-9]{40}
 inline constexpr int64_t kNoVersion = -1;       // before the first SETNODES (CLUSTERX VERSION "-1")
@@ -56,4 +56,4 @@ struct Topology {
 // "0-2 4 10000": runs as "a-b" (a < b) or "N", one space apart (CLUSTER NODES, the nodes string).
 std::string FormatRanges(const std::vector<SlotRange>& ranges);
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

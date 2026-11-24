@@ -3,7 +3,7 @@
 #include <functional>
 #include <mutex>
 
-namespace tideskv {
+namespace larderkv {
 
 // Reader/writer gate with writer priority: once a writer waits, new readers queue
 // behind it. Shared = normal commands, exclusive = FLUSHDB/FLUSHALL (M2 plan D6).
@@ -32,4 +32,4 @@ class Gate {
   bool writer_ = false;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

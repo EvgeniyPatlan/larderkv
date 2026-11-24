@@ -14,7 +14,7 @@
 #include "support/conflicting_storage.h"
 #include "support/fake_clock.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::ConflictingStorage;
@@ -465,4 +465,4 @@ TEST(Engine, ReportHappensBeforeTheGateIsReleased) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

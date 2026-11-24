@@ -16,7 +16,7 @@
 
 // L5 (M6a exit criterion): replicas converge on the master's DEBUG DIGEST under a mixed write load,
 // across kill -9 of the replica and of the master.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -30,9 +30,9 @@ std::chrono::milliseconds RandomMs(std::mt19937& rng, int lo, int hi) {
 TEST(Convergence, ReplicaMatchesMasterUnderLoad) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TestServer master(TIDESKV_SERVER_BIN);
-  TestServer r1(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master)});
-  TestServer r2(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master)});
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer r1(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master)});
+  TestServer r2(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master)});
   ASSERT_TRUE(WaitConnected(r1));
   ASSERT_TRUE(WaitConnected(r2));
   Workload load(master.port(), seed, kClients);
@@ -55,9 +55,9 @@ TEST(Convergence, ReplicaKill9Loop) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
   std::mt19937 rng(seed);
-  TestServer master(TIDESKV_SERVER_BIN);
-  TempDir replica_dir("tideskv-mn-replica");
-  TestServer replica(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master), .dir = replica_dir.str()});
+  TestServer master(LARDERKV_SERVER_BIN);
+  TempDir replica_dir("larderkv-mn-replica");
+  TestServer replica(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(master), .dir = replica_dir.str()});
   ASSERT_TRUE(WaitConnected(replica));
   Workload load(master.port(), seed, kClients);
   load.Start();
@@ -84,11 +84,11 @@ TEST(Convergence, MasterKill9Loop) {
   SCOPED_TRACE("seed " + std::to_string(seed));
   std::mt19937 rng(seed);
   const std::vector<std::string> full = {"--sync-mode", "full"};
-  TempDir master_dir("tideskv-mn-master");
-  TestServer master(TIDESKV_SERVER_BIN, {.extra_args = full, .dir = master_dir.str()});
+  TempDir master_dir("larderkv-mn-master");
+  TestServer master(LARDERKV_SERVER_BIN, {.extra_args = full, .dir = master_dir.str()});
   std::vector<std::string> replica_args = full;
   for (const std::string& a : ReplicaOfArgs(master)) replica_args.push_back(a);
-  TestServer replica(TIDESKV_SERVER_BIN, {.extra_args = replica_args});
+  TestServer replica(LARDERKV_SERVER_BIN, {.extra_args = replica_args});
   ASSERT_TRUE(WaitConnected(replica));
   Workload load(master.port(), seed, kClients);
   for (int round = 0; round < 5; ++round) {
@@ -121,4 +121,4 @@ TEST(Convergence, MasterKill9Loop) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

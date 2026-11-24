@@ -9,7 +9,7 @@
 
 #include "common/status.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Concurrent committers that the test paces: together they make at most Grant()'s total of commit calls,
 // so a test can take a cut while commits are still in flight without the store growing unboundedly.
@@ -51,4 +51,4 @@ class PacedWriters {
   std::vector<std::thread> threads_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

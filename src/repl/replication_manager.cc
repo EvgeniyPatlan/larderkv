@@ -10,7 +10,7 @@
 #include "repl/repl_errors.h"
 #include "types/errors.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -565,4 +565,4 @@ size_t ReplicationManager::pending_count() const {
   return pending_.size();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

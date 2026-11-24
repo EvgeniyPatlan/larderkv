@@ -6,7 +6,7 @@
 
 // What one migration job reads from the configuration (M7b D3, D17, D25), re-read before every chunk. App
 // fills it from ConfigValues (migrate/ does not include server/, D26).
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 struct MigrateSettings {
   uint64_t sequence_gap = 10000;                   // migrate-sequence-gap
@@ -17,4 +17,4 @@ struct MigrateSettings {
   std::chrono::milliseconds delay{0};  // migrate-delay-ms (hidden, D25)
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

@@ -8,7 +8,7 @@
 #include "support/command_harness.h"
 #include "support/fake_server_services.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void EchoHandler(ExecContext& ctx, const ArgList& argv) { ctx.reply.Bulk(argv[1]); }
@@ -113,7 +113,7 @@ TEST(Registry, FlagNamesAndArity) {
   EXPECT_FALSE(ArityOk(-2, 1));
 }
 
-// COMMAND INFO on live redis:7.2.5 (M6b plan "Sources"); TidesKV adds loading to replicaof/slaveof (D7).
+// COMMAND INFO on live redis:7.2.5 (M6b plan "Sources"); LarderKV adds loading to replicaof/slaveof (D7).
 TEST(RegistryFlags, LoadingAndStaleMatchRedis72) {
   CommandRegistry r;
   RegisterAllCommands(r);
@@ -184,4 +184,4 @@ TEST(RegistryFlags, CommandInfoShowsLoadingAndStale) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

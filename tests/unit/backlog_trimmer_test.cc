@@ -18,7 +18,7 @@
 #include "support/fake_clock.h"
 #include "support/faulty_storage.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -383,4 +383,4 @@ TEST_F(TrimmerTest, AFailedTrimIsReportedAndRetried) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

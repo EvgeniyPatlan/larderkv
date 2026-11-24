@@ -8,7 +8,7 @@
 #include "types/cursor_store.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -179,4 +179,4 @@ TEST(ZScan, LongMemberTakesTheLargePath) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -10,7 +10,7 @@
 
 #include "migrate/slot_eraser.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 bool JobInStart(const cluster::SlotStates& s, cluster::SlotRange range) {
@@ -304,4 +304,4 @@ void MigrationService::Shutdown() {
   if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) worker_.join();
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

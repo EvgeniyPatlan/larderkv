@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/util/tcp_client.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/util/tcp_client.go; changes are marked "larderkv:".
 
 package util
 
@@ -46,7 +46,7 @@ func newTCPClient(c net.Conn) *TCPClient {
 	}
 }
 
-// tideskv: no TLS in v1 (TLSState removed).
+// larderkv: no TLS in v1 (TLSState removed).
 
 func (c *TCPClient) Close() error {
 	return c.c.Close()

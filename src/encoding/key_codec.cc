@@ -7,7 +7,7 @@
 #include "common/crc16.h"
 #include "encoding/key_layout.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 bool DecodeDb(std::string_view* in, uint8_t* db) {
@@ -104,4 +104,4 @@ std::string PrefixUpperBound(std::string_view prefix) {
   return out;
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

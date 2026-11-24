@@ -22,16 +22,16 @@ check u7-times-full "$UC_U7_TIMES $UC_U7_ACKS" "5 12710 63550 114390"
 check u7-entry "$UC_U7_VALUE $UC_U7_ENTRY $UC_U7_MEMTABLE" "2048 2112 268435456"
 check u7-ack-timeout-full "$UC_U7_ACK_TIMEOUT" 900
 check cases-order "$(uc_cases)" "U1 U2 U3 U4 U5 U6 U7 U8 F1"
-check servers-u2 "$(uc_servers U2)" "tideskv kvrocks kvrocks-cron"
-check servers-u5 "$(uc_servers U5)" "tideskv kvrocks kvrocks-blob"
-check servers-f1 "$(uc_servers F1)" "tideskv kvrocks"
-check servers-u1 "$(uc_servers U1)" "tideskv kvrocks"
+check servers-u2 "$(uc_servers U2)" "larderkv kvrocks kvrocks-cron"
+check servers-u5 "$(uc_servers U5)" "larderkv kvrocks kvrocks-blob"
+check servers-f1 "$(uc_servers F1)" "larderkv kvrocks"
+check servers-u1 "$(uc_servers U1)" "larderkv kvrocks"
 check level-u6 "$(uc_level U6)" strict
 check level-u7 "$(uc_level U7)" strict
 check level-u1 "$(uc_level U1)" relaxed
-# lib.sh writes and checks TidesKV's relaxed sync-mode from RELAXED: the suite's relaxed level is sync-mode none
-check relaxed-sync-mode "$(BLOCK_CACHE_MB=2048 SERVER_WORKERS=4 _parity_expect tideskv relaxed | grep '^sync-mode')" "sync-mode none"
-# F1-crit: max(TidesKV logical x 1.4 + 4 GiB, Kvrocks logical x 1.6 + 16 GiB WAL archive + 4 GiB); Kvrocks is the larger
+# lib.sh writes and checks LarderKV's relaxed sync-mode from RELAXED: the suite's relaxed level is sync-mode none
+check relaxed-sync-mode "$(BLOCK_CACHE_MB=2048 SERVER_WORKERS=4 _parity_expect larderkv relaxed | grep '^sync-mode')" "sync-mode none"
+# F1-crit: max(LarderKV logical x 1.4 + 4 GiB, Kvrocks logical x 1.6 + 16 GiB WAL archive + 4 GiB); Kvrocks is the larger
 G=$((1024 * 1024 * 1024))
 check disk-u1 "$(uc_disk_need U1)" $((20000000 * 1036 * 16 / 10 + 16 * G + 4 * G))
 check disk-u7-writer "$(_uc_logical U7)" $((2000000 * 112 + 5 * 2 * (12710 + 63550 + 114390) * 2112))
@@ -43,7 +43,7 @@ check disk-u5 "$(uc_disk_need U5)" $((16000000 * 1036 * 16 / 10 + 16 * G + 4 * G
 for c in $(uc_cases); do
   check "disk-$c-under-60gb" "$(( $(uc_disk_need "$c") <= 60000000000 ))" 1
 done
-check debt-fields "$([[ -n ${UC_DEBT_FIELDS_tideskv[*]} && -n ${UC_DEBT_FIELDS_kvrocks[*]} ]] && echo yes)" yes
+check debt-fields "$([[ -n ${UC_DEBT_FIELDS_larderkv[*]} && -n ${UC_DEBT_FIELDS_kvrocks[*]} ]] && echo yes)" yes
 check debt-kvrocks-pending "$(has "${UC_DEBT_FIELDS_kvrocks[*]}" estimate_pending_compaction_bytes)" yes
 check phases-u1 "$(uc_phases U1)" "closed-gauss closed-uniform open25 open50 open75"
 check phases-u2 "$(uc_phases U2)" "churn idle"
@@ -56,7 +56,7 @@ check phases-u8 "$(uc_phases U8)" "report-only"
 check phases-f1 "$(uc_phases F1)" "matrix"
 
 # extra server config lines (U2 cron, U5 blob, cache accounting)
-check conf-tideskv-lines "$(uc_conf_lines tideskv | wc -l)" 0
+check conf-larderkv-lines "$(uc_conf_lines larderkv | wc -l)" 0
 check conf-kvrocks-lines "$(uc_conf_lines kvrocks | wc -l) ${#UC_CACHE_LINES[@]}" "0 0"
 check conf-cron-lines "$(uc_conf_lines kvrocks-cron)" "compaction-checker-cron * * * * *"
 check conf-blob-lines "$(uc_conf_lines kvrocks-blob)" "$(printf '%s\n' "${KVROCKS_BLOB_CONF[@]}")"
@@ -154,10 +154,10 @@ DOCKER_CALLS=()
 # shellcheck disable=SC2317  # stands in for docker inside stop_server and bench_cleanup
 docker() { DOCKER_CALLS+=("$*"); }
 sync() { :; }
-OUT=$(mktemp -d) SERVER_CONTAINER=tideskv-bench-kvrocks-t SERVER_NAME=kvrocks TS=t CONTAINERS=(c1) NET_CREATED=0
+OUT=$(mktemp -d) SERVER_CONTAINER=larderkv-bench-kvrocks-t SERVER_NAME=kvrocks TS=t CONTAINERS=(c1) NET_CREATED=0
 mkdir -p "$OUT/kvrocks"
 stop_server
-check stop-removes-volumes "$(printf '%s\n' "${DOCKER_CALLS[@]}" | grep -c '^rm -v tideskv-bench-kvrocks-t$')" 1
+check stop-removes-volumes "$(printf '%s\n' "${DOCKER_CALLS[@]}" | grep -c '^rm -v larderkv-bench-kvrocks-t$')" 1
 DOCKER_CALLS=()
 bench_cleanup
 check cleanup-removes-volumes "$(printf '%s\n' "${DOCKER_CALLS[@]}" | grep -c '^rm -f -v c1$')" 1

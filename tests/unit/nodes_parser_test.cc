@@ -9,7 +9,7 @@
 
 #include "cluster/cluster_errors.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 const std::string kA(40, 'a');
@@ -132,4 +132,4 @@ TEST(SlotRanges, ErrorTextsAreKvrocks) {
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

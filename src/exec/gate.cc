@@ -1,6 +1,6 @@
 #include "exec/gate.h"
 
-namespace tideskv {
+namespace larderkv {
 
 void Gate::lock_shared() {
   std::unique_lock l(mu_);
@@ -71,4 +71,4 @@ void Gate::unlock() {
   cv_.notify_all();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -8,7 +8,7 @@
 #include "types/scan.h"
 
 // SCAN-family argument parsing (Redis 7.2 parseScanCursorOrReply / scanGenericCommand).
-namespace tideskv {
+namespace larderkv {
 
 struct ScanOptions {
   size_t count = 10;
@@ -22,4 +22,4 @@ bool ParseScanCursor(const std::string& arg, uint64_t* cursor);
 // allow_type (SCAN). Anything else is UserError(kErrSyntax).
 Status ParseScanOptions(const ArgList& argv, size_t first, bool allow_type, ScanOptions* out);
 
-}  // namespace tideskv
+}  // namespace larderkv

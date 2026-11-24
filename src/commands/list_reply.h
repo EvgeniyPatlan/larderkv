@@ -8,11 +8,11 @@
 #include "types/list_type.h"
 
 // List reply helpers shared by the list command files and the blocking commands.
-namespace tideskv {
+namespace larderkv {
 
 // LEFT/RIGHT (any case) or kErrSyntax.
 Status ParseListEndArg(std::string_view arg, ListEnd* out);
 // [key, [values...]], or a null array for nullopt (LMPOP/BLMPOP).
 void ReplyPopped(ExecContext& ctx, const std::optional<PoppedFrom>& popped);
 
-}  // namespace tideskv
+}  // namespace larderkv

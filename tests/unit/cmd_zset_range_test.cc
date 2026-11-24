@@ -3,7 +3,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Arr;
@@ -87,4 +87,4 @@ TEST_F(ZsetRangeCmds, RangeStore) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

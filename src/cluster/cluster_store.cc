@@ -5,7 +5,7 @@
 #include "cluster/nodes_parser.h"
 #include "common/coding.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 namespace {
 constexpr size_t kHeader = 1 + 8 + 1;  // format, version, myid length
@@ -68,4 +68,4 @@ Status DeleteClusterCfg(Storage& storage) {
   return (*txn)->Commit();
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

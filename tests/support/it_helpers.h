@@ -8,7 +8,7 @@
 #include "support/resp_client.h"
 
 // Helpers shared by the integration tests (header-only).
-namespace tideskv::test {
+namespace larderkv::test {
 
 // The integer value of `field` in INFO `section`, or -1 when the field is missing.
 inline int64_t InfoField(RespClient& c, const std::string& section, const std::string& field) {
@@ -26,8 +26,9 @@ inline std::string InfoString(RespClient& c, const std::string& section, const s
   return info.substr(from, info.find("\r\n", from) - from);
 }
 
-// What a TidesKV replica sends before PSYNC (REPLCONF key-layout): a test acting as a replica of a standalone
-// (slotless) server declares the same layout, or the PSYNC is refused. The master's layout is the reply.
+// What a LarderKV replica sends before PSYNC (REPLCONF key-layout): a test acting as a replica of a
+// standalone (slotless) server declares the same layout, or the PSYNC is refused. The master's layout is the
+// reply.
 inline std::string DeclareSlotless(RespClient& c) {
   return c.Command({"REPLCONF", "key-layout", "slotless"}).str;
 }
@@ -43,4 +44,4 @@ inline bool WaitFor(const std::function<bool()>& cond,
   return cond();
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

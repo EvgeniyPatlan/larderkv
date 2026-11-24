@@ -2,7 +2,7 @@
 # "documented". Format: family | case @COMMAND | source | one-line note. Every line names the differing command it
 # covers; a case counts as documented only when all of its differing commands are covered, and a line for a command
 # that only differs because an earlier documented one did says "follows from". Sections: `## kvrocks` (Kvrocks docs or
-# issue tracker URL) and `## tideskv` (a path in this repository). A line under one section never labels the other.
+# issue tracker URL) and `## larderkv` (a path in this repository). A line under one section never labels the other.
 
 ## kvrocks
 zset | zrangebylex with mixed scores @ZRANGEBYLEX | https://kvrocks.apache.org/docs/supported-commands | ZRANGEBYLEX/ZREVRANGEBYLEX/ZREMRANGEBYLEX order by member and disregard scores
@@ -28,7 +28,7 @@ keyspace | select database @GET a | https://kvrocks.apache.org/docs/supported-co
 keyspace | select out of range @SELECT | https://kvrocks.apache.org/docs/supported-commands | SELECT only switches databases when redis-databases is above 0 (default 0)
 transactions | multi select @GET a | https://kvrocks.apache.org/docs/supported-commands | follows from SELECT not switching databases at redis-databases 0
 
-## tideskv
+## larderkv
 streams | xadd xlen @XADD | docs/tutorial.md#differences-from-redis | Streams is listed as not supported yet
 streams | xadd xlen @XLEN | docs/tutorial.md#differences-from-redis | Streams is listed as not supported yet
 streams | xadd xlen @XRANGE | docs/tutorial.md#differences-from-redis | Streams is listed as not supported yet

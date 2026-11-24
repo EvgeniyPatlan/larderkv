@@ -1,7 +1,7 @@
 #include "contract/storage_contract.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 class MemoryHarness final : public StorageHarness {
@@ -21,4 +21,4 @@ INSTANTIATE_TEST_SUITE_P(
     ContractParamName);
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

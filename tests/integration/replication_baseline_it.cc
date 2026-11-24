@@ -17,7 +17,7 @@
 // F5: a data directory written before M6a has keys but no replication log. Its log does not describe its
 // data, so it never takes part in a partial resynchronisation from seq 1, as a master or as a replica: it
 // is fully synchronised instead (M6b), which makes its baseline known.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
@@ -29,7 +29,7 @@ constexpr const char* kBaselineWarning = "predates the replication log";
 // sys), leaving what an M1-M5 server would have left: the same keys and no log.
 void MakePreReplicationDir(const TempDir& dir) {
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->Command({"SET", "old", "v"}).str, "OK");
@@ -54,10 +54,10 @@ void MakePreReplicationDir(const TempDir& dir) {
 }
 
 TEST(ReplicationBaselineIT, APreReplicationMasterNeverContinuesAnEmptyReplica) {
-  TempDir dir("tideskv-it-prem6a");
+  TempDir dir("larderkv-it-prem6a");
   MakePreReplicationDir(dir);
   if (HasFatalFailure()) return;
-  TestServer master(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer master(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   EXPECT_NE(master.Stderr().find(kBaselineWarning), std::string::npos) << master.Stderr();
   auto c = master.Connect();
   ASSERT_NE(c, nullptr);
@@ -79,15 +79,15 @@ TEST(ReplicationBaselineIT, APreReplicationMasterNeverContinuesAnEmptyReplica) {
 }
 
 TEST(ReplicationBaselineIT, APreReplicationReplicaIsNeverStreamedOntoItsOldKeys) {
-  TestServer master(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
   auto m = master.Connect();
   ASSERT_NE(m, nullptr);
   ASSERT_EQ(m->Command({"SET", "theirs", "v"}).str, "OK");
-  TempDir dir("tideskv-it-prem6a");
+  TempDir dir("larderkv-it-prem6a");
   MakePreReplicationDir(dir);
   if (HasFatalFailure()) return;
   TestServer replica(
-      TIDESKV_SERVER_BIN,
+      LARDERKV_SERVER_BIN,
       {.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())}, .dir = dir.str()});
   EXPECT_NE(replica.Stderr().find(kBaselineWarning), std::string::npos) << replica.Stderr();
   auto r = replica.Connect();
@@ -105,11 +105,11 @@ TEST(ReplicationBaselineIT, APreReplicationReplicaIsNeverStreamedOntoItsOldKeys)
 }
 
 TEST(ReplicationBaselineIT, APreReplicationMasterFullySyncsAReplicaWithItsOldKeys) {
-  TempDir dir("tideskv-it-prem6a");
+  TempDir dir("larderkv-it-prem6a");
   MakePreReplicationDir(dir);
   if (HasFatalFailure()) return;
-  TestServer master(TIDESKV_SERVER_BIN, {.dir = dir.str()});
-  TestServer replica(TIDESKV_SERVER_BIN,
+  TestServer master(LARDERKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer replica(LARDERKV_SERVER_BIN,
                      {.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())}});
   auto r = replica.Connect();
   ASSERT_NE(r, nullptr);
@@ -121,4 +121,4 @@ TEST(ReplicationBaselineIT, APreReplicationMasterFullySyncsAReplicaWithItsOldKey
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

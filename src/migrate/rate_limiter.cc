@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <thread>
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 bool RateLimiter::Acquire(size_t bytes, uint64_t bytes_per_s, const std::atomic<bool>& cancel) {
   using Clock = std::chrono::steady_clock;
@@ -19,4 +19,4 @@ bool RateLimiter::Acquire(size_t bytes, uint64_t bytes_per_s, const std::atomic<
   return !cancel.load(std::memory_order_acquire);
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

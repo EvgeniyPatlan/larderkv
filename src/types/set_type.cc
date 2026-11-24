@@ -2,7 +2,7 @@
 
 #include "types/collection.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kSet = encoding::ValueType::kSet;
@@ -168,4 +168,4 @@ Result<int64_t> SetMove(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::stri
   return int64_t{1};
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

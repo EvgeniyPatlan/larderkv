@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace tideskv {
+namespace larderkv {
 
 // Wall-clock time in unix milliseconds. Injected so expiry is testable (spec §10.3).
 class Clock {
@@ -15,4 +15,4 @@ class SystemClock final : public Clock {
   int64_t NowMs() const override;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

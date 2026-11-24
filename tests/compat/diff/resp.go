@@ -1,4 +1,4 @@
-// Package diff runs the same random command stream against tideskv and Redis 7.2 and
+// Package diff runs the same random command stream against larderkv and Redis 7.2 and
 // compares every reply exactly (spec §10.3 differential tests).
 package diff
 

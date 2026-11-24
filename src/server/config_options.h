@@ -6,7 +6,7 @@
 #include "common/status.h"
 #include "server/config.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // One CONFIG parameter: its name, how to set it from text and how to render it.
 struct Option {
@@ -23,4 +23,4 @@ struct Option {
 // Replication parameters (Redis 7.2 names, aliases, ranges and error texts).
 const std::vector<Option>& ReplOptions();
 
-}  // namespace tideskv
+}  // namespace larderkv

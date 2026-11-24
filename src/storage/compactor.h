@@ -2,7 +2,7 @@
 #include "common/status.h"
 #include "storage/column_family.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Storage maintenance for the background CompactionScheduler (M3 plan E6). TidesStorage
 // implements it; tests use a fake. Kept off Storage: only the App needs it.
@@ -16,4 +16,4 @@ class Compactor {
   virtual Status Compact(ColumnFamily cf) = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

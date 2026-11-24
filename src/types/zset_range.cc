@@ -6,7 +6,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // zslParseRange's item parser: "(" makes it exclusive; strtod over the rest, which must end at the
@@ -86,4 +86,4 @@ bool LexRangeEmpty(const LexRange& r) {
   return c > 0 || (c == 0 && (r.min.exclusive || r.max.exclusive));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

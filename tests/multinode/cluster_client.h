@@ -15,7 +15,7 @@
 
 // Cluster helpers for the multi-node suites (M7a Task 14): topology pushes as kvrocks-controller sends them,
 // and a minimal Redis Cluster client that follows MOVED, as go-redis' ClusterClient does.
-namespace tideskv::test::multinode {
+namespace larderkv::test::multinode {
 
 inline std::string NodeId(size_t index) { return std::string(39, 'n') + static_cast<char>('a' + index); }
 
@@ -79,4 +79,4 @@ class ClusterWorkload {
 // Every acknowledged ack:<n> reads back as <n> through a fresh cluster client.
 void ExpectAllAcked(const std::vector<uint16_t>& seeds, const std::vector<uint64_t>& acked);
 
-}  // namespace tideskv::test::multinode
+}  // namespace larderkv::test::multinode

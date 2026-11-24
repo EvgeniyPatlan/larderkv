@@ -11,7 +11,7 @@
 #include "cluster/slot_states.h"
 #include "support/controller_info.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 const std::string kA(40, 'a');
@@ -219,4 +219,4 @@ TEST(ControllerInfo, TheTranscribedParserRejectsWhatTheControllerRejects) {
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

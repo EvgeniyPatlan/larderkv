@@ -12,7 +12,7 @@
 
 // The migrator's request/response session with the target (M7b D3): AUTH, CLUSTER IMPORT, IMPORTDATA. An
 // interface so unit tests run the migrator against an in-process importer without sockets.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 class MigrationTransport {
  public:
@@ -33,4 +33,4 @@ Result<std::unique_ptr<MigrationTransport>> ConnectResp(const std::string& host,
                                                         std::chrono::milliseconds timeout,
                                                         const std::atomic<bool>* cancel);
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

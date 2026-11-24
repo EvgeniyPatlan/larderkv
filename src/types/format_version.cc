@@ -5,7 +5,7 @@
 
 #include "encoding/replog_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::KeyLayout;
@@ -86,4 +86,4 @@ Result<OpenedFormat> OpenFormat(Storage& storage, bool cluster_enabled) {
   return OpenedFormat{KeyLayout::kSlotted, FormatOutcome::kLegacy};
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

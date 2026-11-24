@@ -11,7 +11,7 @@
 
 // B1 end to end: the special-key filter of a real server is complete after a restart (the startup scan) and
 // on a replica fed by streaming and by a full sync.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 struct SpecialKeys {
@@ -75,7 +75,7 @@ void FillAndRestart(TestServer& server) {
 int64_t SkippedReads(RespClient& c) { return InfoField(c, "stats", "blind_set_skipped_reads"); }
 
 TEST(SpecialKeysIT, RestartScanFindsSpecials) {
-  TestServer server{TIDESKV_SERVER_BIN};
+  TestServer server{LARDERKV_SERVER_BIN};
   ASSERT_NO_FATAL_FAILURE(FillAndRestart(server));
   auto c = server.Connect();
   ASSERT_TRUE(WaitFor([&] { return FilterReady(*c); }, std::chrono::seconds(10)));
@@ -87,7 +87,7 @@ TEST(SpecialKeysIT, RestartScanFindsSpecials) {
 
 // B1: after the startup scan, a plain key is SET blind and a collection is still read (and replaced).
 TEST(SpecialKeysIT, RestartThenBlindSet) {
-  TestServer server{TIDESKV_SERVER_BIN};
+  TestServer server{LARDERKV_SERVER_BIN};
   ASSERT_NO_FATAL_FAILURE(FillAndRestart(server));
   auto c = server.Connect();
   ASSERT_TRUE(WaitFor([&] { return FilterReady(*c); }, std::chrono::seconds(10)));
@@ -171,4 +171,4 @@ TEST_F(SpecialKeysReplIT, PromotedReplicaBlindSetIsCorrect) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

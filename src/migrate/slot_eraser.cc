@@ -6,7 +6,7 @@
 
 #include "types/slot_erase.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 constexpr auto kPausePoll = std::chrono::milliseconds(10);
@@ -54,4 +54,4 @@ Status SlotEraser::Erase(cluster::SlotRange range) {
   return Commit(SlotRangeDeletes(range.start, range.end));
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

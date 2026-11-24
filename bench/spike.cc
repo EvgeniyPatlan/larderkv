@@ -1,11 +1,11 @@
-// tideskv-spike: M0 engine measurements (spec §11: R1 tombstones, R4 backup, R7 commit cost).
+// larderkv-spike: M0 engine measurements (spec §11: R1 tombstones, R4 backup, R7 commit cost).
 // clang-format off
 // Usage:
-//   tideskv-spike commit     --dir D --threads 8 --seconds 10 --sync interval|full|none
-//   tideskv-spike tombstones --dir D --collections 100000 --fields 20 --deleted-pct 50
-//   tideskv-spike backup     --dir D --gb 1
-//   tideskv-spike compact    --dir D --collections 50000 --fields 20 --deleted-pct 90
-//   tideskv-spike flushdb    --dir D --cycles 10000 --keys 100
+//   larderkv-spike commit     --dir D --threads 8 --seconds 10 --sync interval|full|none
+//   larderkv-spike tombstones --dir D --collections 100000 --fields 20 --deleted-pct 50
+//   larderkv-spike backup     --dir D --gb 1
+//   larderkv-spike compact    --dir D --collections 50000 --fields 20 --deleted-pct 90
+//   larderkv-spike flushdb    --dir D --cycles 10000 --keys 100
 // clang-format on
 #include <algorithm>
 #include <atomic>
@@ -23,10 +23,10 @@
 #include "encoding/object_codec.h"
 #include "storage/tides_storage.h"
 
-using namespace tideskv;
-using tideskv::encoding::EncodeMetaKey;
-using tideskv::encoding::EncodeSubkey;
-using tideskv::encoding::SubkeyPrefix;
+using namespace larderkv;
+using larderkv::encoding::EncodeMetaKey;
+using larderkv::encoding::EncodeSubkey;
+using larderkv::encoding::SubkeyPrefix;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -77,7 +77,7 @@ void Commit(WriteTxn &txn, const char *what) { Die(txn.Commit(), what); }
 int RunCommit(const std::map<std::string, std::string> &f) {
   const int threads = std::stoi(Flag(f, "--threads", "4"));
   const int seconds = std::stoi(Flag(f, "--seconds", "10"));
-  auto storage = OpenFresh(Flag(f, "--dir", "/tmp/tideskv-spike"), ParseSync(Flag(f, "--sync", "interval")));
+  auto storage = OpenFresh(Flag(f, "--dir", "/tmp/larderkv-spike"), ParseSync(Flag(f, "--sync", "interval")));
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> seq{0};
   std::vector<std::vector<double>> lat(static_cast<size_t>(threads));
@@ -154,7 +154,7 @@ int RunTombstones(const std::map<std::string, std::string> &f) {
   const uint64_t collections = std::stoull(Flag(f, "--collections", "100000"));
   const uint64_t fields = std::stoull(Flag(f, "--fields", "20"));
   const int deleted_pct = std::stoi(Flag(f, "--deleted-pct", "50"));
-  auto s = OpenFresh(Flag(f, "--dir", "/tmp/tideskv-spike"), SyncMode::kNone);
+  auto s = OpenFresh(Flag(f, "--dir", "/tmp/larderkv-spike"), SyncMode::kNone);
   const std::string value(32, 'x');
   for (uint64_t oid = 1; oid <= collections; ++oid) {
     auto txn = s->BeginWrite();
@@ -192,7 +192,7 @@ int RunCompact(const std::map<std::string, std::string> &f) {
   const uint64_t collections = std::stoull(Flag(f, "--collections", "50000"));
   const uint64_t fields = std::stoull(Flag(f, "--fields", "20"));
   const int deleted_pct = std::stoi(Flag(f, "--deleted-pct", "90"));
-  auto s = OpenFresh(Flag(f, "--dir", "/tmp/tideskv-spike"), SyncMode::kNone);
+  auto s = OpenFresh(Flag(f, "--dir", "/tmp/larderkv-spike"), SyncMode::kNone);
   const std::string value(32, 'x');
   for (uint64_t oid = 1; oid <= collections; ++oid) {
     auto txn = s->BeginWrite();
@@ -250,7 +250,7 @@ int RunCompact(const std::map<std::string, std::string> &f) {
 int RunFlushDb(const std::map<std::string, std::string> &f) {
   const int cycles = std::stoi(Flag(f, "--cycles", "10000"));
   const int keys = std::stoi(Flag(f, "--keys", "100"));
-  auto s = OpenFresh(Flag(f, "--dir", "/tmp/tideskv-spike"), SyncMode::kNone);
+  auto s = OpenFresh(Flag(f, "--dir", "/tmp/larderkv-spike"), SyncMode::kNone);
   std::vector<double> lat;
   for (int c = 1; c <= cycles; ++c) {
     {
@@ -283,7 +283,7 @@ int RunFlushDb(const std::map<std::string, std::string> &f) {
 // full sync.
 int RunBackup(const std::map<std::string, std::string> &f) {
   const uint64_t gb = std::stoull(Flag(f, "--gb", "1"));
-  const std::string dir = Flag(f, "--dir", "/tmp/tideskv-spike");
+  const std::string dir = Flag(f, "--dir", "/tmp/larderkv-spike");
   auto s = OpenFresh(dir, SyncMode::kNone);
   const std::string value(4096, 'b');
   const uint64_t rows = gb * (1ULL << 30) / value.size();
@@ -315,7 +315,7 @@ int RunBackup(const std::map<std::string, std::string> &f) {
 int main(int argc, char **argv) {
   if (argc < 2) {
     std::fprintf(stderr,
-                 "usage: tideskv-spike commit|tombstones|backup|compact|flushdb [--flag value ...]\n");
+                 "usage: larderkv-spike commit|tombstones|backup|compact|flushdb [--flag value ...]\n");
     return 2;
   }
   const std::string mode = argv[1];

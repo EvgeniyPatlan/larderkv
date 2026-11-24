@@ -7,7 +7,7 @@
 #include "cluster/topology.h"
 
 // Routing of one call (M7a D13, M7b D6).
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 struct RouteDecision {
   int slot = -1;      // the keys' slot; -1 when there are none
@@ -25,4 +25,4 @@ RouteDecision Route(const Topology& t, const SlotStates& s, const std::vector<st
 RouteDecision Route(const Topology& t, const std::vector<std::string_view>& keys, bool is_write,
                     bool readonly_session);
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

@@ -11,7 +11,7 @@
 #include "types/oid_allocator.h"
 
 // Multi-key list operations (redis72-list.md §2.11-2.12, §3.1).
-namespace tideskv {
+namespace larderkv {
 
 // LMOVE/RPOPLPUSH: the moved element, or nullopt when src is missing. src is checked before dst; a dst
 // of another type is WRONGTYPE with src untouched; a missing dst is created; src == dst rotates.
@@ -31,4 +31,4 @@ Result<std::optional<PoppedFrom>> ListPopFirst(WriteTxn& txn, uint8_t db,
                                                const std::vector<std::string_view>& keys, ListEnd end,
                                                uint64_t count, int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

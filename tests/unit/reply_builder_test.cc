@@ -4,7 +4,7 @@
 
 #include <limits>
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 namespace {
 
 std::string Build2(void (*fn)(ReplyBuilder&)) {
@@ -143,4 +143,4 @@ TEST(ReplyBuilder, SwapOutDropsHugeBuffer) {
 }
 
 }  // namespace
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

@@ -24,7 +24,7 @@
 // Two in-process cluster nodes for migration tests (M7b): A, the source (port 7000), and B, the target
 // (7001), both of kThreeNodes at version 1, the source's migrator talking to the target over an
 // InProcessTransport.
-namespace tideskv::test {
+namespace larderkv::test {
 
 // The snapshot chunks of `range` on `source`, as its migrator sends them (D2): meta, subkey and zscore of the
 // range, no expire CF, no sys record.
@@ -131,4 +131,4 @@ inline Status RunJob(MigrationPair& p, cluster::SlotRange r) {
   return outcome.get();
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -141,8 +141,8 @@ class MatrixTest(unittest.TestCase):
     def test_documented_label_kvrocks_only(self):
         t = self.server(GET=lambda c: b"$1\r\n2\r\n")
         doc = "## kvrocks\nstrings | c @GET | https://kvrocks.apache.org/docs/x | note\n"
-        m = self.run_matrix("## strings | c\nSET a 1\nGET a\n", [("kvrocks", t), ("tideskv", t)], self.server(), doc)
-        k, tk = self.result(m, "kvrocks"), self.result(m, "tideskv")
+        m = self.run_matrix("## strings | c\nSET a 1\nGET a\n", [("kvrocks", t), ("larderkv", t)], self.server(), doc)
+        k, tk = self.result(m, "kvrocks"), self.result(m, "larderkv")
         self.assertEqual((k["status"], k["documented"][0]["url"]), ("differs", "https://kvrocks.apache.org/docs/x"))
         self.assertIsNone(tk["documented"])
         self.assertEqual(tk["undocumented"], ["GET a"])

@@ -1,7 +1,7 @@
 #pragma once
 #include "commands/registry.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Serves the clients blocked on the keys in `ready` (M4 plan F6), then clears it. Runs on the thread that
 // ran the command, outside any Engine call, before that command's reply is written. Waiters of a key are
@@ -16,4 +16,4 @@ void ServeBlockedClients(const CommandRegistry& registry, ServerServices& server
 // PAUSE also waits for the pops this write served (M7a D21).
 void DispatchAndServe(const CommandRegistry& registry, ExecContext& ctx, const ArgList& argv);
 
-}  // namespace tideskv
+}  // namespace larderkv

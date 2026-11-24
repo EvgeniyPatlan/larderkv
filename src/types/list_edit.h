@@ -9,7 +9,7 @@
 
 // LINSERT, LREM, LTRIM and LPOS (M4 plan F1): O(n) operations that shift elements on one side,
 // in batches with the iterator closed before each write. WRONGTYPE for a live non-list key.
-namespace tideskv {
+namespace larderkv {
 
 enum class InsertWhere : uint8_t { kBefore, kAfter };
 
@@ -35,4 +35,4 @@ Result<std::optional<std::vector<int64_t>>> ListPos(ReadView& view, uint8_t db, 
                                                     std::string_view value, const ListPosOptions& opts,
                                                     int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

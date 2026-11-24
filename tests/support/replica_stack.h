@@ -16,7 +16,7 @@
 #include "support/fake_clock.h"
 #include "types/digest.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Remembers every range delete it is told about.
 class RecordingListener final : public CommitListener {
@@ -74,4 +74,4 @@ inline std::string DigestOf(Engine& engine) {
   return hex;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

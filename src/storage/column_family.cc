@@ -1,6 +1,6 @@
 #include "storage/column_family.h"
 
-namespace tideskv {
+namespace larderkv {
 
 std::string_view ColumnFamilyName(ColumnFamily cf) {
   switch (cf) {
@@ -20,4 +20,4 @@ std::string_view ColumnFamilyName(ColumnFamily cf) {
   return "unknown";
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

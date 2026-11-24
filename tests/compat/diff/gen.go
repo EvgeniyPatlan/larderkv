@@ -267,7 +267,7 @@ func (g *Gen) field() string { return g.pick("f0", "f1", "f2", "f3", "", "f\x00b
 
 // collection returns the next hash/set command and its normalisation. Hashes and sets stay
 // small (at most 8 fields/members) so Redis keeps listpack/intset encodings, which return
-// HSCAN/SSCAN in one page with cursor 0, as TidesKV does with COUNT 1000.
+// HSCAN/SSCAN in one page with cursor 0, as LarderKV does with COUNT 1000.
 func (g *Gen) collection(k string) ([]string, Norm) {
 	f, v := g.field(), g.value()
 	switch g.r.Intn(30) {
@@ -410,7 +410,7 @@ func (g *Gen) listCmd(k string) ([]string, Norm) {
 
 // lexKey names the sorted sets used by the lexicographic commands. Redis documents that BYLEX
 // ranges are meaningful only when all members share one score (on mixed scores the result
-// depends on its listpack/skiplist scan, which TidesKV does not mimic), so only ZADD with score 0
+// depends on its listpack/skiplist scan, which LarderKV does not mimic), so only ZADD with score 0
 // ever writes these keys and no other command names them.
 func (g *Gen) lexKey() string { return g.pick("lex0", "lex1") }
 
@@ -497,7 +497,7 @@ func (g *Gen) storeOpts() []string {
 	return [][]string{nil, {"WEIGHTS", "inf", "-inf"}, {"AGGREGATE", "MIN"}, {"WITHSCORES"}}[g.r.Intn(4)]
 }
 
-// Scripts whose replies Redis 7.2.5 and TidesKV must match byte for byte. Excluded on purpose:
+// Scripts whose replies Redis 7.2.5 and LarderKV must match byte for byte. Excluded on purpose:
 // math.random (process-global stream), getfenv/setfenv/newproxy and basic-type metatable writes
 // (7.2.16 sandbox vs 7.2.5, M5b H9), bit.tohex(x, INT32_MIN) (crashes 7.2.5), redis.REDIS_VERSION.
 var diffScripts = []string{

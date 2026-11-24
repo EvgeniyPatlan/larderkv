@@ -10,7 +10,7 @@
 #include "repl/replication.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 ScriptBridge::ScriptBridge(ExecContext& caller) : caller_(caller) {
   session_.id = caller.session.id;
@@ -83,4 +83,4 @@ bool ScriptBridge::CommandExists(std::string_view name) const {
   return caller_.server.registry().Find(name) != nullptr;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -7,7 +7,7 @@
 #include <limits>
 #include <vector>
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(ScoreCodec, IsEightBytes) { EXPECT_EQ(EncodeScore(1.5).size(), 8u); }
@@ -41,4 +41,4 @@ RC_GTEST_PROP(ScoreCodecProp, RoundTrips, (double a)) {
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

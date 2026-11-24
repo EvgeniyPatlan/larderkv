@@ -20,7 +20,7 @@
 // skip its read when the filter says a key never was a collection or had a TTL, so a writer the filter does
 // not see would let SET corrupt data. With a 1M-key filter and these datasets (< 10k keys) a false positive
 // hiding a gap has odds below 1e-10 per key.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 SpecialKeyCheck Check(Storage& storage, const SpecialKeyFilter& filter) {
@@ -386,7 +386,7 @@ TEST(SpecialKeyCoverage, FullSyncLoadKeepsFilterComplete) {
 }
 
 TEST(SpecialKeyCoverage, SlotMigrationImportKeepsFilterComplete) {
-  TIDESKV_SKIP_IF_SLOTLESS();
+  LARDERKV_SKIP_IF_SLOTLESS();
   MigrationPair p;
   // {b} hashes to slot 3300, which A owns.
   ASSERT_EQ(p.source.Run({"HSET", "{b}h", "f", "v"}), Int(1));
@@ -401,4 +401,4 @@ TEST(SpecialKeyCoverage, SlotMigrationImportKeepsFilterComplete) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

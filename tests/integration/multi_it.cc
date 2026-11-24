@@ -13,7 +13,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -52,7 +52,7 @@ int64_t IntValue(RespClient& c, const std::string& key) {
 }
 
 TEST(MultiIT, ExecDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-per-commit limit
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   std::vector<std::vector<std::string>> dels;
@@ -68,7 +68,7 @@ TEST(MultiIT, ExecDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-
 }
 
 TEST(MultiIT, ExecIsIsolatedFromConcurrentWriters) {  // Review Focus #2
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::vector<std::thread> writers;
   const ThreadGuard guard{stop, writers};
@@ -89,7 +89,7 @@ TEST(MultiIT, ExecIsIsolatedFromConcurrentWriters) {  // Review Focus #2
 }
 
 TEST(MultiIT, ReadersNeverSeeHalfAnExec) {  // Review Focus #2
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::vector<std::thread> threads;
   const ThreadGuard guard{stop, threads};
@@ -110,7 +110,7 @@ TEST(MultiIT, ReadersNeverSeeHalfAnExec) {  // Review Focus #2
 }
 
 TEST(MultiIT, WatchCasLoopIsExact) {  // Review Focus #1
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   constexpr int kClients = 8;
   constexpr int kIncrements = 50;
   std::atomic<int> errors{0};
@@ -146,11 +146,11 @@ TEST(MultiIT, WatchCasLoopIsExact) {  // Review Focus #1
 }
 
 TEST(MultiIT, KillDuringExecIsAllOrNothing) {  // Review Focus #2; spec §12 "kill"
-  TempDir dir("tideskv-it-multi-kill");
+  TempDir dir("larderkv-it-multi-kill");
   std::mt19937 rng(std::random_device{}());
   for (int round = 0; round < 5; ++round) {
     {
-      TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+      TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
       std::atomic<bool> stop{false};
       std::vector<std::thread> threads;
       const ThreadGuard guard{stop, threads};
@@ -177,7 +177,7 @@ TEST(MultiIT, KillDuringExecIsAllOrNothing) {  // Review Focus #2; spec §12 "ki
       stop = true;
       threads.front().join();
     }
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     const std::string a = c->Command({"GET", "a"}).str;
@@ -189,7 +189,7 @@ TEST(MultiIT, KillDuringExecIsAllOrNothing) {  // Review Focus #2; spec §12 "ki
 }
 
 TEST(MultiIT, WaiterIsServedAfterExecWithTheFinalState) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto w = s.Connect();
   auto c = s.Connect();
   ASSERT_TRUE(w && c);
@@ -207,7 +207,7 @@ TEST(MultiIT, WaiterIsServedAfterExecWithTheFinalState) {
 }
 
 TEST(MultiIT, ClientUnblockInsideExecRace) {  // Review Focus #5, G4
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   auto w = s.Connect();
   auto pusher = s.Connect();
   auto execer = s.Connect();
@@ -238,7 +238,7 @@ TEST(MultiIT, ClientUnblockInsideExecRace) {  // Review Focus #5, G4
 // The lazy, not-yet-reaped path is covered by the unit test
 // MultiExpiry.LiveWatchedKeyThatExpiresBeforeExecAborts; here the key may also be reaped.
 TEST(MultiIT, WatchedKeyExpiringBeforeExecAborts) {  // Review Focus #4
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int attempt = 0; attempt < 20; ++attempt) {
@@ -257,7 +257,7 @@ TEST(MultiIT, WatchedKeyExpiringBeforeExecAborts) {  // Review Focus #4
 }
 
 TEST(MultiIT, ReaperDeletingAStaleWatchedKeyDoesNotAbort) {  // Review Focus #4
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int attempt = 0; attempt < 20; ++attempt) {
@@ -280,7 +280,7 @@ TEST(MultiIT, ReaperDeletingAStaleWatchedKeyDoesNotAbort) {  // Review Focus #4
 // Proves a disconnected client's queued commands never run and that a fresh client's WATCH/EXEC on
 // the same key works. It cannot observe a server-side watch-registry leak (no counter exists).
 TEST(MultiIT, DisconnectedClientsQueueNeverRuns) {  // Review Focus #5
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   for (int i = 0; i < 50; ++i) {
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
@@ -299,7 +299,7 @@ TEST(MultiIT, DisconnectedClientsQueueNeverRuns) {  // Review Focus #5
 // An overwrite that leaves a collection's meta record unchanged skips rewriting it (M8 write stalls);
 // WATCH must still see the key as modified, here from inside a script declaring two keys.
 TEST(MultiIT, WatchSeesWritesThatLeaveTheMetaRecordUnchanged) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto a = s.Connect();
   auto b = s.Connect();
   ASSERT_NE(a, nullptr);
@@ -318,4 +318,4 @@ TEST(MultiIT, WatchSeesWritesThatLeaveTheMetaRecordUnchanged) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

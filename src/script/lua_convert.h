@@ -10,7 +10,7 @@
 
 struct lua_State;
 
-namespace tideskv {
+namespace larderkv {
 
 // (long long)d without UB: truncation, INT64_MIN when out of range or NaN.
 int64_t LuaNumberToInteger(double d);
@@ -29,4 +29,4 @@ void WriteLuaValue(lua_State* L, int script_resp, resp::ReplyBuilder& out);
 // luaArgsToRedisArgv: converts all stack arguments; nullopt and *error when invalid.
 std::optional<std::vector<std::string>> ArgsToArgv(lua_State* L, std::string* error);
 
-}  // namespace tideskv
+}  // namespace larderkv

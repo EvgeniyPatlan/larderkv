@@ -1,4 +1,4 @@
-module tideskv.local/compat
+module larderkv.local/compat
 
 go 1.22
 

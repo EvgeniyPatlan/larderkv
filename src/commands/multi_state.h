@@ -4,7 +4,7 @@
 
 #include "commands/registry.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // The connection state a queued command may change (SELECT, HELLO, AUTH, CLIENT SETNAME).
 // EXEC restores it when its batch fails to commit: a failed EXEC applies nothing (M5a G1).
@@ -23,4 +23,4 @@ void UnwatchClient(ExecContext& ctx);
 // flags and unwatches. Used by EXEC, DISCARD, RESET and a rejected EXEC.
 void DiscardTransaction(ExecContext& ctx);
 
-}  // namespace tideskv
+}  // namespace larderkv

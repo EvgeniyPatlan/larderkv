@@ -11,11 +11,11 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(ConcurrencyIT, ParallelIncrIsExact) {  // Review Focus #2
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::vector<std::thread> threads;
   std::atomic<int> errors{0};
   for (int t = 0; t < 8; ++t) {
@@ -35,7 +35,7 @@ TEST(ConcurrencyIT, ParallelIncrIsExact) {  // Review Focus #2
 }
 
 TEST(ConcurrencyIT, MsetIsNeverSeenHalfApplied) {  // Review Focus #2
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::atomic<bool> reader_ready{false};
   std::atomic<int> torn{0};
@@ -92,7 +92,7 @@ TEST(ConcurrencyIT, MsetIsNeverSeenHalfApplied) {  // Review Focus #2
 }
 
 TEST(ConcurrencyIT, FlushAllUnderWriteLoadStaysConsistent) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::atomic<int> errors{0};
   std::vector<std::thread> writers;
@@ -118,4 +118,4 @@ TEST(ConcurrencyIT, FlushAllUnderWriteLoadStaysConsistent) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -4,7 +4,7 @@
 
 #include <string>
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 Topology Sample() {
@@ -43,4 +43,4 @@ TEST(ClusterTopology, CountsAndLookups) {
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

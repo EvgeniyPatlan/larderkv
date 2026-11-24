@@ -70,7 +70,7 @@ def _parse_command(line):
 
 
 def parse_documented(path):
-    """{(target section, family, case): [{url, note, command, index}]} from `## kvrocks` / `## tideskv` sections of lines
+    """{(target section, family, case): [{url, note, command, index}]} from `## kvrocks` / `## larderkv` sections of lines
     `family | case @CMD | url | note`. @CMD is mandatory. A bare command word covers every differing CMD of the case. A line
     that pins the full argv (`@GET a`) or the 1-based command index (`@DBSIZE #3`) covers only that command; a note
     starting "follows from" (a difference that only follows from an earlier documented one) must pin."""

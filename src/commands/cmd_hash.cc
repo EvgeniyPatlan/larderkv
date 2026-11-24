@@ -15,7 +15,7 @@
 #include "exec/engine.h"
 #include "types/hash_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void HSetGeneric(ExecContext& ctx, const ArgList& argv, bool hmset) {
@@ -194,4 +194,4 @@ void RegisterHashCommands(CommandRegistry& r) {
   r.Register({"hrandfield", -2, kCmdReadOnly, 1, 1, 1, &HRandField});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

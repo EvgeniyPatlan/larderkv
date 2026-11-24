@@ -4,7 +4,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Bulk;
@@ -81,4 +81,4 @@ TEST_F(CounterCmds, WrongTypeComesBeforeArgumentChecks) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

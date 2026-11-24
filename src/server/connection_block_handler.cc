@@ -6,7 +6,7 @@
 #include <string>
 #include <utility>
 
-namespace tideskv {
+namespace larderkv {
 
 void ConnectionBlockHandler::Block(const BlockRequest& request) {
   using Clock = BlockedClient::Clock;
@@ -39,4 +39,4 @@ void ConnectionBlockHandler::Block(const BlockRequest& request) {
   for (const std::string& k : client->keys()) ready_.push_back({client->db(), k});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

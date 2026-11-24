@@ -11,7 +11,7 @@
 #include "encoding/replog_codec.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Hands out collection object ids (spec §4.3, M3 plan E1). Ids are never reused: blocks of
 // kLeaseSize are leased by writing sys/oid_hwm in the allocator's own transaction (under its
@@ -50,4 +50,4 @@ class OidAllocator {
   uint64_t limit_ = 0;  // [next_, limit_) is leased and durable
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

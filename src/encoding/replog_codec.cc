@@ -3,7 +3,7 @@
 #include "common/coding.h"
 #include "common/crc32c.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 constexpr size_t kCrcSize = 4;
@@ -126,4 +126,4 @@ Result<ReplogBatch> DecodeReplogBatch(std::string_view encoded) {
   return batch;
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

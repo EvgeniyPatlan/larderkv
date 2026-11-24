@@ -7,7 +7,7 @@
 
 // R12 (F2): a write whose replicated batch would exceed the replication limit fails on the master with
 // an error and changes nothing, whatever produced it (one command, EXEC or a script).
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 struct BatchLimitHarness : CommandHarness {
@@ -45,4 +45,4 @@ TEST(ReplBatchLimit, AnOversizedExecOrScriptIsRefusedAndChangesNothing) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

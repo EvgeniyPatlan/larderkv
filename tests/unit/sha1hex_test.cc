@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(Sha1Hex, RedisTestVectors) {  // tst:601-604, tst:113-120, tst:571-580
@@ -15,4 +15,4 @@ TEST(Sha1Hex, RedisTestVectors) {  // tst:601-604, tst:113-120, tst:571-580
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

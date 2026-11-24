@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/reset/reset_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/reset/reset_test.go; changes are marked "larderkv:".
 
 package reset
 
@@ -29,7 +29,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestReset(t *testing.T) {
@@ -64,7 +64,7 @@ func TestReset(t *testing.T) {
 	})
 
 	t.Run("unsub and punsub", func(t *testing.T) {
-		t.Skip("tideskv: Pub/Sub is v1.x")
+		t.Skip("larderkv: Pub/Sub is v1.x")
 		require.NoError(t, rdb.Do(ctx, "subscribe", "chan1").Err())
 		require.NoError(t, rdb.Do(ctx, "reset").Err())
 		require.Equal(t, rdb.Do(ctx, "subscribe", "chan2").Val(), []interface{}{"subscribe", "chan2", (int64)(1)})
@@ -72,7 +72,7 @@ func TestReset(t *testing.T) {
 }
 
 func TestResetAdminOnly(t *testing.T) {
-	t.Skip("tideskv: Kvrocks namespaces")
+	t.Skip("larderkv: Kvrocks namespaces")
 	srv := util.StartServer(t, map[string]string{
 		"requirepass": "admin",
 	})

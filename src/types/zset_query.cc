@@ -6,7 +6,7 @@
 #include "types/list_type.h"  // NormalizeListRange: Redis applies the same index rule to zset ranks
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kZSet = encoding::ValueType::kZSet;
@@ -104,4 +104,4 @@ Result<std::optional<RankResult>> ZsetRank(ReadView& view, uint8_t db, std::stri
   return Out(RankResult{rank, *member_score});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

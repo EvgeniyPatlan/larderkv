@@ -6,7 +6,7 @@
 
 #include "server/session.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Records the replies delivered to a blocked client, how many closed the connection and how many resumed a
 // postponed command (thread-safe).
@@ -45,4 +45,4 @@ class FakeLink final : public ClientLink {
   int resumes_ = 0;  // Resume calls (CLIENT PAUSE ended)
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

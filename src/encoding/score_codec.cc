@@ -7,7 +7,7 @@
 
 #include "common/coding.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 void AppendScore(std::string* dst, double score) {
   assert(!std::isnan(score));
@@ -30,4 +30,4 @@ double DecodeScore(std::string_view in) {
   return std::bit_cast<double>(bits);
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

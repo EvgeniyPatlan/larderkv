@@ -3,7 +3,7 @@
 #include <string_view>
 
 // Exact Redis 7.2 error reply texts and limits shared by the type layer and the commands.
-namespace tideskv {
+namespace larderkv {
 
 inline constexpr std::string_view kErrWrongType =
     "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -70,29 +70,29 @@ inline constexpr std::string_view kErrUnblockReason = "ERR CLIENT UNBLOCK reason
 inline constexpr std::string_view kErrUnblockedByClient = "UNBLOCKED client unblocked via CLIENT UNBLOCK";
 inline constexpr std::string_view kErrClientPauseMode =
     "ERR CLIENT PAUSE mode must be WRITE or ALL";  // networking.c:296
-// REPLICAOF NO ONE that could not persist the promotion (TidesKV; + the storage error). The node stays a
+// REPLICAOF NO ONE that could not persist the promotion (LarderKV; + the storage error). The node stays a
 // replica of the same master.
 inline constexpr std::string_view kErrPromotionFailed = "ERR REPLICAOF NO ONE failed, still a replica: ";
-// TidesKV-only (F8): M6a has no chained replication, so a replica serves no PSYNC. (Redis 7.2 does; its
+// LarderKV-only (F8): M6a has no chained replication, so a replica serves no PSYNC. (Redis 7.2 does; its
 // only refusal of this kind is "-NOMASTERLINK Can't SYNC while not connected with my master".)
 inline constexpr std::string_view kErrPsyncOnReplica =
-    "ERR PSYNC refused: this node is a replica and TidesKV has no chained replication";
+    "ERR PSYNC refused: this node is a replica and LarderKV has no chained replication";
 // Every blocked client gets this when the node becomes a replica (blocked.c disconnectAllBlockedClients).
 inline constexpr std::string_view kErrUnblockedRoleChange =
     "UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)";
 // A connection beyond maxclients (networking.c acceptCommonHandler); also a PSYNC whose replica link would
 // exceed it (F4: replica links count as clients).
 inline constexpr std::string_view kErrMaxClients = "ERR max number of clients reached";
-// TidesKV-only (R12): the write's replicated batch would exceed encoding::kMaxReplBatchBytes, which no
+// LarderKV-only (R12): the write's replicated batch would exceed encoding::kMaxReplBatchBytes, which no
 // replica accepts; nothing is committed.
 inline constexpr std::string_view kErrTooLargeToReplicate = "ERR transaction too large to replicate";
 // Kvrocks v2.17.0 cluster.cc:925 (M7b D4): a write to a slot in the final phase of its migration. The same
 // text is cluster::kErrTryAgainFenced (Task 5), which Route answers; cluster/ may not include types/.
 inline constexpr std::string_view kErrTryAgain =
     "TRYAGAIN Can't write to slot being migrated which is in write forbidden phase";
-// TidesKV-only: an exception escaped a command (the connection's catch-all, a blocked command's re-run).
+// LarderKV-only: an exception escaped a command (the connection's catch-all, a blocked command's re-run).
 inline constexpr std::string_view kErrInternal = "ERR internal error";
-// TidesKV-only: a storage failure behind a command (reply_util.cc ReplyError; a FULLRESYNC whose
+// LarderKV-only: a storage failure behind a command (reply_util.cc ReplyError; a FULLRESYNC whose
 // snapshot could not be taken). The detail is logged, never sent (spec §5.4).
 inline constexpr std::string_view kErrStorage = "ERR storage error";
 
@@ -201,4 +201,4 @@ inline constexpr std::string_view kScriptErrAllowListTable =
 inline constexpr std::string_view kScriptErrAllowListKey =
     "Second argument to luaNewIndexAllowList must be a string or number";
 
-}  // namespace tideskv
+}  // namespace larderkv

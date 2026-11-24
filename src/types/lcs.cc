@@ -4,7 +4,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 class DpTable {
@@ -75,4 +75,4 @@ Result<LcsResult> ComputeLcs(std::string_view a, std::string_view b, bool comput
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

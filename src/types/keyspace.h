@@ -9,7 +9,7 @@
 #include "storage/storage.h"
 
 // Keyspace operations shared by every type (spec §12 M2 list).
-namespace tideskv {
+namespace larderkv {
 
 // CFs whose keys start with the db byte (M2 plan D1). sys and replog are never flushed.
 inline constexpr std::array<ColumnFamily, 4> kKeyspaceCfs = {ColumnFamily::kMeta, ColumnFamily::kSubkey,
@@ -49,4 +49,4 @@ Result<int64_t> PersistKey(WriteTxn& txn, uint8_t db, std::string_view key, int6
 Result<int64_t> RenameKey(WriteTxn& txn, uint8_t db, std::string_view src, std::string_view dst, bool nx,
                           int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -5,7 +5,7 @@
 
 #include "contract/storage_contract.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Rows = std::vector<std::pair<std::string, std::string>>;
@@ -652,4 +652,4 @@ TEST_P(StorageContractTest, NullMetaPutHookIsNone) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

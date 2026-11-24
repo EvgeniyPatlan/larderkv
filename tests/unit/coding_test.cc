@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include <rapidcheck/gtest.h>
 
-namespace tideskv::coding {
+namespace larderkv::coding {
 namespace {
 
 TEST(Coding, Fixed64IsBigEndian) {
@@ -107,4 +107,4 @@ RC_GTEST_PROP(CodingProp, VarintRoundTrips, (uint64_t v)) {
 }
 
 }  // namespace
-}  // namespace tideskv::coding
+}  // namespace larderkv::coding

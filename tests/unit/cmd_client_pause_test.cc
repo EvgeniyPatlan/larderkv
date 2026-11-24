@@ -7,7 +7,7 @@
 
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -124,4 +124,4 @@ TEST(ClientPauseCmd, PauseInsideExecDoesNotWaitForItsOwnTransaction) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

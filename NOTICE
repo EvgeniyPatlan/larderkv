@@ -1,5 +1,5 @@
-TidesKV
-Copyright 2026 The TidesKV authors
+LarderKV
+Copyright 2026 The LarderKV authors
 
 This product includes software developed at The Apache Software Foundation
 (https://www.apache.org/).
@@ -7,7 +7,7 @@ This product includes software developed at The Apache Software Foundation
 tests/compat/util/helpers.go, tests/compat/util/tcp_client.go and the files under
 tests/compat/unit/ are derived from Apache Kvrocks (https://github.com/apache/kvrocks,
 tag v2.17.0, tests/gocase), licensed under the Apache License, Version 2.0; see
-tests/compat/LICENSE. Modifications are marked with "tideskv:" comments.
+tests/compat/LICENSE. Modifications are marked with "larderkv:" comments.
 
 The NOTICE file of Apache Kvrocks contains the following attribution notices:
 
@@ -25,7 +25,7 @@ third_party/lua/ is copied from Redis 7.2.16 deps/lua (https://github.com/redis/
 see third_party/lua/LICENSE.redis). It contains PUC-Rio Lua 5.1.5 (MIT, see third_party/lua/COPYRIGHT) with
 Redis's modifications, lua-cjson 2.1.0 with its strbuf and fpconv helpers (MIT, Mark Pulford), lua-cmsgpack 0.4.0
 (Salvatore Sanfilippo), LuaBitOp 1.0.2 (MIT, Mike Pall) and lua-struct (MIT, Lua.org); their licence notices are in
-the source files. Modifications are marked with "tideskv:" comments.
+the source files. Modifications are marked with "larderkv:" comments.
 
 third_party/sha1/ is copied from Redis 7.2.16 src/sha1.c and src/sha1.h (SHA-1 in C by Steve Reid, public
-domain). Modifications are marked with "tideskv:" comments.
+domain). Modifications are marked with "larderkv:" comments.

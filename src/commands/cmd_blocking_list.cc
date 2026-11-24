@@ -11,7 +11,7 @@
 #include "commands/server_services.h"
 #include "types/list_move.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::vector<std::string> Owned(const std::vector<std::string_view>& keys) {
@@ -101,4 +101,4 @@ void RegisterBlockingListCommands(CommandRegistry& r) {
   r.Register({"brpoplpush", 4, kCmdWrite, 1, 2, 1, &BRPopLPush});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

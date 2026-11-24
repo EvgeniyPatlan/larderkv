@@ -16,7 +16,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // WATCH key [key ...] (multi.c:470). Registers every key first (expired=false), then reads each
@@ -182,4 +182,4 @@ void RegisterMultiCommands(CommandRegistry& r) {
               0, 0, &Reset});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

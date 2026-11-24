@@ -9,13 +9,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 
 TEST(CollectionConcurrencyIT, ParallelHincrbyIsExact) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<int> errors{0};
   std::vector<std::thread> threads;
   threads.reserve(8);
@@ -36,7 +36,7 @@ TEST(CollectionConcurrencyIT, ParallelHincrbyIsExact) {
 }
 
 TEST(CollectionConcurrencyIT, ParallelSaddCountsEveryMember) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<int> errors{0};
   std::vector<std::thread> threads;
   threads.reserve(8);
@@ -57,7 +57,7 @@ TEST(CollectionConcurrencyIT, ParallelSaddCountsEveryMember) {
 }
 
 TEST(CollectionConcurrencyIT, SmovePingPongIsNeverSeenHalfDone) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   {
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
@@ -102,7 +102,7 @@ TEST(CollectionConcurrencyIT, SmovePingPongIsNeverSeenHalfDone) {
 TEST(CollectionConcurrencyIT, ConcurrentCreatesCrossALeaseBoundary) {
   constexpr int kClients = 8;
   constexpr int kPerClient = 9000;  // 72000 creations > OidAllocator::kLeaseSize (65536)
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<int> errors{0};
   std::vector<std::thread> threads;
   threads.reserve(kClients);
@@ -128,4 +128,4 @@ TEST(CollectionConcurrencyIT, ConcurrentCreatesCrossALeaseBoundary) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

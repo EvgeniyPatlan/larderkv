@@ -5,7 +5,7 @@
 #include "types/errors.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Bulk;
@@ -123,4 +123,4 @@ TEST_F(EditCmds, GetExErrors) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

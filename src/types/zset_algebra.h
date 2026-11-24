@@ -12,7 +12,7 @@
 
 // ZUNION/ZINTER/ZDIFF (+STORE) and ZINTERCARD (redis72-zset.md §8). Inputs are materialised in memory, as
 // Redis does.
-namespace tideskv {
+namespace larderkv {
 
 enum class ZsetOp : uint8_t { kUnion, kInter, kDiff };
 enum class Aggregate : uint8_t { kSum, kMin, kMax };
@@ -31,4 +31,4 @@ std::vector<ScoreMember> CombineZsets(ZsetOp op, const std::vector<ZsetSource>& 
 // ZINTERCARD: members present in every source, stopping at `limit` (0 = no limit).
 uint64_t ZsetInterCardinality(const std::vector<ZsetSource>& sources, uint64_t limit);
 
-}  // namespace tideskv
+}  // namespace larderkv

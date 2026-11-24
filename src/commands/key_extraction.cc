@@ -7,7 +7,7 @@
 
 #include "common/string_util.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Extractor = std::vector<size_t> (*)(const ArgList&);
@@ -66,4 +66,4 @@ bool NoMandatoryKeys(std::string_view name) {
   return name == "eval" || name == "evalsha" || name == "eval_ro" || name == "evalsha_ro";
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

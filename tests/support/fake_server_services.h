@@ -28,7 +28,7 @@
 #include "types/oid_allocator.h"
 #include "types/special_key_filter.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // A Replication whose role the test sets. PSYNC is decided with the real rule (DecidePsync) over `log`;
 // every call is recorded. Not thread-safe beyond role().
@@ -174,4 +174,4 @@ class FakeServerServices final : public ServerServices {
   Engine engine_{storage_, locks_, clock_, nullptr, &watches_, &repl_log_};
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

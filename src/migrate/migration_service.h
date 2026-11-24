@@ -34,7 +34,7 @@
 // (ResetCluster only; nothing under apply_mu_ takes migrate_mu_); {migrate_mu_ |
 // SlotImporter::mu_} -> record_mu_ -> Engine gate (taken and released) -> (states publish, never under the
 // gate); worker_mu_ is a leaf.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 struct MigrationDeps {
   Engine& engine;
@@ -259,4 +259,4 @@ class BackgroundWrite {
   const bool admitted_;
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

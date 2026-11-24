@@ -3,7 +3,7 @@
 set -euo pipefail
 BUILD=build/coverage
 # shellcheck disable=SC2086
-cmake --preset coverage ${TIDESKV_CMAKE_ARGS:-} >/dev/null
+cmake --preset coverage ${LARDERKV_CMAKE_ARGS:-} >/dev/null
 cmake --build --preset coverage -j
 rm -rf "$BUILD/profiles" && mkdir -p "$BUILD/profiles"
 # %4m merges every process of one binary into a pool of 4 files online. One file per process (%p) came to
@@ -12,7 +12,7 @@ LLVM_PROFILE_FILE="$PWD/$BUILD/profiles/%4m.profraw" ctest --preset coverage
 llvm-profdata-18 merge -sparse "$BUILD"/profiles/*.profraw -o "$BUILD/merged.profdata"
 
 bins=()
-for b in tests/unit_tests tests/contract_tests tests/integration_tests src/tideskv-server; do
+for b in tests/unit_tests tests/contract_tests tests/integration_tests src/larderkv-server; do
   [[ -x "$BUILD/$b" ]] && bins+=("$BUILD/$b")
 done
 args=("${bins[0]}")

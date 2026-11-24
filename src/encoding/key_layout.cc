@@ -2,7 +2,7 @@
 
 #include "common/crc16.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 std::atomic<bool> g_initialised{false};
@@ -31,4 +31,4 @@ std::optional<KeyLayout> ParseKeyLayout(std::string_view name) {
   return std::nullopt;
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

@@ -8,7 +8,7 @@
 
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::vector<std::string> Keys(CommandHarness& h, const ArgList& argv) {
@@ -99,4 +99,4 @@ TEST(CommandInfo, MovableKeysCommandsSayMovablekeys) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

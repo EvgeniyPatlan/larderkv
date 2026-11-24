@@ -13,7 +13,7 @@
 // List type logic (spec §4.2, M4 plan F1) on the collection layer. The element at logical
 // position i (0 = leftmost) is the subkey field EncodeListIndex(meta.head + i); meta.size ==
 // tail - head + 1. Every function answers UserError(kErrWrongType) for a live key of another type.
-namespace tideskv {
+namespace larderkv {
 
 enum class ListEnd : uint8_t { kLeft, kRight };
 
@@ -57,4 +57,4 @@ Status ReadListRange(ReadView& view, const Collection& c, uint64_t from, uint64_
 // len-1; false when the range is empty.
 bool NormalizeListRange(int64_t start, int64_t stop, uint64_t len, uint64_t* from, uint64_t* to);
 
-}  // namespace tideskv
+}  // namespace larderkv

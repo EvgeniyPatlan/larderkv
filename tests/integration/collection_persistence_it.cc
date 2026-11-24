@@ -9,13 +9,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(CollectionPersistenceIT, HashesSetsAndTtlsSurviveRestart) {
-  TempDir dir("tideskv-coll");
+  TempDir dir("larderkv-coll");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"HSET", "h", "f", "v", "g", "w"}).integer, 2);
@@ -23,7 +23,7 @@ TEST(CollectionPersistenceIT, HashesSetsAndTtlsSurviveRestart) {
     EXPECT_EQ(c->Command({"PEXPIRE", "s", "100000"}).integer, 1);
     EXPECT_EQ(s.Terminate(), 0);
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"HGET", "h", "g"}).str, "w");
@@ -38,9 +38,9 @@ TEST(CollectionPersistenceIT, HashesSetsAndTtlsSurviveRestart) {
 // an old hash's oid would list that old hash's surviving fields (and the old hash the new field).
 TEST(CollectionPersistenceIT, OidsAreNeverReusedAfterKill9) {
   constexpr int kHashes = 100;
-  TempDir dir("tideskv-coll");
+  TempDir dir("larderkv-coll");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});  // default (interval) sync mode
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});  // default (interval) sync mode
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < kHashes; ++i) {
@@ -50,7 +50,7 @@ TEST(CollectionPersistenceIT, OidsAreNeverReusedAfterKill9) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));  // past one WAL sync interval
     s.Kill9();
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"HLEN", "{o}old0"}).integer, 1);  // the old data survived the kill
@@ -69,9 +69,9 @@ TEST(CollectionPersistenceIT, OidsAreNeverReusedAfterKill9) {
 }
 
 TEST(CollectionPersistenceIT, CollectionsThatExpiredWhileDownAreReaped) {
-  TempDir dir("tideskv-coll");
+  TempDir dir("larderkv-coll");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 20; ++i) {
@@ -82,7 +82,7 @@ TEST(CollectionPersistenceIT, CollectionsThatExpiredWhileDownAreReaped) {
     EXPECT_EQ(s.Terminate(), 0);
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(3500));
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
@@ -95,4 +95,4 @@ TEST(CollectionPersistenceIT, CollectionsThatExpiredWhileDownAreReaped) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

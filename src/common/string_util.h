@@ -3,7 +3,7 @@
 #include <string>
 #include <string_view>
 
-namespace tideskv {
+namespace larderkv {
 
 bool ParseInt64(std::string_view s, int64_t* out);
 bool ParseUint64(std::string_view s, uint64_t* out);
@@ -14,4 +14,4 @@ bool EqualsIgnoreCase(std::string_view a, std::string_view b);
 // Comparison whose duration depends only on the input lengths (for passwords).
 bool ConstantTimeEquals(std::string_view a, std::string_view b);
 
-}  // namespace tideskv
+}  // namespace larderkv

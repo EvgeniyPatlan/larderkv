@@ -10,7 +10,7 @@
 #include "common/string_util.h"
 #include "types/zset_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void ReplyScore(ExecContext& ctx, const std::optional<double>& s) {
@@ -141,4 +141,4 @@ void RegisterZsetCommands(CommandRegistry& r) {
   r.Register({"zlexcount", 4, kCmdReadOnly | kCmdFast, 1, 1, 1, &ZLexCount});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

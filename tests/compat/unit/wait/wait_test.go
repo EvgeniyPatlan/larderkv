@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/wait/wait_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/wait/wait_test.go; changes are marked "larderkv:".
 
 package wait
 
@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestWaitCommand(t *testing.T) {
@@ -51,15 +51,15 @@ func TestWaitCommand(t *testing.T) {
 	util.SlaveOf(t, slaveRdb, masterSrv)
 	util.WaitForSync(t, slaveRdb)
 
-	t.Run("WAIT with negative number returns the acked replica count at once", func(t *testing.T) { // tideskv: Redis 7.2 accepts it
-		// tideskv: this client never wrote, so every connected replica counts as acked: 1, not the brief's 0
+	t.Run("WAIT with negative number returns the acked replica count at once", func(t *testing.T) { // larderkv: Redis 7.2 accepts it
+		// larderkv: this client never wrote, so every connected replica counts as acked: 1, not the brief's 0
 		require.EqualValues(t, 1, masterRdb.Do(ctx, "WAIT", "-1", "0").Val())
 	})
 
 	t.Run("WAIT with negative timeout should return error", func(t *testing.T) {
 		result := masterRdb.Wait(ctx, 1, -1*time.Second)
 		require.Error(t, result.Err())
-		require.Contains(t, result.Err().Error(), "timeout is negative") // tideskv: Redis 7.2 text
+		require.Contains(t, result.Err().Error(), "timeout is negative") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("WAIT with invalid arguments should return error", func(t *testing.T) {
@@ -286,11 +286,11 @@ func TestWaitBlockExecutingCommand(t *testing.T) {
 func TestContinueExecutingCommandAfterWait(t *testing.T) {
 	// Start master server
 	masterSrv := util.StartServer(t, map[string]string{})
-	defer masterSrv.Close() // tideskv: commented out upstream, which leaked both servers on every run
+	defer masterSrv.Close() // larderkv: commented out upstream, which leaked both servers on every run
 
 	// Start slave server
 	slaveSrv := util.StartServer(t, map[string]string{})
-	defer slaveSrv.Close() // tideskv: commented out upstream, which leaked both servers on every run
+	defer slaveSrv.Close() // larderkv: commented out upstream, which leaked both servers on every run
 
 	masterRdb := masterSrv.NewClient()
 	defer func() { require.NoError(t, masterRdb.Close()) }()

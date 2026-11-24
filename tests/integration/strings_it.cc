@@ -7,13 +7,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 
 TEST(StringsIT, SetGetMsetMgetOverTheWire) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   const std::string big(1 << 20, 'x');  // 1 MiB value
@@ -29,7 +29,7 @@ TEST(StringsIT, SetGetMsetMgetOverTheWire) {
 }
 
 TEST(StringsIT, PxExpiresInRealTime) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "k", "v", "PX", "1000"}).str, "OK");
@@ -39,7 +39,7 @@ TEST(StringsIT, PxExpiresInRealTime) {
 }
 
 TEST(StringsIT, Resp3NullForMissing) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"HELLO", "3"}).type, Type::kMap);
@@ -47,7 +47,7 @@ TEST(StringsIT, Resp3NullForMissing) {
 }
 
 TEST(StringsIT, AppendSetRangeGetRange) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"APPEND", "k", "Hello"}).integer, 5);
@@ -58,4 +58,4 @@ TEST(StringsIT, AppendSetRangeGetRange) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

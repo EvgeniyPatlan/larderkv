@@ -10,7 +10,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 int64_t Info(RespClient& c, const std::string& field) {
@@ -29,7 +29,7 @@ int64_t WaitAtLeast(RespClient& c, const std::string& field, int64_t want) {
 }
 
 TEST(CompactionIT, CollectionDeletesAndFlushDbCompactInTheBackground) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--compaction-collection-deletes", "3"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--compaction-collection-deletes", "3"}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(Info(*c, "background_compactions"), 0);
@@ -90,7 +90,7 @@ int64_t WaitAtMost(RespClient& c, const std::string& field, int64_t want) {
 
 TEST(CompactionIT, FlushDbPhysicallyReclaimsThatDbsKeys) {
   constexpr int kDead = 60000;  // several 1 MiB memtables' worth
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--memtable-size", "1mb"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--memtable-size", "1mb"}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "live0", "v"}).str, "OK");
@@ -120,7 +120,7 @@ std::string InfoStr(RespClient& c, const std::string& field) {
 }
 
 TEST(CompactionIT, InfoReportsCompactionBytes) {
-  TestServer s(TIDESKV_SERVER_BIN,
+  TestServer s(LARDERKV_SERVER_BIN,
                {.extra_args = {"--memtable-size", "1mb", "--compaction-collection-deletes", "3"}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
@@ -150,4 +150,4 @@ TEST(CompactionIT, InfoReportsCompactionBytes) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

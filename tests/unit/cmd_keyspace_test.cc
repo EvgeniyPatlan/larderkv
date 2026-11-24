@@ -7,7 +7,7 @@
 #include "types/errors.h"
 #include "types/format_version.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Bulk;
@@ -192,4 +192,4 @@ TEST_F(KeyspaceCmds, RenameCollectionAcrossSlotsMovesItsData) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

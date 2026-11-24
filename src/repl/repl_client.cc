@@ -10,7 +10,7 @@
 #include "encoding/key_layout.h"
 #include "encoding/replog_codec.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -467,4 +467,4 @@ Status ReplClient::MaybeAck(int fd) {
   return Status::Ok();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

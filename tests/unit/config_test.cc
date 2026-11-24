@@ -15,11 +15,11 @@
 #include "support/fake_server_services.h"
 #include "support/temp_dir.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string WriteFile(const test::TempDir& dir, const std::string& content) {
-  const std::string path = (dir.path() / "tideskv.conf").string();
+  const std::string path = (dir.path() / "larderkv.conf").string();
   std::ofstream(path) << content;
   return path;
 }
@@ -124,9 +124,9 @@ TEST(Config, LoadFileRejectsBadValueAndMissingFile) {
 
 TEST(Config, ApplyArgs) {
   Config c;
-  ASSERT_TRUE(c.ApplyArgs({"--port", "7001", "--dir", "/var/lib/tideskv"}).ok());
+  ASSERT_TRUE(c.ApplyArgs({"--port", "7001", "--dir", "/var/lib/larderkv"}).ok());
   EXPECT_EQ(c.Snapshot().port, 7001);
-  EXPECT_EQ(c.Snapshot().dir, "/var/lib/tideskv");
+  EXPECT_EQ(c.Snapshot().dir, "/var/lib/larderkv");
   EXPECT_FALSE(c.ApplyArgs({"--port"}).ok());
   EXPECT_FALSE(c.ApplyArgs({"port", "1"}).ok());
 }
@@ -290,7 +290,7 @@ TEST(Config, CompressionOption) {
 TEST(Config, RequirepassFromEnvironment) {
   Config c;
   auto env = [](const char* name) -> const char* {
-    return std::string_view(name) == "TIDESKV_REQUIREPASS" ? "from-env" : nullptr;
+    return std::string_view(name) == "LARDERKV_REQUIREPASS" ? "from-env" : nullptr;
   };
   ASSERT_TRUE(c.ApplyEnv(env).ok());
   EXPECT_EQ(c.Snapshot().requirepass, "from-env");
@@ -327,7 +327,7 @@ TEST(Config, EmptyEnvRequirepassIsIgnored) {  // an unexpanded ${PASS} must neve
   std::vector<std::string> ignored;
   ASSERT_TRUE(c.ApplyEnv([](const char*) -> const char* { return ""; }, &ignored).ok());
   EXPECT_EQ(c.Snapshot().requirepass, "x");
-  EXPECT_EQ(ignored, std::vector<std::string>{"TIDESKV_REQUIREPASS"});
+  EXPECT_EQ(ignored, std::vector<std::string>{"LARDERKV_REQUIREPASS"});
 }
 
 TEST(Config, CompactionCollectionDeletes) {
@@ -663,4 +663,4 @@ TEST(Config, BtreeBlockSizeAndCompressionStartLevelAreParsedAndStartupOnly) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

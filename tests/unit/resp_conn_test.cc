@@ -10,7 +10,7 @@
 #include "repl/repl_errors.h"
 #include "repl/socket_io.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -80,4 +80,4 @@ TEST(RespConn, AnUnreadableReplyIsAProtocolError) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

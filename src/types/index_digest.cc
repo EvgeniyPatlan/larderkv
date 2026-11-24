@@ -7,7 +7,7 @@
 #include "encoding/key_codec.h"
 #include "encoding/meta_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void Fold(Digest20& d, std::string_view bytes) {
@@ -86,4 +86,4 @@ Result<IndexDigest> ComputeIndexDigest(ReadView& view) {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

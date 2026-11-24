@@ -17,7 +17,7 @@
 #include "support/replica_stack.h"
 #include "types/errors.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::string ScriptSuffix(const std::string& code) {
@@ -259,9 +259,9 @@ TEST(ReplconfCmd, AllowedWhileAScriptIsBusyAndQueuedInMulti) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 const std::string kAlready = "+OK Already connected to specified master\r\n";
@@ -502,4 +502,4 @@ TEST(ReplicaofCmd, RefusedInClusterModeInEveryForm) {  // replication.c:3149, M7
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

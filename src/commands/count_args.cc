@@ -6,7 +6,7 @@
 #include "common/string_util.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status ParseRandomCount(std::string_view arg, int64_t* out) {
   if (!ParseInt64(arg, out)) return Status::UserError(std::string(kErrNotInteger));
@@ -23,4 +23,4 @@ Status ParseNonNegativeCount(std::string_view arg, int64_t* out) {
   return ParsePositiveCount(arg, kErrMustBePositive, out);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

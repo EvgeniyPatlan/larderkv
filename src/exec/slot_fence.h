@@ -13,7 +13,7 @@
 // lock: one that holds the Engine gate is ordered by the gate, one that does not (the reaper's filter) only
 // needs a value that held at some instant. Assign is called only with the Engine gate held exclusively: that
 // barrier, not these atomics, makes the fence exact.
-namespace tideskv {
+namespace larderkv {
 
 using SlotBits = std::bitset<kSlotCount>;
 
@@ -52,4 +52,4 @@ class SlotFence {
   std::atomic<bool> any_{false};
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

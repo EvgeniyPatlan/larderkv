@@ -16,19 +16,19 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/keyspace/keyspace_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/keyspace/keyspace_test.go; changes are marked "larderkv:".
 
 package keyspace
 
 import (
 	"context"
-	"slices" // tideskv: standard slices replaces golang.org/x/exp/slices
+	"slices" // larderkv: standard slices replaces golang.org/x/exp/slices
 	"sort"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestKeyspace(t *testing.T) {
@@ -76,7 +76,7 @@ func TestKeyspace(t *testing.T) {
 	})
 
 	t.Run("KEYS with invalid patterns", func(t *testing.T) {
-		t.Skip("tideskv: Redis 7.2 does not reject malformed globs; Kvrocks does")
+		t.Skip("larderkv: Redis 7.2 does not reject malformed globs; Kvrocks does")
 		require.Error(t, rdb.Keys(ctx, "[").Err())
 		require.Error(t, rdb.Keys(ctx, "\\").Err())
 		require.Error(t, rdb.Keys(ctx, "[a-]").Err())
@@ -84,7 +84,7 @@ func TestKeyspace(t *testing.T) {
 	})
 
 	t.Run("DBSize", func(t *testing.T) {
-		// tideskv: DBSIZE is exact; no "scan" mode
+		// larderkv: DBSIZE is exact; no "scan" mode
 		require.EqualValues(t, 6, rdb.Do(ctx, "dbsize").Val())
 	})
 
@@ -130,7 +130,7 @@ func TestKeyspace(t *testing.T) {
 	t.Run("DEL all keys", func(t *testing.T) {
 		vals := rdb.Keys(ctx, "*").Val()
 		require.EqualValues(t, len(vals), rdb.Del(ctx, vals...).Val())
-		// tideskv: DBSIZE is exact; no "scan" mode
+		// larderkv: DBSIZE is exact; no "scan" mode
 		require.EqualValues(t, 0, rdb.Do(ctx, "dbsize").Val())
 	})
 
@@ -199,7 +199,7 @@ func TestKeyspace(t *testing.T) {
 	})
 
 	t.Run("KEYS with multi namespace", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks namespaces")
+		t.Skip("larderkv: Kvrocks namespaces")
 		rdb.FlushDB(ctx)
 		rdb.ConfigSet(ctx, "requirepass", "foobared")
 		rdb.Do(ctx, "namespace", "add", "test_ns1", "test_ns_token1")

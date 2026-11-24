@@ -19,7 +19,7 @@
 #include "migrate/migration_transport.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 inline const std::string kNodeA(40, 'a');
 inline const std::string kNodeB(40, 'b');
@@ -142,4 +142,4 @@ struct ClusterHarness {
   std::unique_ptr<migrate::MigrationService> migration;  // over manager (M7b); null only while constructing
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

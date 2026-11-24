@@ -6,7 +6,7 @@
 #include "commands/registry.h"
 #include "server/blocking.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // The BlockHandler of a real connection (and of CommandHarness): parks the session's command in the
 // registry. Its own keys go into `ready`, so the serve loop right after the command re-checks them. That
@@ -29,4 +29,4 @@ class ConnectionBlockHandler final : public BlockHandler {
   const uint64_t epoch_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv
