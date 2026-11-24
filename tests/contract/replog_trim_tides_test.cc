@@ -17,7 +17,7 @@
 #include "support/fake_clock.h"
 #include "support/temp_dir.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -119,4 +119,4 @@ TEST(ReplogTrimTides, SeekToFirstRetainedIsDirectAfterTrimming200000Batches) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -11,7 +11,7 @@
 #include <cstring>
 #include <memory>
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -146,4 +146,4 @@ std::string RespCommand(const std::vector<std::string_view>& args) {
   return out;
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

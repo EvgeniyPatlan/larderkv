@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace tideskv {
+namespace larderkv {
 
 ClientPause::ClientPause() : timer_([this] { TimerLoop(); }) {}
 
@@ -151,4 +151,4 @@ void ClientPause::TimerLoop() {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -21,7 +21,7 @@
 #include "server/watch.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr size_t kMaxEchoedLen = 128;
@@ -249,4 +249,4 @@ void Dispatch(const CommandRegistry& registry, ExecContext& ctx, const ArgList& 
   if (!keep) ctx.session.asking = false;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

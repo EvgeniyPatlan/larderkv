@@ -8,7 +8,7 @@
 
 #include "storage/memory_storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // InMemoryStorage whose write transactions fail on demand (M5b plan H10). A counter n >= 1
 // makes the n-th next call of that kind fail with IOError and then disarms; -1 never fails.
@@ -113,4 +113,4 @@ class FaultyStorage final : public Storage {
   InMemoryStorage inner_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

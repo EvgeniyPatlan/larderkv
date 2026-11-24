@@ -24,7 +24,7 @@ extern "C" {
 #include <db.h>
 }
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr int kKeys = 64;  // data puts per txn
@@ -37,9 +37,9 @@ constexpr int kFlushEveryUs = 3000;
 constexpr size_t kAckSlack = 200;  // txns past the ack to inspect: committed but not yet acknowledged
 constexpr int kChildSetupFailed = 3;
 
-// TIDESKV_GATE_CRASH_ITERS sets the kill rounds per test; anything outside 1-1000 keeps the default.
+// LARDERKV_GATE_CRASH_ITERS sets the kill rounds per test; anything outside 1-1000 keeps the default.
 int Iterations() {
-  const char* env = std::getenv("TIDESKV_GATE_CRASH_ITERS");
+  const char* env = std::getenv("LARDERKV_GATE_CRASH_ITERS");
   if (env == nullptr) return kDefaultIters;
   char* end = nullptr;
   const long parsed = std::strtol(env, &end, 10);
@@ -229,7 +229,7 @@ void RunScenario(const Scenario& sc) {
   const unsigned seed = static_cast<unsigned>(getpid());
   srand(seed);
   for (int it = 0; it < iters; ++it) {
-    TempDir dir("tideskv-gate-crash");
+    TempDir dir("larderkv-gate-crash");
     const std::string db_path = dir.str() + "/db";
     std::vector<std::string> ack_paths;
     for (int w = 0; w < sc.writers; ++w) ack_paths.push_back(dir.str() + "/ack" + std::to_string(w));
@@ -274,4 +274,4 @@ TEST(CommitGateCrash, FullEightWriters) { RunScenario({TDB_SYNC_FULL, k256KiB, 8
 TEST(CommitGateCrash, FullSixteenWriters) { RunScenario({TDB_SYNC_FULL, k256KiB, 16, false}); }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -13,7 +13,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -48,15 +48,15 @@ int64_t IntValue(RespClient& c, const std::string& key) {
 // 11 server starts still take over 60 s on a loaded 4-vCPU runner, so sanitized builds give it a longer
 // ctest timeout (SLOW_INTEGRATION_TESTS in tests/CMakeLists.txt).
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define TIDESKV_IT_SANITIZED 1
+#define LARDERKV_IT_SANITIZED 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define TIDESKV_IT_SANITIZED 1
+#define LARDERKV_IT_SANITIZED 1
 #endif
 #endif
 #if defined(NDEBUG)
 constexpr int kKillIterations = 300000;
-#elif defined(TIDESKV_IT_SANITIZED)
+#elif defined(LARDERKV_IT_SANITIZED)
 constexpr int kKillIterations = 8000;
 #else
 constexpr int kKillIterations = 30000;
@@ -65,7 +65,7 @@ constexpr int kKillIterations = 30000;
 constexpr auto kEvalReplyTimeout = std::chrono::seconds(60);
 
 TEST(ScriptingIT, EvalDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-per-commit limit
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 40; ++i) ASSERT_EQ(c->Command({"HSET", "h" + std::to_string(i), "f", "v"}).integer, 1);
@@ -74,7 +74,7 @@ TEST(ScriptingIT, EvalDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-ra
 }
 
 TEST(ScriptingIT, KillDuringEvalIsAllOrNothing) {  // Review Focus #1
-  TempDir dir("tideskv-it-eval-kill");
+  TempDir dir("larderkv-it-eval-kill");
   std::mt19937 rng(std::random_device{}());
   const std::string script = "for i = 1, " + std::to_string(kKillIterations) +
                              " do redis.call('incr','a') redis.call('incr','b') end return 1";
@@ -82,7 +82,7 @@ TEST(ScriptingIT, KillDuringEvalIsAllOrNothing) {  // Review Focus #1
   // start to 1.5x its run time, so across rounds some land mid-script and some after its commit.
   int64_t run_ms = 0;
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = RespClient::Connect(s.port(), kEvalReplyTimeout);
     ASSERT_NE(c, nullptr);
     const auto start = std::chrono::steady_clock::now();
@@ -95,14 +95,14 @@ TEST(ScriptingIT, KillDuringEvalIsAllOrNothing) {  // Review Focus #1
   for (int round = 0; round < 5; ++round) {
     const int64_t delay_ms = 10 + static_cast<int64_t>(rng() % static_cast<uint64_t>(run_ms * 3 / 2 + 1));
     {
-      TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+      TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
       auto c = s.Connect();
       ASSERT_NE(c, nullptr);
       ASSERT_TRUE(c->Send({"EVAL", script, "0"}));  // no reply awaited: we kill mid-script
       std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
       s.Kill9();
     }
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     const int64_t a = IntValue(*c, "a");
@@ -118,7 +118,7 @@ TEST(ScriptingIT, KillDuringEvalIsAllOrNothing) {  // Review Focus #1
 constexpr char kPairs[] = "for i = 1, 50 do redis.call('incr','a') redis.call('incr','b') end return 1";
 
 TEST(ScriptingIT, ReadersNeverSeeHalfAScript) {  // Review Focus #1
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::thread writer([&] {
     auto c = s.Connect();
@@ -138,7 +138,7 @@ TEST(ScriptingIT, ReadersNeverSeeHalfAScript) {  // Review Focus #1
 }
 
 TEST(ScriptingIT, BusyScriptAnswersBusyAndIsKilledWithItsWritesUndone) {  // Review Focus #3
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "50"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "50"}});
   // Worker placement: workers run commands synchronously, so a connection on the runner's worker cannot
   // be served during the script. The server assigns accepted connections round-robin in accept order,
   // so with 2 workers the connection opened right after the runner is on the other worker.
@@ -159,7 +159,7 @@ TEST(ScriptingIT, BusyScriptAnswersBusyAndIsKilledWithItsWritesUndone) {  // Rev
 }
 
 TEST(ScriptingIT, ClientsWaitingOnTheGateAreReleasedWithBusy) {  // Review Focus #3
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "200"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "200"}});
   // Placement: connections are accepted round-robin, so connection n+1 is on the other worker than
   // connection n (2 workers). Order: runner (conn 0), probe (conn 1, other worker), waiter i (conn i + 2).
   // Waiter i therefore shares the runner's worker iff i is even; odd waiters and the probe do not.
@@ -198,7 +198,7 @@ TEST(ScriptingIT, ClientsWaitingOnTheGateAreReleasedWithBusy) {  // Review Focus
 }
 
 TEST(ScriptingIT, ShutdownNosaveStopsABusyServer) {  // Review Focus #3
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "50"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "2", "--lua-time-limit", "50"}});
   // Round-robin placement (see the busy test above): `other` is on the other worker than `runner`.
   auto runner = s.Connect();
   auto other = s.Connect();
@@ -211,7 +211,7 @@ TEST(ScriptingIT, ShutdownNosaveStopsABusyServer) {  // Review Focus #3
 }
 
 TEST(ScriptingIT, ScriptCacheIsSharedByEveryWorker) {  // Review Focus #5
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::vector<std::unique_ptr<RespClient>> cs;
   for (int i = 0; i < 8; ++i) {
     cs.push_back(s.Connect());
@@ -229,7 +229,7 @@ TEST(ScriptingIT, ScriptCacheIsSharedByEveryWorker) {  // Review Focus #5
 }
 
 TEST(ScriptingIT, ScriptWritesDirtyOtherClientsWatches) {  // Review Focus #5
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto a = s.Connect();
   auto b = s.Connect();
   ASSERT_TRUE(a && b);
@@ -245,7 +245,7 @@ TEST(ScriptingIT, ScriptWritesDirtyOtherClientsWatches) {  // Review Focus #5
 }
 
 TEST(ScriptingIT, WaiterIsServedAfterTheScript) {  // Review Focus #5
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto w = s.Connect();
   auto c = s.Connect();
   ASSERT_TRUE(w && c);
@@ -266,7 +266,7 @@ TEST(ScriptingIT, WaiterIsServedAfterTheScript) {  // Review Focus #5
 // script (the pusher's worker is then stuck until the kill, hence a separate killer). If nothing was pushed,
 // the pusher pushes again after the kill.
 TEST(ScriptingIT, WaiterOfAKeyPushedAroundABusyScriptIsServedNotBusy) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "3", "--lua-time-limit", "50"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "3", "--lua-time-limit", "50"}});
   auto waiter = s.Connect();
   auto runner = s.Connect();
   auto pusher = s.Connect();
@@ -299,4 +299,4 @@ TEST(ScriptingIT, WaiterOfAKeyPushedAroundABusyScriptIsServedNotBusy) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -7,7 +7,7 @@
 // D3: paces chunk wire bytes at a rate re-read for every chunk (migrate-batch-rate-limit-mb), with no burst:
 // each Acquire first waits until the bytes acquired before have drained at the current rate. The migrator
 // thread only.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 class RateLimiter {
  public:
@@ -18,4 +18,4 @@ class RateLimiter {
   std::chrono::steady_clock::time_point next_{};  // when everything acquired so far has drained
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

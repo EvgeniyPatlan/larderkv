@@ -7,13 +7,13 @@
 #include "support/it_helpers.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
 
 TEST(ClientPauseIT, WriteModeHoldsWritesUntilUnpauseAndReadsGoOn) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto admin = s.Connect();
   auto writer = s.Connect();
   auto reader = s.Connect();
@@ -31,7 +31,7 @@ TEST(ClientPauseIT, WriteModeHoldsWritesUntilUnpauseAndReadsGoOn) {
 }
 
 TEST(ClientPauseIT, ThePauseEndsByItselfAndResumesAPipeline) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto admin = s.Connect();
   auto c = s.Connect();
   ASSERT_EQ(admin->Command({"CLIENT", "PAUSE", "300", "ALL"}).str, "OK");
@@ -45,7 +45,7 @@ TEST(ClientPauseIT, ThePauseEndsByItselfAndResumesAPipeline) {
 
 // A client that disconnects while parked leaves the count; UNPAUSE still works (review fix 1, #3).
 TEST(ClientPauseIT, AClientClosedWhileParkedIsForgotten) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto admin = s.Connect();
   auto writer = s.Connect();
   ASSERT_EQ(admin->Command({"CLIENT", "PAUSE", "30000", "WRITE"}).str, "OK");
@@ -64,7 +64,7 @@ TEST(ClientPauseIT, AClientClosedWhileParkedIsForgotten) {
 TEST(ClientPauseIT, TheReaperIsPausedToo) {
   constexpr auto kTtl = 3000ms;
   constexpr auto kMaxSetup = 2000ms;  // the pause must begin with at least 1 s of TTL left
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   const auto start = std::chrono::steady_clock::now();  // every key's deadline is after start + kTtl
   for (int i = 0; i < 50; ++i) {
@@ -86,4 +86,4 @@ TEST(ClientPauseIT, TheReaperIsPausedToo) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

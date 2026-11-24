@@ -11,7 +11,7 @@
 // Blocking POSIX socket helpers for the replication threads (M6a D10). Nothing here touches asio. Every
 // call bounds its wait with poll() and uses MSG_DONTWAIT, so it behaves the same whether the descriptor
 // is in blocking or non-blocking mode (a socket released by asio is non-blocking).
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 // An owning file descriptor (RAII, move-only).
 class Fd {
@@ -44,4 +44,4 @@ Status ReadSome(int fd, std::string* out, std::chrono::milliseconds timeout);
 // "*n\r\n$len\r\narg\r\n..." (binary-safe).
 std::string RespCommand(const std::vector<std::string_view>& args);
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

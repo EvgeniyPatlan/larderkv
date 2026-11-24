@@ -9,7 +9,7 @@
 // kvrocks-controller v1.3.0 GetClusterInfo (store/cluster_node.go:176-208) and ParseSlotRange
 // (store/slot.go:115-155), transcribed (M7b Review Focus #5). ok == false is the parse error that makes the
 // controller count a failed probe and, after max_ping_count of them, fail a master over (KM §1.4).
-namespace tideskv::test {
+namespace larderkv::test {
 
 struct ControllerClusterInfo {
   bool ok = true;
@@ -80,4 +80,4 @@ inline ControllerClusterInfo ParseLikeController(std::string_view info) {
   return out;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

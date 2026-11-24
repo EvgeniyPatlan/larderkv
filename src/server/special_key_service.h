@@ -12,7 +12,7 @@
 #include "storage/storage.h"
 #include "types/special_key_filter.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Fills a SpecialKeyFilter from the meta CF: chunks of kScanChunk keys, each through a fresh BeginRead
 // view and iterator, resuming strictly after the last key seen; Insert for every MetaIsSpecial value.
@@ -78,4 +78,4 @@ class SpecialKeyService {
   bool saturation_warned_ = false;  // service thread only
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 long double P(std::string_view s) {
@@ -49,4 +49,4 @@ TEST(NumberFormat, RoundTripsThroughIncrByFloatStyleUse) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

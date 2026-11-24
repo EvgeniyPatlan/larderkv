@@ -21,7 +21,7 @@
 #include "exec/write_observer.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 namespace engine_internal {
 struct WriteScope;
@@ -301,4 +301,4 @@ class Engine {
   int fence_holds_ = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -1,7 +1,7 @@
 #include "common/version.h"
 
-namespace tideskv {
+namespace larderkv {
 
 std::string_view Version() { return "0.1.0"; }
 
-}  // namespace tideskv
+}  // namespace larderkv

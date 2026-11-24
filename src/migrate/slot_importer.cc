@@ -14,7 +14,7 @@
 #include "cluster/slot_states.h"
 #include "migrate/migration_service.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 Status Err(std::string_view text) { return Status::UserError(std::string(text)); }
@@ -233,4 +233,4 @@ void SlotImporter::FailRunning(const char* why) {
   service_.Post([this, why] { FailOnWorker(0, /*any_link=*/true, why); });
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

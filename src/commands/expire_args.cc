@@ -5,7 +5,7 @@
 #include "commands/reply_util.h"
 #include "common/string_util.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
@@ -80,4 +80,4 @@ Result<ExtendedArgs> ParseExtendedArgs(const ArgList& argv, size_t first, Extend
   return a;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

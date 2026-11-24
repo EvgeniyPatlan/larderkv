@@ -9,7 +9,7 @@
 
 #include "storage/memory_storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // InMemoryStorage whose commits can be parked. Commits are numbered 1.. in the order they reach Commit().
 // Hold(n) before the n-th commit arrives makes it park until Release(n); Release(n, false) then fails it
@@ -113,4 +113,4 @@ class LatchedStorage final : public Storage {
   InMemoryStorage inner_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

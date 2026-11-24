@@ -1,6 +1,6 @@
 #include "commands/all_commands.h"
 
-namespace tideskv {
+namespace larderkv {
 
 void RegisterAllCommands(CommandRegistry& registry) {
   RegisterConnectionCommands(registry);
@@ -33,4 +33,4 @@ void RegisterAllCommands(CommandRegistry& registry) {
   RegisterClusterCommands(registry);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

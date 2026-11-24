@@ -18,7 +18,7 @@
 
 // Blocked clients (M4 plan F4). Lock order: BlockedClient::mu_ -> BlockingRegistry::mu_ -> Engine. The
 // registry never calls into a BlockedClient while holding its own mutex.
-namespace tideskv {
+namespace larderkv {
 
 class BlockingRegistry;
 
@@ -128,4 +128,4 @@ class BlockingRegistry {
   Redirect redirect_;               // guarded by mu_
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -11,8 +11,8 @@ CASE_EXP_END=0
 
 # ---- the differential gate ----
 
-_diff_name() { echo "tideskv-bench-diff-$1-$TS"; }
-_diff_port() { if [[ $1 == tideskv ]]; then echo 6379; else echo 6666; fi; }
+_diff_name() { echo "larderkv-bench-diff-$1-$TS"; }
+_diff_port() { if [[ $1 == larderkv ]]; then echo 6379; else echo 6666; fi; }
 
 # Starts one diff server (relaxed config, the same limits as start_server) and waits for its PING.
 _diff_start() {
@@ -23,8 +23,8 @@ _diff_start() {
   conf=$(write_server_conf "$s" relaxed) || return 1
   local common=(--detach --name "$c" --network "$NET" --cpuset-cpus "$SERVER_CPUS"
                 --memory "$SERVER_MEM" --memory-swap "$SERVER_MEM" --ulimit "nofile=$SERVER_NOFILE:$SERVER_NOFILE")
-  if [[ $s == tideskv ]]; then
-    docker run "${common[@]}" -v "$data:/data" -v "$conf:/etc/tideskv.conf:ro" "$TIDESKV_IMAGE" /etc/tideskv.conf \
+  if [[ $s == larderkv ]]; then
+    docker run "${common[@]}" -v "$data:/data" -v "$conf:/etc/larderkv.conf:ro" "$LARDERKV_IMAGE" /etc/larderkv.conf \
       >/dev/null || return 1
   else
     docker run "${common[@]}" -v "$data:/var/lib/kvrocks/data" -v "$conf:/etc/kvrocks.conf:ro" \
@@ -57,13 +57,13 @@ _diff_go_test() {
   if [[ -n $hc && -d $hc ]]; then cp -a "$hc/." "$cache/" 2>/dev/null || log "could not copy the Go build cache $hc"; fi
   if [[ -n $hm && -d $hm ]]; then extra+=(-v "$hm:/gomod:ro" -e GOMODCACHE=/gomod -e GOFLAGS=-mod=mod -e GOPROXY=off); fi
   if ! docker image inspect "$GO_IMAGE" >/dev/null 2>&1; then docker pull -q "$GO_IMAGE" >/dev/null 2>&1 || true; fi
-  local _rc=0 gc="tideskv-bench-diff-go-$TS"
+  local _rc=0 gc="larderkv-bench-diff-go-$TS"
   _track "$gc"
   docker run --rm --name "$gc" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" \
     --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/gocache -v "$cache:/gocache" \
     -v "$ROOT/tests/compat:/src:ro" -w /src "${extra[@]}" \
-    -e "TIDESKV_OURS_ADDR=$(_diff_name tideskv):6379" -e "TIDESKV_KVROCKS_ADDR=$(_diff_name kvrocks):6666" \
-    -e TIDESKV_DIFF_REQUIRED=1 "$GO_IMAGE" go test ./diff -run TestKvrocksCases -json -count=1 2>&1 || _rc=$?
+    -e "LARDERKV_OURS_ADDR=$(_diff_name larderkv):6379" -e "LARDERKV_KVROCKS_ADDR=$(_diff_name kvrocks):6666" \
+    -e LARDERKV_DIFF_REQUIRED=1 "$GO_IMAGE" go test ./diff -run TestKvrocksCases -json -count=1 2>&1 || _rc=$?
   rm -rf "$cache" 2>/dev/null || true
   return $_rc
 }
@@ -115,10 +115,10 @@ run_case_diff() {
   local raw="$OUT/cases-diff.raw" rc=0 s
   : >"$raw"
   log "diff: TestKvrocksCases against both servers"
-  _diff_start tideskv && _diff_start kvrocks || rc=$?
+  _diff_start larderkv && _diff_start kvrocks || rc=$?
   if ((rc)); then echo "a diff server did not start; see */diff-server.log" >"$raw"
   else _diff_go_test >"$raw" || rc=$?; fi
-  for s in tideskv kvrocks; do _diff_stop "$s"; done
+  for s in larderkv kvrocks; do _diff_stop "$s"; done
   _diff_parse "$raw" "$rc" || { log "could not parse the diff output; see $raw"; return 1; }
   rm -f "$raw"
   remove_data
@@ -324,7 +324,7 @@ run_cases() {
   write_meta
   run_case_diff
   local server
-  for server in tideskv kvrocks; do
+  for server in larderkv kvrocks; do
     run_cases_server "$server" || log "$server: run failed, continuing"
     remove_data  # one server's data at a time; disk.json already holds its sizes
   done
@@ -346,7 +346,7 @@ d = json.load(open(sys.argv[1]))
 print(" ".join("%s=%s" % (c, d.get(c)) for c in sys.argv[2:] if d.get(c) != "pass"))' "$OUT/cases-diff.json" $CASES)
   if [[ -n $bad ]]; then log "smoke: not every case passed the diff: $bad; see $OUT/cases-diff.log"; return 1; fi
   local server level c err
-  for server in tideskv kvrocks; do
+  for server in larderkv kvrocks; do
     for level in relaxed strict; do
       start_server "$server" "$level" "$OUT/data/$server"
       parity_check "$server" "$level"

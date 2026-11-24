@@ -9,7 +9,7 @@
 #include "migrate/migration_transport.h"
 #include "server/app.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 migrate::MigrateSettings SettingsOf(const ConfigValues& v) {  // D17; requirepass: KM §5
@@ -43,4 +43,4 @@ Status App::CreateMigration() {
   return migration_->Restore();                // D8: a damaged record stops the server
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -17,7 +17,7 @@
 #include "repl/replog_reader.h"
 #include "types/slot_keys.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using namespace std::chrono_literals;
@@ -302,4 +302,4 @@ void SlotMigrator::PublishFailure(const MigrateJob& job) {
   }
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

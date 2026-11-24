@@ -29,7 +29,7 @@ source "$HERE/run.sh"
 set +e  # the functions under test return non-zero on purpose; each check reads its own result
 
 # ---- fakes ----
-OUT=$T/out TS=test NET=net TIDESKV_IMAGE=tideskv-bench:test THREADS=4 CLIENTS=50 WARMUP=1 DURATION=2
+OUT=$T/out TS=test NET=net LARDERKV_IMAGE=larderkv-bench:test THREADS=4 CLIENTS=50 WARMUP=1 DURATION=2
 FAKE_GO=pass
 log() { echo "log: $*" >>"$T/log"; }
 # shellcheck disable=SC2317  # fakes are called indirectly
@@ -95,7 +95,7 @@ cg_sample() { echo "1 1"; }
 # shellcheck disable=SC2317
 _du() { echo 4096; }
 # shellcheck disable=SC2317
-start_server() { SERVER_NAME=$1 SERVER_CONTAINER=tideskv-bench-$1-$TS SERVER_PORT=6379; mkdir -p "$3" "$OUT/$1"; }
+start_server() { SERVER_NAME=$1 SERVER_CONTAINER=larderkv-bench-$1-$TS SERVER_PORT=6379; mkdir -p "$3" "$OUT/$1"; }
 # shellcheck disable=SC2317
 stop_server() { :; }
 # shellcheck disable=SC2317
@@ -118,12 +118,12 @@ check diverged-c1-pass "$(diff_status C1)" pass
 check diverged-c8-pass "$(diff_status C8)" pass
 check diverged-log "$(yn grep -q 'step 7 diverged' "$OUT/cases-diff.log")" yes
 check diverged-passed-list "$(cases_passed)" "C1 C2 C4 C5 C6 C7 C8"
-run_cases_server tideskv
+run_cases_server larderkv
 check diverged-no-c3-memtier "$(grep -c '/C3\.' "$T/memtier.calls")" 0
-check diverged-c1-timed "$(yn test -f "$OUT/tideskv/relaxed/C1.r1.json")" yes
-check diverged-diff-names "$(grep -c "run .*--name tideskv-bench-diff-tideskv-$TS " "$T/docker.calls")" 1
-check diverged-diff-names-kv "$(grep -c "run .*--name tideskv-bench-diff-kvrocks-$TS " "$T/docker.calls")" 1
-check diverged-go-env "$(yn grep -q "TIDESKV_OURS_ADDR=tideskv-bench-diff-tideskv-$TS:6379 .*TIDESKV_KVROCKS_ADDR=tideskv-bench-diff-kvrocks-$TS:6666 .*TIDESKV_DIFF_REQUIRED=1" "$T/docker.calls")" yes
+check diverged-c1-timed "$(yn test -f "$OUT/larderkv/relaxed/C1.r1.json")" yes
+check diverged-diff-names "$(grep -c "run .*--name larderkv-bench-diff-larderkv-$TS " "$T/docker.calls")" 1
+check diverged-diff-names-kv "$(grep -c "run .*--name larderkv-bench-diff-kvrocks-$TS " "$T/docker.calls")" 1
+check diverged-go-env "$(yn grep -q "LARDERKV_OURS_ADDR=larderkv-bench-diff-larderkv-$TS:6379 .*LARDERKV_KVROCKS_ADDR=larderkv-bench-diff-kvrocks-$TS:6666 .*LARDERKV_DIFF_REQUIRED=1" "$T/docker.calls")" yes
 check diverged-go-cmd "$(yn grep -q "$GO_IMAGE go test ./diff -run TestKvrocksCases -json" "$T/docker.calls")" yes
 check diverged-go-src-ro "$(yn grep -q -- "-v $ROOT/tests/compat:/src:ro" "$T/docker.calls")" yes
 
@@ -133,7 +133,7 @@ run_case_diff
 for c in $CASES; do check "diff-failed-$c" "$(diff_status "$c")" "diff did not run"; done
 check diff-failed-reason "$(yn grep -q 'module lookup disabled' "$OUT/cases-diff.log")" yes
 check diff-failed-passed "$(cases_passed)" ""
-run_cases_server tideskv
+run_cases_server larderkv
 check diff-failed-no-memtier "$(wc -l <"$T/memtier.calls")" 0
 FAKE_GO=pass
 
@@ -149,19 +149,19 @@ check kvrocks-keys-live "$(expiry_field keys_live_expected)" $((C1_KEYS * 8 / 10
 check kvrocks-bytes "$(expiry_field bytes_before) $(expiry_field bytes_after)" "4096 4096"
 
 # ---- expiry-wait-from-own-load ----
-reset; CUR=tideskv; start_server tideskv relaxed "$OUT/data/tideskv"
+reset; CUR=larderkv; start_server larderkv relaxed "$OUT/data/larderkv"
 C1_EXPIRE_S=30 CASE_EXP_END=100; echo 100 >"$T/clock"
-cases_expiry_check "$OUT/data/tideskv"
+cases_expiry_check "$OUT/data/larderkv"
 check expiry-wait-30 "$(expiry_field waited_s)" 30
 echo 140 >"$T/clock"
-cases_expiry_check "$OUT/data/tideskv"
+cases_expiry_check "$OUT/data/larderkv"
 check expiry-wait-0 "$(expiry_field waited_s)" 0
 # the countdown starts at this server's own cache_exp load end: a load that ends 50 s later moves it by 50 s
-reset; wc_sizes quick; CUR=tideskv; start_server tideskv relaxed "$OUT/data/tideskv"
+reset; wc_sizes quick; CUR=larderkv; start_server larderkv relaxed "$OUT/data/larderkv"
 echo 10 >"$T/clock"; FAKE_LOAD_SECS=50
 cases_load_all
 check expiry-load-end "$CASE_EXP_END" 60
-check expiry-load-first "$(head -1 "$T/memtier.calls" | cut -d' ' -f1)" tideskv/load/cache_exp-1
+check expiry-load-first "$(head -1 "$T/memtier.calls" | cut -d' ' -f1)" larderkv/load/cache_exp-1
 FAKE_LOAD_SECS=""
 
 # ---- repeats ----
@@ -185,28 +185,28 @@ done
 # ---- rate-pass (and the flags every timed run carries) ----
 reset; wc_sizes quick
 run_case_diff
-run_cases_server tideskv
+run_cases_server larderkv
 for c in C1 C2 C3 C4 C5 C6 C7; do
-  check "rate-$c" "$(yn test -f "$OUT/tideskv/strict/$c.rate.json" -a -f "$OUT/tideskv/strict/$c.rate.status")" yes
+  check "rate-$c" "$(yn test -f "$OUT/larderkv/strict/$c.rate.json" -a -f "$OUT/larderkv/strict/$c.rate.status")" yes
 done
-check rate-c8-none "$(find "$OUT/tideskv" -name 'C8.rate*' | wc -l)" 0
+check rate-c8-none "$(find "$OUT/larderkv" -name 'C8.rate*' | wc -l)" 0
 check rate-limit "$(grep '/C1\.rate ' "$T/memtier.calls" | grep -c -- '--rate-limiting=50')" 2
-check rate-status "$(cat "$OUT/tideskv/relaxed/C1.rate.status")" ok
-for p in c1 c2 c5 scan; do check "c8-part-$p" "$(yn test -f "$OUT/tideskv/relaxed/C8.r1.$p.json")" yes; done
+check rate-status "$(cat "$OUT/larderkv/relaxed/C1.rate.status")" ok
+for p in c1 c2 c5 scan; do check "c8-part-$p" "$(yn test -f "$OUT/larderkv/relaxed/C8.r1.$p.json")" yes; done
 check c8-part-flags "$(grep '/C8\.r1\.c1 ' "$T/memtier.calls" | grep -- '--threads=2' | grep -c -- '--distinct-client-seed --randomize')" 2
 check c8-part-no-override "$(grep '/C8\.r1\.' "$T/memtier.calls" | grep -c -- '--threads=4')" 0
-check c8-status "$(cat "$OUT/tideskv/relaxed/C8.r1.status")" ok
+check c8-status "$(cat "$OUT/larderkv/relaxed/C8.r1.status")" ok
 check timed-flags "$(grep '/relaxed/C1\.r1 ' "$T/memtier.calls" | grep -- '--threads=4 --clients=50 --pipeline=1' | grep -c -- '--randomize')" 1
-check timed-files "$(for e in status cpu stats.jsonl settle; do [[ -f $OUT/tideskv/relaxed/C1.r1.$e ]] && echo "$e"; done | wc -l)" 4
-check timed-no-info "$(find "$OUT/tideskv" -name '*.info0' | wc -l)" 0
-check disk-json "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$OUT/tideskv/disk.json")" \
+check timed-files "$(for e in status cpu stats.jsonl settle; do [[ -f $OUT/larderkv/relaxed/C1.r1.$e ]] && echo "$e"; done | wc -l)" 4
+check timed-no-info "$(find "$OUT/larderkv" -name '*.info0' | wc -l)" 0
+check disk-json "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$OUT/larderkv/disk.json")" \
   "['after_load_bytes', 'end_bytes', 'load_seconds', 'logical_bytes']"
 
 # ---- the Go diff container is tracked, so bench_cleanup removes it ----
 reset; CONTAINERS=(); FAKE_GO=pass
 run_case_diff
-check diff-go-tracked "$(printf '%s\n' "${CONTAINERS[@]}" | grep -cx "tideskv-bench-diff-go-$TS")" 1
-check diff-go-named "$(grep -c -- "--name tideskv-bench-diff-go-$TS " "$T/docker.calls")" 1
+check diff-go-tracked "$(printf '%s\n' "${CONTAINERS[@]}" | grep -cx "larderkv-bench-diff-go-$TS")" 1
+check diff-go-named "$(grep -c -- "--name larderkv-bench-diff-go-$TS " "$T/docker.calls")" 1
 
 # ---- smoke: every case must pass the diff ----
 reset; SIZE=quick; wc_sizes quick; FAKE_GO=c3; rc=0
@@ -222,10 +222,10 @@ run_cases_smoke || rc=$?
 check smoke-pass "$rc $(grep -c 'smoke ok' "$T/log")" "0 1"
 
 # ---- the shared load check: default wl_verify_cmds, --cases passes wc_verify_cmds ----
-reset; SERVER_NAME=tideskv
+reset; SERVER_NAME=larderkv
 # shellcheck disable=SC2317  # the fake verify list is called by load_check
 check load-check-default "$( wl_verify_cmds() { echo "1 HLEN wl-default"; }; load_check; grep -c 'wl-default' "$T/cli.calls")" 1
-reset; SERVER_NAME=tideskv
+reset; SERVER_NAME=larderkv
 # shellcheck disable=SC2317  # the fake verify list is called by load_check
 check load-check-cases "$( wc_verify_cmds() { echo "1 HLEN wc-cases"; }; load_check wc_verify_cmds; grep -c 'wc-cases' "$T/cli.calls")" 1
 check cases-load-uses-shared "$(declare -f cases_load_all | grep -c 'load_check wc_verify_cmds')" 1
@@ -236,9 +236,9 @@ reset; wc_sizes quick
 run_case_diff
 # shellcheck disable=SC2317
 cli() { if [[ $1 == ZINCRBY ]]; then echo "WRONGTYPE Operation"; else echo OK; fi; }
-CUR=tideskv; start_server tideskv relaxed "$OUT/data/tideskv"
+CUR=larderkv; start_server larderkv relaxed "$OUT/data/larderkv"
 run_case relaxed C5 1
-check probe-status "$(cut -c1-17 "$OUT/tideskv/relaxed/C5.r1.status")" "probe: [ZINCRBY l"
+check probe-status "$(cut -c1-17 "$OUT/larderkv/relaxed/C5.r1.status")" "probe: [ZINCRBY l"
 check probe-no-memtier "$(grep -c '/C5\.' "$T/memtier.calls")" 0
 
 if ((fail)); then echo "test_cases: FAILED"; exit 1; fi

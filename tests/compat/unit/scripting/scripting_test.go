@@ -17,21 +17,21 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/scripting/scripting_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/scripting/scripting_test.go; changes are marked "larderkv:".
 
 package scripting
 
 import (
 	"context"
 	"fmt"
-	"slices" // tideskv: was golang.org/x/exp/slices
+	"slices" // larderkv: was golang.org/x/exp/slices
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestScripting(t *testing.T) {
@@ -39,7 +39,7 @@ func TestScripting(t *testing.T) {
 	defer srv.Close()
 
 	ctx := context.Background()
-	// tideskv: go-redis v9 negotiates RESP3 via HELLO 3 and TidesKV accepts it; Kvrocks with
+	// larderkv: go-redis v9 negotiates RESP3 via HELLO 3 and LarderKV accepts it; Kvrocks with
 	// resp3-enabled=no made go-redis fall back to RESP2. Pin RESP2 to keep these subtests' meaning.
 	rdb := srv.NewClientWithOption(&redis.Options{Protocol: 2})
 	defer func() { require.NoError(t, rdb.Close()) }()
@@ -95,7 +95,7 @@ func TestScripting(t *testing.T) {
 		defer func() { require.NoError(t, c.Close()) }()
 
 		require.NoError(t, c.WriteArgs("EVAL", "return redis.error_reply('ERR injected\\r\\n+INJECTED\\r\\n')", "0"))
-		// tideskv: Redis 7.2 maps each CR/LF to a space instead of deleting it (was "-ERR injected+INJECTED");
+		// larderkv: Redis 7.2 maps each CR/LF to a space instead of deleting it (was "-ERR injected+INJECTED");
 		// the point of the test is unchanged: one error line, no injected reply, PING still works.
 		c.MustMatch(t, `^-ERR injected\s+\+INJECTED\s*$`)
 
@@ -201,7 +201,7 @@ local foo = redis.pcall('incr',KEYS[1])
 return {type(foo),foo['err']}
 `, []string{"mykey"})
 		require.NoError(t, r.Err())
-		// tideskv: Redis 7.2 text (was "Invalid argument: value is not an integer or out of range")
+		// larderkv: Redis 7.2 text (was "Invalid argument: value is not an integer or out of range")
 		require.Equal(t, "[table ERR value is not an integer or out of range]", fmt.Sprintf("%v", r.Val()))
 	})
 
@@ -216,7 +216,7 @@ return {type(foo),foo == false}
 	})
 
 	t.Run("EVAL - Scripts can't run certain commands", func(t *testing.T) {
-		// tideskv: probe MULTI (noscript) instead of SHUTDOWN so that a regression cannot shut the test server down.
+		// larderkv: probe MULTI (noscript) instead of SHUTDOWN so that a regression cannot shut the test server down.
 		r := rdb.Eval(ctx, `return redis.pcall('multi')`, []string{})
 		require.ErrorContains(t, r.Err(), "not allowed")
 	})
@@ -235,7 +235,7 @@ return {type(foo),foo == false}
 
 	t.Run("EVAL - No arguments to redis.call/pcall is considered an error", func(t *testing.T) {
 		r := rdb.Eval(ctx, `return redis.call()`, []string{})
-		require.ErrorContains(t, r.Err(), "at least one argument") // tideskv: Redis 7.2 text
+		require.ErrorContains(t, r.Err(), "at least one argument") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("EVAL - redis.call variant raises a Lua error on Redis cmd error", func(t *testing.T) {
@@ -397,7 +397,7 @@ assert(bit.bor(1,2,4,8,16,32,64,128) == 255)
 		require.NoError(t, r2.Err())
 		r3 := rdb.ScriptExists(ctx, "a27e7e8a43702b7046d4f6a7ccf5b60cef6b9bd9", "a27e7e8a43702b7046d4f6a7ccf5b60cef6b9bda", r2.Val())
 		require.NoError(t, r3.Err())
-		// tideskv: Redis 7.2 reports scripts cached by EVAL too (Kvrocks only saw SCRIPT LOAD'ed ones: false)
+		// larderkv: Redis 7.2 reports scripts cached by EVAL too (Kvrocks only saw SCRIPT LOAD'ed ones: false)
 		require.Equal(t, []bool{true, false, true}, r3.Val())
 	})
 
@@ -425,7 +425,7 @@ assert(bit.bor(1,2,4,8,16,32,64,128) == 255)
 
 	t.Run("Globals protection setting an undeclared global variable", func(t *testing.T) {
 		r2 := rdb.Eval(ctx, `a=10`, []string{})
-		util.ErrorRegexp(t, r2.Err(), ".*Attempt to modify a readonly table.*") // tideskv: Redis 7.2 text (read-only globals table)
+		util.ErrorRegexp(t, r2.Err(), ".*Attempt to modify a readonly table.*") // larderkv: Redis 7.2 text (read-only globals table)
 	})
 
 	t.Run("Test an example script DECR_IF_GT", func(t *testing.T) {
@@ -477,7 +477,7 @@ math.randomseed(ARGV[1]); return tostring(math.random())
 		require.NoError(t, rdb.SAdd(ctx, "myset", "a", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "z", "aa", "aaa", "azz").Err())
 		r := rdb.Eval(ctx, `return redis.call('smembers',KEYS[1])`, []string{"myset"})
 		require.NoError(t, r.Err())
-		// tideskv: Redis 7.2 no longer orders random-command output inside scripts; sort on the client instead.
+		// larderkv: Redis 7.2 no longer orders random-command output inside scripts; sort on the client instead.
 		members, err := r.StringSlice()
 		require.NoError(t, err)
 		slices.Sort(members)
@@ -508,7 +508,7 @@ math.randomseed(ARGV[1]); return tostring(math.random())
 	t.Run("EVAL_RO - cannot run write commands", func(t *testing.T) {
 		require.NoError(t, rdb.Set(ctx, "foo", "bar", 0).Err())
 		r := rdb.Do(ctx, "EVAL_RO", `redis.call('del', KEYS[1]);`, "1", "foo")
-		// tideskv: Redis 7.2 text has no word between "ERR " and "Write" (was "ERR .* Write ...")
+		// larderkv: Redis 7.2 text has no word between "ERR " and "Write" (was "ERR .* Write ...")
 		util.ErrorRegexp(t, r.Err(), "ERR Write commands are not allowed from read-only scripts")
 	})
 
@@ -516,17 +516,17 @@ math.randomseed(ARGV[1]); return tostring(math.random())
 		require.NoError(t, rdb.Set(ctx, "foo", "bar", 0).Err())
 		// sha1 of `redis.call('del', KEYS[1]);`
 		r := rdb.Do(ctx, "EVALSHA_RO", "a1e63e1cd1bd1d5413851949332cfb9da4ee6dc0", "1", "foo")
-		// tideskv: Redis 7.2 text (see EVAL_RO above)
+		// larderkv: Redis 7.2 text (see EVAL_RO above)
 		util.ErrorRegexp(t, r.Err(), "ERR Write commands are not allowed from read-only scripts")
 	})
 
 	t.Run("EVAL - cannot use redis.setresp(3) if RESP3 is disabled", func(t *testing.T) {
-		t.Skip("tideskv: Kvrocks-only resp3-enabled config; Redis 7.2 always allows redis.setresp(3)")
+		t.Skip("larderkv: Kvrocks-only resp3-enabled config; Redis 7.2 always allows redis.setresp(3)")
 	})
 }
 
 func TestScriptingMasterSlave(t *testing.T) {
-	t.Skip("tideskv: the script cache is node-local; Redis 7.2.5 does not replicate SCRIPT LOAD either (checked live)")
+	t.Skip("larderkv: the script cache is node-local; Redis 7.2.5 does not replicate SCRIPT LOAD either (checked live)")
 }
 
 func TestScriptingWithRESP3(t *testing.T) {
@@ -565,15 +565,15 @@ func TestScriptingWithRESP3(t *testing.T) {
 	})
 
 	t.Run("EVAL - Redis protocol type bignumber conversion", func(t *testing.T) {
-		t.Skip("tideskv: DEBUG PROTOCOL is not implemented")
+		t.Skip("larderkv: DEBUG PROTOCOL is not implemented")
 	})
 
 	t.Run("EVAL - Redis protocol type boolean conversion", func(t *testing.T) {
-		t.Skip("tideskv: DEBUG PROTOCOL is not implemented")
+		t.Skip("larderkv: DEBUG PROTOCOL is not implemented")
 	})
 
 	t.Run("EVAL - Redis protocol type verbatim conversion", func(t *testing.T) {
-		t.Skip("tideskv: DEBUG PROTOCOL is not implemented")
+		t.Skip("larderkv: DEBUG PROTOCOL is not implemented")
 	})
 
 	t.Run("EVAL - lua redis.setresp function", func(t *testing.T) {
@@ -631,12 +631,12 @@ func TestEvalScriptFlags(t *testing.T) {
 		r = rdb.Do(ctx, "EVAL",
 			`#!lua flags=invalid-flag
 		return 'extract-flags'`, "0")
-		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // larderkv: Redis 7.2 text
 
 		r = rdb.Do(ctx, "EVAL",
 			`#!lua flags=no-writes,invalid-flag
 		return 'extract-flags'`, "0")
-		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // larderkv: Redis 7.2 text
 
 		r = rdb.Do(ctx, "EVAL",
 			`#!lua flags=no-writes no-cluster
@@ -646,7 +646,7 @@ func TestEvalScriptFlags(t *testing.T) {
 		r = rdb.Do(ctx, "EVAL",
 			`#!lua flags=no-writes flags=no-cluster
 		return 'extract-flags'`, "0")
-		// tideskv: Redis 7.2 does not reject a second flags= option; the flags are OR-ed (was "ERR Redundant flags in script shebang")
+		// larderkv: Redis 7.2 does not reject a second flags= option; the flags are OR-ed (was "ERR Redundant flags in script shebang")
 		require.NoError(t, r.Err())
 
 		r = rdb.Do(ctx, "EVAL",
@@ -684,12 +684,12 @@ func TestEvalScriptFlags(t *testing.T) {
 		r = rdb.Do(ctx, "SCRIPT", "LOAD",
 			`#!lua flags=invalid-flag
 		return 'extract-flags'`)
-		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // larderkv: Redis 7.2 text
 
 		r = rdb.Do(ctx, "SCRIPT", "LOAD",
 			`#!lua flags=no-writes,invalid-flag
 		return 'extract-flags'`)
-		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, r.Err(), "ERR Unexpected flag in script shebang: invalid-flag") // larderkv: Redis 7.2 text
 
 		r = rdb.Do(ctx, "SCRIPT", "LOAD",
 			`#!lua flags=no-writes no-cluster
@@ -699,7 +699,7 @@ func TestEvalScriptFlags(t *testing.T) {
 		r = rdb.Do(ctx, "SCRIPT", "LOAD",
 			`#!lua flags=no-writes flags=no-cluster
 		return 'extract-flags'`)
-		// tideskv: Redis 7.2 does not reject a second flags= option; the flags are OR-ed (was "ERR Redundant flags in script shebang")
+		// larderkv: Redis 7.2 does not reject a second flags= option; the flags are OR-ed (was "ERR Redundant flags in script shebang")
 		require.NoError(t, r.Err())
 
 		r = rdb.Do(ctx, "SCRIPT", "LOAD",
@@ -719,7 +719,7 @@ func TestEvalScriptFlags(t *testing.T) {
 	})
 
 	t.Run("no-writes", func(t *testing.T) {
-		// tideskv: Redis 7.2 text has no word between "ERR " and "Write" (was "ERR .* Write ..."), see below.
+		// larderkv: Redis 7.2 text has no word between "ERR " and "Write" (was "ERR .* Write ..."), see below.
 		r := rdb.Do(ctx, "EVAL",
 			`#!lua flags=no-writes
 		return redis.call('set', 'k1','v1');`, "0")
@@ -740,7 +740,7 @@ func TestEvalScriptFlags(t *testing.T) {
 		r = rdb.Do(ctx, "EVAL_RO",
 			`#!lua
 		return redis.call('set', 'k5','v5');`, "0")
-		// tideskv: Redis 7.2 refuses a write-flagged (shebang without no-writes) script up front under *_ro
+		// larderkv: Redis 7.2 refuses a write-flagged (shebang without no-writes) script up front under *_ro
 		util.ErrorRegexp(t, r.Err(), "ERR Can not execute a script with write flag using \\*_ro command")
 
 		r = rdb.Do(ctx, "EVAL_RO",
@@ -751,7 +751,7 @@ func TestEvalScriptFlags(t *testing.T) {
 }
 
 func TestLuaJITBytecodeDoS(t *testing.T) {
-	t.Skip("tideskv: LuaJIT only (TidesKV embeds PUC Lua 5.1); bytecode refusal is covered in scripting_extra_test.go")
+	t.Skip("larderkv: LuaJIT only (LarderKV embeds PUC Lua 5.1); bytecode refusal is covered in scripting_extra_test.go")
 }
 
 // TestScriptEvalDeeplyNestedTableReply is a regression test for a deeply
@@ -761,7 +761,7 @@ func TestScriptEvalDeeplyNestedTableReply(t *testing.T) {
 	defer srv.Close()
 
 	ctx := context.Background()
-	// tideskv: a RESP2 client. Under RESP3 go-redis builds a Go map from the "map key" payload and panics
+	// larderkv: a RESP2 client. Under RESP3 go-redis builds a Go map from the "map key" payload and panics
 	// hashing a slice key (a client limitation, the server reply is the same as Redis 7.2).
 	rdb := srv.NewClientWithOption(&redis.Options{Protocol: 2})
 	defer func() { require.NoError(t, rdb.Close()) }()
@@ -780,7 +780,7 @@ func TestScriptEvalDeeplyNestedTableReply(t *testing.T) {
 		"set entry":                   `local t={} for i=1,%d do t={t} end return {set={[t]=true}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			// tideskv: like Redis 7.2, "-ERR reached lua stack limit" is emitted as the innermost element
+			// larderkv: like Redis 7.2, "-ERR reached lua stack limit" is emitted as the innermost element
 			// of the nested array headers, not as a top-level error, so the client sees no top-level error
 			// (was require.Error + Contains). The test keeps its purpose: the server survives and the
 			// connection is still usable afterwards.

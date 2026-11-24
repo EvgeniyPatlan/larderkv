@@ -7,7 +7,7 @@
 #include "commands/registry.h"
 
 // The routing hook points of cluster mode (M7a D13-D16), between the commands layer and src/cluster/.
-namespace tideskv {
+namespace larderkv {
 
 class BlockedClient;
 class ServerServices;
@@ -45,4 +45,4 @@ std::optional<std::string> BlockedRedirect(const cluster::Topology& t, const clu
 // The M7a form: empty migration states.
 std::optional<std::string> BlockedRedirect(const cluster::Topology& t, const BlockedClient& c);
 
-}  // namespace tideskv
+}  // namespace larderkv

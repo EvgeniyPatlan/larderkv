@@ -9,7 +9,7 @@
 #include "exec/repl_log.h"
 #include "repl/full_sync_frames.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // What a master sends after +FULLRESYNC <replid> <seq> (M6b D4): the snapshot's LOAD frames, then
 // LOADEND <seq> <replog[seq]> <ops> (an empty record at seq 0).
@@ -51,4 +51,4 @@ inline SnapshotStream SnapshotFrames(ReplLog& log) {
   return s;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

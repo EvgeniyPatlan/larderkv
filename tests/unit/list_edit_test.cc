@@ -9,7 +9,7 @@
 #include "types/list_type.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Strings = std::vector<std::string>;
@@ -183,4 +183,4 @@ TEST_F(ListEditTest, PosRankCountMaxlen) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

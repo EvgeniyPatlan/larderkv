@@ -1,6 +1,6 @@
 {
  "configuration": {
-  "server": "tideskv-bench-tideskv-20261109T054904Z",
+  "server": "larderkv-bench-larderkv-20261109T054904Z",
   "port": 6379,
   "unix socket": null,
   "address family": "Unspecified",

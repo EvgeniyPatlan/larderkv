@@ -174,7 +174,7 @@ func sortedPairs(r Reply) ([]string, error) {
 	return out, nil
 }
 
-// DiffState lists up to 10 differing keys (sorted) as "key: tideskv=… kvrocks=…".
+// DiffState lists up to 10 differing keys (sorted) as "key: larderkv=… kvrocks=…".
 func DiffState(a, b map[string]string) []string {
 	seen := map[string]bool{}
 	var keys []string
@@ -194,7 +194,7 @@ func DiffState(a, b map[string]string) []string {
 		if aok && bok && av == bv {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s: tideskv=%s kvrocks=%s", k, show(av, aok), show(bv, bok)))
+		out = append(out, fmt.Sprintf("%s: larderkv=%s kvrocks=%s", k, show(av, aok), show(bv, bok)))
 		if len(out) == maxDiffLines {
 			break
 		}

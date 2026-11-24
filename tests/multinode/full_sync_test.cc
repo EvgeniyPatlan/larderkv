@@ -24,7 +24,7 @@
 // Every first sync here is forced (PF1): the replica writes a key as a standalone node (ForceFullSync), or
 // the master's log is trimmed past seq 1. A replica whose load was discarded retries with PSYNC ? 1, which
 // an untrimmed log answers +CONTINUE (CF-M6b-9): an empty keyspace plus the whole log converges as well.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -77,13 +77,13 @@ void ExpectDiscarded(TestServer& r, RespClient& rc) {
 // Crash point 1: the start txn (wipe + marker) committed, no chunk yet. The master's rdb-key-save-delay
 // holds the first chunk back far longer than the test runs.
 TEST(FullSync, ReplicaKill9BetweenTheStartTxnAndTheFirstChunkRestartsEmpty) {
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 2000, 10);
   if (HasFatalFailure()) return;
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "100000"}).str, "OK");  // 100 ms per key
-  TempDir dir("tideskv-l5-start");
-  TestServer r(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TempDir dir("larderkv-l5-start");
+  TestServer r(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   {
     auto rc = Client(r);
     ASSERT_TRUE(ForceFullSync(*rc));
@@ -105,12 +105,12 @@ TEST(FullSync, ReplicaKill9BetweenTheStartTxnAndTheFirstChunkRestartsEmpty) {
 // Crash point 2: a replica killed between chunks restarts with the partial keyspace discarded (never
 // served), then reloads and converges.
 TEST(FullSync, ReplicaKill9DuringLoadNeverServesAPartialKeyspace) {
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, kKeys, kValueBytes);
   if (HasFatalFailure()) return;
-  TempDir dir("tideskv-l5-fullsync");
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "200"}, .dir = dir.str()});
+  TempDir dir("larderkv-l5-fullsync");
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "200"}, .dir = dir.str()});
   {
     auto rc = Client(r);
     ASSERT_TRUE(ForceFullSync(*rc));
@@ -135,13 +135,13 @@ TEST(FullSync, ReplicaKill9DuringLoadNeverServesAPartialKeyspace) {
 // stays unread. The restart serves the complete keyspace and continues from S + 1.
 TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   constexpr int kSmall = 3000;  // one chunk of about 60 KB: 3000 keys x 2 ms of key-load-delay = 6 s
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, kSmall, 10);
   if (HasFatalFailure()) return;
   const std::string digest = Digest(*mc);
-  TempDir dir("tideskv-l5-end");
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "2000"}, .dir = dir.str()});
+  TempDir dir("larderkv-l5-end");
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "2000"}, .dir = dir.str()});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   Follow(r, m);
@@ -172,13 +172,13 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
 TEST(FullSync, MasterKill9DuringTransferThenConverges) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TempDir dir("tideskv-l5-master");
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = {"--sync-mode", "full"}, .dir = dir.str()});
+  TempDir dir("larderkv-l5-master");
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = {"--sync-mode", "full"}, .dir = dir.str()});
   auto mc = Client(m);
   Fill(*mc, kKeys, kValueBytes);
   if (HasFatalFailure()) return;
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "200"}).str, "OK");  // ~0.8 s per chunk
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   Follow(r, m);
@@ -205,16 +205,16 @@ TEST(FullSync, Kill9LoopOfAReplicaThatFullSyncsEachTime) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
   std::mt19937 rng(seed);
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = {"--repl-backlog-size", "1024"}});
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = {"--repl-backlog-size", "1024"}});
   auto mc = Client(m);
   Fill(*mc, 5000, 10);
   if (HasFatalFailure()) return;
   ASSERT_TRUE(
       WaitFor([&] { return InfoField(*mc, "replication", "repl_backlog_first_byte_offset") > 1; }, 10s));
-  TempDir dir("tideskv-l5-loop");
+  TempDir dir("larderkv-l5-loop");
   std::vector<std::string> args = ReplicaOfArgs(m);
   args.insert(args.end(), {"--key-load-delay", "100"});  // 5000 keys: about 0.5 s per load
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
   Workload load(m.port(), seed, 2);
   load.Start();
   for (int round = 0; round < 5; ++round) {
@@ -231,4 +231,4 @@ TEST(FullSync, Kill9LoopOfAReplicaThatFullSyncsEachTime) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

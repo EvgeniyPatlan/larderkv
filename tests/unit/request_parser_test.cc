@@ -5,7 +5,7 @@
 
 #include <algorithm>
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 namespace {
 
 using Commands = std::vector<std::vector<std::string>>;
@@ -182,4 +182,4 @@ RC_GTEST_PROP(RequestParserProp, ArbitrarySplitsYieldSameCommand, (std::vector<s
 }
 
 }  // namespace
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

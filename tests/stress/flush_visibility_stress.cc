@@ -18,7 +18,7 @@
 #include "support/temp_dir.h"
 #include "types/keyspace.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr int kKeys = 20;
@@ -27,7 +27,7 @@ const std::string kHi(1, '\x02');
 const std::string kOther(1, '\x03');  // keys outside the queried range
 
 int Iterations() {
-  const char* v = std::getenv("TIDESKV_STRESS_ITERS");
+  const char* v = std::getenv("LARDERKV_STRESS_ITERS");
   return v != nullptr ? std::atoi(v) : 60;
 }
 
@@ -152,4 +152,4 @@ TEST(FlushVisibilityStress, DeletedRangeStaysDeletedWhileCheckpointing) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

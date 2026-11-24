@@ -12,7 +12,7 @@
 
 // repl-backlog-lazy (the default): a master with no replica writes no replication log records; seqs still
 // advance, and the first PSYNC (or slot migration) activates the log with a baseline at the current seq.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -43,7 +43,7 @@ void Writes(RespClient& c, const std::string& prefix, int n) {
 }
 
 TEST(ReplicationLazyIT, ConfigGetShowsTheDefault) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = Client(s);
   const RespValue r = c->Command({"CONFIG", "GET", "repl-backlog-lazy"});
   ASSERT_EQ(r.elements.size(), 2u);
@@ -51,7 +51,7 @@ TEST(ReplicationLazyIT, ConfigGetShowsTheDefault) {
 }
 
 TEST(ReplicationLazyIT, TheFirstReplicaActivatesTheLogThenStreamsAndWaits) {
-  TestServer master(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
   auto m = Client(master);
   Writes(*m, "before", 50);
   const int64_t offset = InfoField(*m, "replication", "master_repl_offset");
@@ -59,7 +59,7 @@ TEST(ReplicationLazyIT, TheFirstReplicaActivatesTheLogThenStreamsAndWaits) {
   EXPECT_EQ(InfoField(*m, "replication", "repl_backlog_active"), 0);
   EXPECT_EQ(InfoField(*m, "replication", "repl_backlog_first_byte_offset"), offset + 1);
   EXPECT_EQ(InfoField(*m, "replication", "repl_backlog_histlen"), 0);
-  TestServer replica(TIDESKV_SERVER_BIN,
+  TestServer replica(LARDERKV_SERVER_BIN,
                      {.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())}});
   auto r = Client(replica);
   ASSERT_TRUE(Synced(*m, *r)) << replica.Stderr();
@@ -75,7 +75,7 @@ TEST(ReplicationLazyIT, TheFirstReplicaActivatesTheLogThenStreamsAndWaits) {
 }
 
 TEST(ReplicationLazyIT, ADormantMasterKeepsItsOffsetAcrossARestart) {
-  TestServer master(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
   auto m = Client(master);
   Writes(*m, "k", 30);
   const int64_t offset = InfoField(*m, "replication", "master_repl_offset");
@@ -92,10 +92,10 @@ TEST(ReplicationLazyIT, ADormantMasterKeepsItsOffsetAcrossARestart) {
 }
 
 TEST(ReplicationLazyIT, TheReplicaReattachesToARestartedMaster) {
-  TestServer master(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
   auto m = Client(master);
   Writes(*m, "a", 20);
-  TestServer replica(TIDESKV_SERVER_BIN,
+  TestServer replica(LARDERKV_SERVER_BIN,
                      {.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())}});
   auto r = Client(replica);
   ASSERT_TRUE(Synced(*m, *r)) << replica.Stderr();
@@ -111,7 +111,7 @@ TEST(ReplicationLazyIT, TheReplicaReattachesToARestartedMaster) {
 }
 
 TEST(ReplicationLazyIT, LazyNoKeepsTheLogActiveFromTheStart) {
-  TestServer master(TIDESKV_SERVER_BIN, {.extra_args = {"--repl-backlog-lazy", "no"}});
+  TestServer master(LARDERKV_SERVER_BIN, {.extra_args = {"--repl-backlog-lazy", "no"}});
   auto m = Client(master);
   Writes(*m, "k", 5);
   EXPECT_EQ(InfoField(*m, "replication", "repl_backlog_active"), 1);
@@ -124,8 +124,8 @@ TEST(ReplicationLazyIT, LazyNoKeepsTheLogActiveFromTheStart) {
 }
 
 TEST(ReplicationLazyIT, ASlotMigrationActivatesTheSourcesLog) {
-  TestServer a(TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
-  TestServer b(TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
+  TestServer a(LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
+  TestServer b(LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
   const auto line = [](char id, const TestServer& s, const std::string& slots) {
     return std::string(40, id) + " 127.0.0.1 " + std::to_string(s.port()) + " master - " + slots + "\n";
   };
@@ -150,4 +150,4 @@ TEST(ReplicationLazyIT, ASlotMigrationActivatesTheSourcesLog) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

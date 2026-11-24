@@ -20,7 +20,7 @@
 // batches' cum_bytes) and repl-backlog-ttl (seconds, from their timestamps). Trimming deletes the oldest
 // batches with one range delete per transaction (ReplLog::Trim) and, on a cadence, compacts the replog
 // CF so that seeks no longer step over the trimmed keys.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 inline constexpr uint64_t kNoReplicaNeeds = std::numeric_limits<uint64_t>::max();
 
@@ -124,4 +124,4 @@ class BacklogTrimmer {
   std::thread thread_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

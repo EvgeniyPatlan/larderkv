@@ -11,7 +11,7 @@
 #include "exec/engine.h"
 #include "repl/repl_state.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 // The replica side of one full synchronisation (M6b D4, D5): fed the frames that follow
 // +FULLRESYNC <replid> <seq>, it loads the master's snapshot through the Engine's load calls. Destroying
@@ -56,4 +56,4 @@ class FullSyncLoader {
   uint64_t loaded_bytes_ = 0;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

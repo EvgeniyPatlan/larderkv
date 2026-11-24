@@ -12,7 +12,7 @@
 #include "exec/recording_txn.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 
 using engine_internal::ModifiedBy;
 using engine_internal::ReentryCheck;
@@ -222,4 +222,4 @@ Result<std::unique_ptr<Engine::Batch>> Engine::BeginBatch() {
   return batch;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

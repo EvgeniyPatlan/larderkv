@@ -6,7 +6,7 @@
 #include "common/coding.h"
 #include "common/crc32c.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 std::vector<ReplOp> ThreeOps() {
@@ -165,4 +165,4 @@ RC_GTEST_PROP(ReplogCodec, RandomBatchesRoundTrip, ()) {
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

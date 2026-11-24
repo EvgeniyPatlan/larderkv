@@ -44,11 +44,11 @@ def _res(status="same", diffs=(), accepts=True):
 
 
 def case(family, name, tides, kv, ref_accepts=True):
-    return {"family": family, "case": name, "ref_accepts": ref_accepts, "results": {"tideskv": tides, "kvrocks": kv}}
+    return {"family": family, "case": name, "ref_accepts": ref_accepts, "results": {"larderkv": tides, "kvrocks": kv}}
 
 
 F1_MATRIX = {
-    "ref": "redis 7.2.5 at r:6379", "targets": ["tideskv", "kvrocks"],
+    "ref": "redis 7.2.5 at r:6379", "targets": ["larderkv", "kvrocks"],
     "cases": [
         case("strings", "c1", _res(), _res()),
         case("strings", "c2", _res(), _res("differs", [dif("GET a")])),
@@ -114,7 +114,7 @@ def with_hashes(doc):
 
 def u4(run, t_ops, k_ops, k_status="ok", k_doc=None):
     for rep in (1, 2):
-        for server, ops in (("tideskv", t_ops), ("kvrocks", k_ops)):
+        for server, ops in (("larderkv", t_ops), ("kvrocks", k_ops)):
             run.cell("U4", server, rep, "mix", k_doc if (server == "kvrocks" and k_doc) else with_hashes(memtier(ops + rep)),
                      status=k_status if server == "kvrocks" else "ok")
             run.done("U4", server, rep)
@@ -138,18 +138,18 @@ class ReportTest(unittest.TestCase):
     def test_low_hit_rate_is_err_for_u1(self):
         run = Run(self)
         for rep in (1, 2):
-            run.cell("U1", "tideskv", rep, "closed-gauss", memtier(1000, misses=0.5))
+            run.cell("U1", "larderkv", rep, "closed-gauss", memtier(1000, misses=0.5))
             run.cell("U1", "kvrocks", rep, "closed-gauss", memtier(900))
-            run.done("U1", "tideskv", rep); run.done("U1", "kvrocks", rep)
+            run.done("U1", "larderkv", rep); run.done("U1", "kvrocks", rep)
         s, _ = run.report()
-        self.assertIn("hit rate", " ".join(entry(s, "U1", "closed-gauss_ops")["configs"]["tideskv"]["errors"]))
+        self.assertIn("hit rate", " ".join(entry(s, "U1", "closed-gauss_ops")["configs"]["larderkv"]["errors"]))
 
     def test_client_bound_caveat(self):
         run = Run(self)
         for rep in (1, 2):
-            run.cell("U4", "tideskv", rep, "mix", memtier(1000), client_cpu=7 * 100)  # 700% of 8 CPUs = 87.5%
+            run.cell("U4", "larderkv", rep, "mix", memtier(1000), client_cpu=7 * 100)  # 700% of 8 CPUs = 87.5%
             run.cell("U4", "kvrocks", rep, "mix", memtier(500), client_cpu=100)
-            run.done("U4", "tideskv", rep); run.done("U4", "kvrocks", rep)
+            run.done("U4", "larderkv", rep); run.done("U4", "kvrocks", rep)
         s, text = run.report()
         e = entry(s, "U4", "mix_ops")
         self.assertEqual(e["verdict"]["label"], "no verdict")
@@ -159,13 +159,13 @@ class ReportTest(unittest.TestCase):
     def test_under_target_withholds_latency_only(self):
         run = Run(self)
         for rep in (1, 2):
-            run.cell("U1", "tideskv", rep, "open50", memtier(4000, p99=1.0, rate=100, clients=10, threads=2))  # target 2000
+            run.cell("U1", "larderkv", rep, "open50", memtier(4000, p99=1.0, rate=100, clients=10, threads=2))  # target 2000
             run.cell("U1", "kvrocks", rep, "open50", memtier(1800, p99=9.0, rate=100, clients=10, threads=2))  # 90% of 2000
             run.cell("U1", "kvrocks", rep, "open25", memtier(1000, p99=9.0, rate=50, clients=10, threads=2))
-            run.cell("U1", "tideskv", rep, "open25", memtier(1000, p99=1.0, rate=50, clients=10, threads=2))
-            run.done("U1", "tideskv", rep); run.done("U1", "kvrocks", rep)
+            run.cell("U1", "larderkv", rep, "open25", memtier(1000, p99=1.0, rate=50, clients=10, threads=2))
+            run.done("U1", "larderkv", rep); run.done("U1", "kvrocks", rep)
         s, text = run.report()
-        self.assertEqual(entry(s, "U1", "open25_p99")["verdict"]["label"], "TidesKV better")
+        self.assertEqual(entry(s, "U1", "open25_p99")["verdict"]["label"], "LarderKV better")
         e = entry(s, "U1", "open50_p99")
         self.assertEqual(e["verdict"]["label"], "no verdict")
         self.assertIn("under target", e["verdict"]["note"])
@@ -174,8 +174,8 @@ class ReportTest(unittest.TestCase):
         run = Run(self)
         u4(run, 1000, 500)
         for rep in (1, 2):
-            run.cell("U6", "tideskv", rep, "c64", memtier(10, sets=100, gets=0)); run.cell("U6", "kvrocks", rep, "c64", memtier(9, sets=100, gets=0))
-            run.done("U6", "tideskv", rep); run.done("U6", "kvrocks", rep)
+            run.cell("U6", "larderkv", rep, "c64", memtier(10, sets=100, gets=0)); run.cell("U6", "kvrocks", rep, "c64", memtier(9, sets=100, gets=0))
+            run.done("U6", "larderkv", rep); run.done("U6", "kvrocks", rep)
         with tempfile.TemporaryDirectory() as empty, mock.patch.object(uc_report, "HERE", empty):  # no f2_operations.md anywhere
             s, text = run.report()
         rows = [l for l in text.split("## Summary")[1].split("## Pros")[0].splitlines() if l.startswith("| U")]
@@ -194,9 +194,9 @@ class ReportTest(unittest.TestCase):
         run = Run(self)
         for rep in (1, 2):
             for sz, t, k, b in (("v4k", 2000, 1000, 1200), ("v16k", 2000, 800, 1500)):
-                run.cell("U5", "tideskv", rep, sz, memtier(t)); run.cell("U5", "kvrocks", rep, sz, memtier(k))
+                run.cell("U5", "larderkv", rep, sz, memtier(t)); run.cell("U5", "kvrocks", rep, sz, memtier(k))
                 run.cell("U5", "kvrocks-blob", rep, sz, memtier(b))
-            for srv in ("tideskv", "kvrocks", "kvrocks-blob"):
+            for srv in ("larderkv", "kvrocks", "kvrocks-blob"):
                 run.done("U5", srv, rep)
         s, text = run.report()
         self.assertEqual(entry(s, "U5", "v16k_ops")["vs"], "kvrocks-blob")
@@ -206,7 +206,7 @@ class ReportTest(unittest.TestCase):
     def test_kvrocks_config_with_errors_is_shown(self):
         run = Run(self)
         for rep in (1, 2):
-            for srv, ops in (("tideskv", 2000), ("kvrocks", 1000), ("kvrocks-blob", 1500)):
+            for srv, ops in (("larderkv", 2000), ("kvrocks", 1000), ("kvrocks-blob", 1500)):
                 run.cell("U5", srv, rep, "v4k", memtier(ops), status="memtier exited 1" if srv == "kvrocks-blob" else "ok")
                 run.done("U5", srv, rep, "cell v4k failed" if srv == "kvrocks-blob" else "ok")
         s, text = run.report()
@@ -228,9 +228,9 @@ class ReportTest(unittest.TestCase):
         u4(run, 2000, 1000)
         _, text = run.report()
         section = text.split("## Pros and cons")[1].split("## Per-case")[0]
-        item = "TidesKV: mix ops/s (U4)"
+        item = "LarderKV: mix ops/s (U4)"
         self.assertEqual(section.count(item), 2)
-        pros = section.split("**TidesKV pros**")[1].split("**TidesKV cons**")[0]
+        pros = section.split("**LarderKV pros**")[1].split("**LarderKV cons**")[0]
         cons = section.split("**Kvrocks cons**")[1].split("**Even")[0]
         self.assertIn(item, pros)
         self.assertIn(item, cons)
@@ -251,7 +251,7 @@ class ReportTest(unittest.TestCase):
     def test_wal_archive_excluded(self):
         run = Run(self)
         for rep in (1, 2):
-            for srv, total, wal in (("tideskv", 1000, 0), ("kvrocks", 5000, 3000)):
+            for srv, total, wal in (("larderkv", 1000, 0), ("kvrocks", 5000, 3000)):
                 run.du("U2", srv, rep, "du-end", total, wal)
                 run.write("U2/%s/rep%d/du.csv" % (srv, rep), "epoch_s,bytes,wal_archive_bytes\n1,%d,%d\n" % (total, wal))
                 run.write("U2/%s/rep%d/dbsize-end" % (srv, rep), "unverified")
@@ -264,9 +264,9 @@ class ReportTest(unittest.TestCase):
 
     def test_u2_live_estimate_labelled(self):
         run = Run(self)
-        run.du("U2", "tideskv", 1, "du-end", 4096, 0)
-        run.write("U2/tideskv/rep1/dbsize-end", "100"); run.write("U2/tideskv/rep1/value-size", "1024")
-        self.assertEqual(uc_cells.u2_end_state(run.path("U2", "tideskv", "rep1"))["live_estimate"], 102400)
+        run.du("U2", "larderkv", 1, "du-end", 4096, 0)
+        run.write("U2/larderkv/rep1/dbsize-end", "100"); run.write("U2/larderkv/rep1/value-size", "1024")
+        self.assertEqual(uc_cells.u2_end_state(run.path("U2", "larderkv", "rep1"))["live_estimate"], 102400)
 
     def test_windows_over_10x(self):
         series = {str(i): {"Count": 10, "p99.90": 1.0} for i in range(60)}
@@ -279,7 +279,7 @@ class ReportTest(unittest.TestCase):
 
     def test_u7_point_metrics(self):
         run = Run(self, reps=1)
-        for srv, lost in (("tideskv", 0), ("kvrocks", 3)):
+        for srv, lost in (("larderkv", 0), ("kvrocks", 3)):
             for pt in ("term-5", "kill-5"):
                 d = "U7/%s/rep1/%s/" % (srv, pt)
                 run.write(d + "verify.json", json.dumps({"acked": 10, "lost": lost, "corrupt": 0}))
@@ -293,7 +293,7 @@ class ReportTest(unittest.TestCase):
 
     def test_u8_per_rep_layout_and_wal(self):
         run = Run(self, reps=1)
-        for srv, total, wal in (("tideskv", 1000, 0), ("kvrocks", 9000, 8000)):
+        for srv, total, wal in (("larderkv", 1000, 0), ("kvrocks", 9000, 8000)):
             doc = {"du_after_load": {"bytes": total, "wal_archive_bytes": wal}, "load_ops_per_s": 5, "settle_load_s": 5,
                    "settle_load_capped": False, "du_after_age": None, "kvrocks_after_compact": None}
             run.write("U8/%s/rep1/summary.json" % srv, json.dumps(doc))
@@ -305,7 +305,7 @@ class ReportTest(unittest.TestCase):
         run = Run(self)
         u4(run, 1000, 500)
         run.write("F1/matrix.json", json.dumps(F1_MATRIX))
-        run.write("f2_operations.md", "| Topic | TidesKV |\n|---|---|\n| backup | x |")
+        run.write("f2_operations.md", "| Topic | LarderKV |\n|---|---|\n| backup | x |")
         _, text = run.report()
         self.assertNotIn("F1 not run", text)
         self.assertIn("| backup | x |", text)
@@ -339,20 +339,20 @@ class ReportTest(unittest.TestCase):
             _, text = run.report()
             pros = text.split("## Pros and cons")[1].split("## Per-case")[0]
             part = lambda a, b: pros.split("**%s**" % a)[1].split("**%s**" % b)[0]
-            tp, tc, kp, kc = part("TidesKV pros", "TidesKV cons"), part("TidesKV cons", "Kvrocks pros"), \
+            tp, tc, kp, kc = part("LarderKV pros", "LarderKV cons"), part("LarderKV cons", "Kvrocks pros"), \
                 part("Kvrocks pros", "Kvrocks cons"), pros.split("**Kvrocks cons**")[1].split("**Even")[0]
-            self.assertIn("F1 hash: TidesKV matches Redis 7.2 on all 1 cases; Kvrocks has 1 undocumented case(s)", tp)
-            self.assertIn("F1 set: Kvrocks matches Redis 7.2 on all 1 cases; TidesKV has 1 undocumented case(s)", kp)
-            self.assertIn("F1 type: TidesKV has Streams, Kvrocks does not", tp)
-            self.assertIn("F1 type: Kvrocks has JSON, TidesKV does not", kp)
+            self.assertIn("F1 hash: LarderKV matches Redis 7.2 on all 1 cases; Kvrocks has 1 undocumented case(s)", tp)
+            self.assertIn("F1 set: Kvrocks matches Redis 7.2 on all 1 cases; LarderKV has 1 undocumented case(s)", kp)
+            self.assertIn("F1 type: LarderKV has Streams, Kvrocks does not", tp)
+            self.assertIn("F1 type: Kvrocks has JSON, LarderKV does not", kp)
             # one item per root cause: WRONGTYPE replaced by ERR in two families is one Kvrocks con
             wrong = [x for x in kc.splitlines() if "error WRONGTYPE replaced by error ERR" in x]
             self.assertEqual(len(wrong), 1)
             self.assertIn("hash, list", wrong[0])
             self.assertIn("HGET, LPUSH", wrong[0])
-            # the TidesKV gaps that the other side does not have are cons too, grouped as one cause
-            self.assertTrue(any("TidesKV refuses commands Redis 7.2 accepts" in x and "TOUCH, DUMP" in x for x in tc.splitlines()), tc)
-            # a documented-missing type is no family pro for TidesKV, while Kvrocks' undocumented geo difference is a con
+            # the LarderKV gaps that the other side does not have are cons too, grouped as one cause
+            self.assertTrue(any("LarderKV refuses commands Redis 7.2 accepts" in x and "TOUCH, DUMP" in x for x in tc.splitlines()), tc)
+            # a documented-missing type is no family pro for LarderKV, while Kvrocks' undocumented geo difference is a con
             self.assertNotIn("F1 geo:", tp)
             self.assertTrue(any("GEODIST" in x and "geo" in x for x in kc.splitlines()))
             self.assertTrue(any("CONFIG SET" in x for x in tc.splitlines()), tc)  # container commands keep their subcommand
@@ -364,22 +364,22 @@ class ReportTest(unittest.TestCase):
         m = json.loads(json.dumps(F1_MATRIX))
         m["cases"].append(case("tracking", "client tracking", _res("unsupported", [dif("CLIENT TRACKING ON", "unsupported", doc=DOC)]),
                                _res("unsupported", [dif("CLIENT TRACKING ON", "unsupported")])))
-        m["cases"][-1]["results"]["tideskv"], m["cases"][-1]["results"]["kvrocks"] = (
+        m["cases"][-1]["results"]["larderkv"], m["cases"][-1]["results"]["kvrocks"] = (
             _res("unsupported", [dif("CLIENT TRACKING ON", "unsupported")]),
             _res("unsupported", [dif("CLIENT TRACKING ON", "unsupported", doc=DOC)]))
         items = uc_report_text.f1_items(m)
         self.assertFalse([x for x in items["kvrocks_pros"] if "tracking" in x])  # Kvrocks documents the gap, it is no pro
-        self.assertTrue([x for x in items["tideskv_cons"] if "CLIENT TRACKING" in x])  # TidesKV's undocumented gap stays a con
+        self.assertTrue([x for x in items["larderkv_cons"] if "CLIENT TRACKING" in x])  # LarderKV's undocumented gap stays a con
 
     def test_f1_items_are_symmetric(self):
-        swap = {"tideskv": "kvrocks", "kvrocks": "tideskv"}
+        swap = {"larderkv": "kvrocks", "kvrocks": "larderkv"}
         flipped = json.loads(json.dumps(F1_MATRIX))
         for c in flipped["cases"]:
             c["results"] = {swap[k]: v for k, v in c["results"].items()}
         a, b = uc_report_text.f1_items(F1_MATRIX), uc_report_text.f1_items(flipped)
         for key in ("pros", "cons"):
-            self.assertEqual(sorted(x.replace("TidesKV", "A").replace("Kvrocks", "B") for x in a["tideskv_" + key]),
-                             sorted(x.replace("Kvrocks", "A").replace("TidesKV", "B") for x in b["kvrocks_" + key]))
+            self.assertEqual(sorted(x.replace("LarderKV", "A").replace("Kvrocks", "B") for x in a["larderkv_" + key]),
+                             sorted(x.replace("Kvrocks", "A").replace("LarderKV", "B") for x in b["kvrocks_" + key]))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(MetaCodec, StringRoundTripIsBinarySafe) {
@@ -109,9 +109,9 @@ TEST(MetaCodec, PeeksAndRewritesACollectionsOidAndLeavesStringsAlone) {  // M7b 
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(MetaCodec, MetaIsSpecialMatchesDecode) {
@@ -133,4 +133,4 @@ TEST(MetaCodec, MetaIsSpecialMatchesDecode) {
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

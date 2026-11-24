@@ -9,7 +9,7 @@
 #include "cluster/cluster_errors.h"
 #include "migrate/migration_service.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using cluster::SlotRange;
@@ -132,4 +132,4 @@ Status MigrationService::ResetCluster(const std::function<Status()>& reset) {
   return st;
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/set/set_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/set/set_test.go; changes are marked "larderkv:".
 
 package set
 
@@ -28,7 +28,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func CreateSet(t *testing.T, rdb *redis.Client, ctx context.Context, key string, entries []interface{}) {
@@ -57,7 +57,7 @@ func GetArrayUnion(arrays ...[]string) []string {
 	return result
 }
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no TidesKV equivalent;
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no LarderKV equivalent;
 // the suite runs once with default configs.
 func TestSet(t *testing.T) {
 	setTests(t, util.KvrocksServerConfigs{})
@@ -454,16 +454,16 @@ func setTests(t *testing.T, configs util.KvrocksServerConfigs) {
 
 		// numkey should be a positive integer.
 		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "3.5", "set1").Err(), "numkeys should be greater than 0")
-		// tideskv: Redis 7.2 reports numkeys 3.5 as "numkeys should be greater than 0"
-		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "-1", "set1").Err(), "numkeys should be greater than 0") // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "0", "set1").Err(), "numkeys should be greater than 0")  // tideskv: Redis 7.2 text
+		// larderkv: Redis 7.2 reports numkeys 3.5 as "numkeys should be greater than 0"
+		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "-1", "set1").Err(), "numkeys should be greater than 0") // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "0", "set1").Err(), "numkeys should be greater than 0")  // larderkv: Redis 7.2 text
 
-		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "1", "set1", "set2").Err(), "syntax error")               // tideskv: Redis 7.2 gives ERR syntax error for surplus keys
-		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "1", "set1", "set2", "LIMIT", "2").Err(), "syntax error") // tideskv: Redis 7.2 gives ERR syntax error for surplus keys
+		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "1", "set1", "set2").Err(), "syntax error")               // larderkv: Redis 7.2 gives ERR syntax error for surplus keys
+		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "1", "set1", "set2", "LIMIT", "2").Err(), "syntax error") // larderkv: Redis 7.2 gives ERR syntax error for surplus keys
 
 		// The limit argument should be a positive integer.
 		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "2", "set1", "set2", "LIMIT", "-1").Err(), "can't be negative")
-		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "2", "set1", "set2", "LIMIT", "1.5").Err(), "can't be negative") // tideskv: Redis 7.2 reports a non-integer LIMIT as "LIMIT can't be negative"
+		require.ErrorContains(t, rdb.Do(ctx, "sintercard", "2", "set1", "set2", "LIMIT", "1.5").Err(), "can't be negative") // larderkv: Redis 7.2 reports a non-integer LIMIT as "LIMIT can't be negative"
 	})
 
 	t.Run("SINTERCARD should return zero with empty sets", func(t *testing.T) {
@@ -629,13 +629,13 @@ func setTests(t *testing.T, configs util.KvrocksServerConfigs) {
 
 	t.Run("SPOP with <count> not integer", func(t *testing.T) {
 		CreateSet(t, rdb, ctx, "myset", []interface{}{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
-		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", 3.5).Err(), "value is out of range, must be positive")  // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", -5.5).Err(), "value is out of range, must be positive") // tideskv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", 3.5).Err(), "value is out of range, must be positive")  // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", -5.5).Err(), "value is out of range, must be positive") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("SPOP with <count> not positive", func(t *testing.T) {
 		CreateSet(t, rdb, ctx, "myset", []interface{}{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
-		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", -5.5).Err(), "value is out of range, must be positive") // tideskv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", -5.5).Err(), "value is out of range, must be positive") // larderkv: Redis 7.2 text
 		require.ErrorContains(t, rdb.SPopN(ctx, "myset", -2).Err(), "must be positive")
 
 		// 0 is an exception, although it is not a positive number, it will not return error, just like redis
@@ -649,7 +649,7 @@ func setTests(t *testing.T, configs util.KvrocksServerConfigs) {
 		require.ErrorContains(t, rdb.Do(ctx, "spop").Err(), "wrong number of arguments")
 		require.NoError(t, rdb.Do(ctx, "spop", "myset").Err())
 		require.NoError(t, rdb.Do(ctx, "spop", "myset", 1).Err())
-		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", 1, 1).Err(), "syntax error") // tideskv: Redis 7.2 gives ERR syntax error for surplus args
+		require.ErrorContains(t, rdb.Do(ctx, "spop", "myset", 1, 1).Err(), "syntax error") // larderkv: Redis 7.2 gives ERR syntax error for surplus args
 	})
 
 	t.Run("SRANDMEMBER result type depends on count", func(t *testing.T) {
@@ -674,7 +674,7 @@ func setTests(t *testing.T, configs util.KvrocksServerConfigs) {
 		require.ErrorContains(t, rdb.Do(ctx, "srandmember").Err(), "wrong number of arguments")
 		require.NoError(t, rdb.Do(ctx, "srandmember", "myset").Err())
 		require.NoError(t, rdb.Do(ctx, "srandmember", "myset", 1).Err())
-		require.ErrorContains(t, rdb.Do(ctx, "srandmember", "myset", 1, 1).Err(), "syntax error") // tideskv: Redis 7.2 gives ERR syntax error for surplus args
+		require.ErrorContains(t, rdb.Do(ctx, "srandmember", "myset", 1, 1).Err(), "syntax error") // larderkv: Redis 7.2 gives ERR syntax error for surplus args
 	})
 
 	SetupMove := func() {

@@ -34,7 +34,7 @@
 // never held while calling the Engine, while blocked on a socket, or while joining a thread. role_mu_
 // serialises role changes (and Shutdown's stop of the client); it is held across those joins, so nothing
 // a joined thread does may take it.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 class ReplicationManager final : public Replication {
  public:
@@ -70,7 +70,7 @@ class ReplicationManager final : public Replication {
     uint64_t sync_partial_err = 0;  // FULLRESYNC to a request that named a replid
     uint64_t connected_replicas = 0;
   };
-  using ReplicaInfo = tideskv::ReplicaInfo;
+  using ReplicaInfo = larderkv::ReplicaInfo;
 
   // Two constructors rather than a defaulted Options: GCC cannot default-construct a nested aggregate
   // with member initializers inside its enclosing class.
@@ -206,4 +206,4 @@ class ReplicationManager final : public Replication {
   std::thread tick_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

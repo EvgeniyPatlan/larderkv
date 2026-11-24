@@ -6,7 +6,7 @@
 #include "support/command_harness.h"
 #include "types/object_store.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::string Hex(const std::string& reply) { return reply.substr(5, 40); }  // "*4\r\n+" then the hex
@@ -56,4 +56,4 @@ TEST(DebugDigestIndex, IsAvailableWhileLoadingAndListedInHelp) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

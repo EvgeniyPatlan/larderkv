@@ -7,7 +7,7 @@ import os
 
 import report as base
 
-SERVERS = ("tideskv", "kvrocks", "kvrocks-blob")
+SERVERS = ("larderkv", "kvrocks", "kvrocks-blob")
 PHASES = ("R1", "R4", "R32", "R32w16", "M32")
 VALUE_SIZE = 262144
 CLIENT_BOUND_PCT = 85.0
@@ -432,9 +432,9 @@ def _fio_lines(meta, fio):
 
 def render(meta, cells, fio, disks, configs, run_dir=None):
     m = lambda k: meta.get(k, "?")
-    out = ["# TidesKV vs Kvrocks: W7 large values", "",
-           "TidesKV `%s`, `%s`, `%s`; size `%s`; server cpus `%s`, memory `%s`; client cpus `%s`; host %s; %s." % (
-               m("tideskv_sha"), m("kvrocks_image"), m("memtier_image"), m("size"), m("server_cpus"),
+    out = ["# LarderKV vs Kvrocks: W7 large values", "",
+           "LarderKV `%s`, `%s`, `%s`; size `%s`; server cpus `%s`, memory `%s`; client cpus `%s`; host %s; %s." % (
+               m("larderkv_sha"), m("kvrocks_image"), m("memtier_image"), m("size"), m("server_cpus"),
                m("server_mem"), m("client_cpus"), m("host"), m("started_utc")), ""]
     out += _header(meta)
     tables, notes = _tables(cells)
@@ -480,7 +480,7 @@ def render(meta, cells, fio, disks, configs, run_dir=None):
 
 
 def is_large(meta, run_dir):
-    return str(meta.get("size", "")).startswith("large") or os.path.isdir(os.path.join(run_dir, "tideskv", "large"))
+    return str(meta.get("size", "")).startswith("large") or os.path.isdir(os.path.join(run_dir, "larderkv", "large"))
 
 
 def load_extras(run_dir, disks, configs):

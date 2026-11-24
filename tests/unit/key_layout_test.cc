@@ -8,7 +8,7 @@
 #include "encoding/object_codec.h"
 
 // The slotless key layout (design 2026-10-20): the same keys as the slotted layout without the slot bytes.
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 TEST(KeyLayout, ScopedLayoutRestoresThePreviousOne) {
@@ -153,4 +153,4 @@ TEST(SlottedCodec, ObjectPrefixKeepsElevenBytes) {
 }
 
 }  // namespace
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

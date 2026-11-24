@@ -6,7 +6,7 @@
 #include "exec/thread_commit_seq.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 // M7a D24: a thread keeps t_last_commit_seq across ReplLogs (an earlier test on this thread, or a node
@@ -153,4 +153,4 @@ TEST(WaitCmd, ServedBlockedCommandCarriesItsSeqToWait) {  // Review Focus #5
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

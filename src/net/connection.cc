@@ -8,7 +8,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv::net {
+namespace larderkv::net {
 
 Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
                        std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
@@ -244,4 +244,4 @@ void Connection::Close() {
   socket_.close(ignored);
 }
 
-}  // namespace tideskv::net
+}  // namespace larderkv::net

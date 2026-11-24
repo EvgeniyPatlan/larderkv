@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(Gate, SharedHoldersOverlap) {
@@ -111,4 +111,4 @@ TEST(Gate, TryLockSharedFailsWhileAWriterHoldsOrWaits) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

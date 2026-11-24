@@ -4,7 +4,7 @@
 
 #include "common/sha1.h"
 
-namespace tideskv {
+namespace larderkv {
 
 std::string Sha1Hex(std::string_view data) {
   const Sha1Digest digest = Sha1(data);
@@ -17,4 +17,4 @@ std::string Sha1Hex(std::string_view data) {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

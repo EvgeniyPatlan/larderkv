@@ -10,7 +10,7 @@
 // A blocking RESP request / single-line reply over a socket someone else owns (M6a D8; M7b D3): the replica's
 // handshake and the slot migrator's session. Bytes read past a reply line stay in *in for the owner (the
 // replication stream that follows +CONTINUE).
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 class RespConn {
  public:
@@ -30,4 +30,4 @@ class RespConn {
   std::chrono::milliseconds timeout_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

@@ -10,7 +10,7 @@ extern "C" {
 #include "fpconv_dtoa.h"
 }
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Type = resp::ReplyNode::Type;
@@ -326,4 +326,4 @@ std::optional<std::vector<std::string>> ArgsToArgv(lua_State* L, std::string* er
   return argv;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

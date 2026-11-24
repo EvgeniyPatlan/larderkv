@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace tideskv {
+namespace larderkv {
 
 // Redis's rand.c: a drand48-compatible stream (BSD-3, Salvatore Sanfilippo), process-global and
 // never reseeded per script, so math.random matches Redis (M5b H9). Not thread-safe: callers
@@ -13,4 +13,4 @@ void RedisSrand48(int32_t seed);
 // Restores drand48's initial state, as in a fresh process (tests only).
 void RedisRand48ResetForTests();
 
-}  // namespace tideskv
+}  // namespace larderkv

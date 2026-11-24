@@ -4,7 +4,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 const std::string kQueued = "+QUEUED\r\n";
@@ -396,4 +396,4 @@ TEST(MultiUnblock, UnknownClientIsZero) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

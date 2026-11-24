@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include <rapidcheck/gtest.h>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(Crc16, StandardCheckValue) { EXPECT_EQ(Crc16("123456789"), 0x31C3); }
@@ -35,4 +35,4 @@ TEST(KeySlot, BinarySafe) {
 RC_GTEST_PROP(KeySlotProp, AlwaysInRange, (std::string key)) { RC_ASSERT(KeySlot(key) < kSlotCount); }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

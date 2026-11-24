@@ -1,6 +1,6 @@
-// Package controller drives a TidesKV cluster with apache/kvrocks-controller 1.3.0 (M7a D26): topology
+// Package controller drives a LarderKV cluster with apache/kvrocks-controller 1.3.0 (M7a D26): topology
 // pushes (SETNODEID + SETNODES), the controller's CLUSTER INFO / CLUSTER NODES parsers, and both failovers.
-// scripts/docker-ci.sh starts the controller (etcd storage) and sets TIDESKV_CONTROLLER_ADDR.
+// scripts/docker-ci.sh starts the controller (etcd storage) and sets LARDERKV_CONTROLLER_ADDR.
 package controller
 
 import (
@@ -20,7 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util"
+	"larderkv.local/compat/util"
 )
 
 type apiResponse struct {
@@ -125,21 +125,21 @@ func nodesString(t *testing.T, c ctlCluster) string {
 	return b.String()
 }
 
-func TestControllerDrivesATidesKVCluster(t *testing.T) {
-	addr := os.Getenv("TIDESKV_CONTROLLER_ADDR")
+func TestControllerDrivesALarderKVCluster(t *testing.T) {
+	addr := os.Getenv("LARDERKV_CONTROLLER_ADDR")
 	if addr == "" {
-		if os.Getenv("TIDESKV_CONTROLLER_REQUIRED") == "1" {
-			t.Fatal("TIDESKV_CONTROLLER_REQUIRED=1 but TIDESKV_CONTROLLER_ADDR is not set")
+		if os.Getenv("LARDERKV_CONTROLLER_REQUIRED") == "1" {
+			t.Fatal("LARDERKV_CONTROLLER_REQUIRED=1 but LARDERKV_CONTROLLER_ADDR is not set")
 		}
-		t.Skip("tideskv: no kvrocks-controller (set TIDESKV_CONTROLLER_ADDR; scripts/docker-ci.sh compat starts one)")
+		t.Skip("larderkv: no kvrocks-controller (set LARDERKV_CONTROLLER_ADDR; scripts/docker-ci.sh compat starts one)")
 	}
-	host := os.Getenv("TIDESKV_CONTROLLER_NODE_HOST")
+	host := os.Getenv("LARDERKV_CONTROLLER_NODE_HOST")
 	if host == "" {
 		host = "127.0.0.1"
 	}
 	ctx := context.Background()
 	ctl := &controller{t: t, base: "http://" + addr, http: &http.Client{Timeout: 10 * time.Second}}
-	ns := fmt.Sprintf("tideskv-%d", time.Now().UnixNano())
+	ns := fmt.Sprintf("larderkv-%d", time.Now().UnixNano())
 	require.Eventually(t, func() bool { // the controller elects itself leader through etcd first
 		code, _ := ctl.do(http.MethodPost, "/api/v1/namespaces", map[string]string{"namespace": ns})
 		return code == http.StatusCreated || code == http.StatusConflict
@@ -272,7 +272,7 @@ func TestControllerDrivesATidesKVCluster(t *testing.T) {
 		require.True(t, ownsSlot(ctl.cluster(ns).Shards[1].SlotRanges, 101))
 		require.Eventually(t, func() bool { return source.Do(ctx, "CLUSTERX", "VERSION").Val() == want },
 			30*time.Second, 200*time.Millisecond)
-		// tideskv: a slot lost without a migration keeps its data, as Kvrocks; CLUSTERX FLUSHSLOTS removes it
+		// larderkv: a slot lost without a migration keeps its data, as Kvrocks; CLUSTERX FLUSHSLOTS removes it
 		require.EqualValues(t, 1, source.Do(ctx, "CLUSTER", "COUNTKEYSINSLOT", 101).Val())
 		cc.ReloadState(ctx)
 		require.ErrorIs(t, cc.Get(ctx, key).Err(), redis.Nil)

@@ -13,7 +13,7 @@
 #include "types/zset_type.h"
 
 // Sorted-set removals and random picks (redis72-zset.md §2, §4, §6).
-namespace tideskv {
+namespace larderkv {
 
 // Redis's zset-max-listpack-entries / -value defaults: below both, Redis keeps a "small" zset whose ZSCAN
 // returns everything at once in score order (M4 plan F2).
@@ -46,4 +46,4 @@ Result<std::optional<std::string>> ZsetRandomMember(ReadView& view, uint8_t db, 
 Result<std::vector<ScoreMember>> ZsetRandomMembers(ReadView& view, uint8_t db, std::string_view key,
                                                    int64_t count, std::mt19937_64& rng, int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

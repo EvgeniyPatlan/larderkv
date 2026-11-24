@@ -19,7 +19,7 @@
 // CLUSTERX thread (never under the Engine gate, D8): validate -> role hooks -> persist + make_durable ->
 // publish. Any failure returns before the new version is published, so the controller re-pushes.
 // Lock order: apply_mu_ -> (hooks: ReplicationManager::role_mu_ ...) ; topo_mu_ is a leaf.
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 struct Endpoint {
   std::string host;
@@ -91,4 +91,4 @@ class ClusterManager {
   std::atomic<uint64_t> states_generation_{0};
 };
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

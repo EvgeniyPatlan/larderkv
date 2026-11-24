@@ -22,7 +22,7 @@ extern "C" {
 #include <db.h>
 }
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using CfHandles = std::array<tidesdb_column_family_t*, kColumnFamilyCount>;
@@ -397,7 +397,7 @@ void SetPipeline(tidesdb_column_family_config_t* cfg, Compression c) {
   cfg->encoding_count = 1;
 }
 
-// The per-family settings TidesKV chooses; everything else stays as created or persisted.
+// The per-family settings LarderKV chooses; everything else stays as created or persisted.
 struct FamilySettings {
   Compression compression = Compression::kNone;
   int l1_file_count_trigger = 0;  // 0 = keep (default at creation)
@@ -624,4 +624,4 @@ Result<StorageStats> TidesStorage::Stats() {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

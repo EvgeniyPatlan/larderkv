@@ -5,7 +5,7 @@
 
 #include "storage/column_family.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // A DeletePrefix (is_prefix: lo = the prefix) or DeleteRange [lo, hi) a transaction committed.
 struct RangeDelete {
@@ -25,4 +25,4 @@ class CommitListener {
   virtual void OnCommitted(const std::vector<RangeDelete>& deletes) = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

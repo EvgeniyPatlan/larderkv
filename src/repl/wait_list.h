@@ -7,7 +7,7 @@
 
 #include "server/blocking.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 // How many of `acks` are >= seq.
 int64_t CountAtLeast(const std::vector<uint64_t>& acks, uint64_t seq);
@@ -39,4 +39,4 @@ class WaitList {
   std::vector<Entry> entries_;  // guarded by mu_
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

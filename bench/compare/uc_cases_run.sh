@@ -84,7 +84,7 @@ _uc_dbsize_ok() {
 # uc_loader NAME ARGS...: uc_loader.py in a PY_IMAGE container on the bench network against the running server, with
 # UC_LOADER_CONNS connections at pipeline UC_LOADER_PIPELINE; result in $OUT/NAME.json, output in $OUT/NAME.log.
 uc_loader() {
-  local name=$1 dir c=tideskv-bench-loader-$TS-$RANDOM; shift
+  local name=$1 dir c=larderkv-bench-loader-$TS-$RANDOM; shift
   dir=$(dirname "$OUT/$name")
   mkdir -p "$dir"
   _track "$c"
@@ -301,7 +301,7 @@ _uc_closed_status() {
 # U8: bulk load and footprint. The load speed comes from a memtier load of U1's key set (memtier-load), so it does not
 # depend on uc_loader.py; its footprint is kept but not the reported one (memtier's payload compresses unrealistically).
 # Kvrocks then gets an emptied data dir, U1's controlled load once more (compact-load) and a full COMPACT, for the
-# steady-state footprint of the same data U1 measured after its load (TidesKV has no COMPACT). The footprints after load
+# steady-state footprint of the same data U1 measured after its load (LarderKV has no COMPACT). The footprints after load
 # and after aging come from U1's and U3's files.
 _uc_u8_kvrocks_compact() {
   local rep=$1
@@ -373,7 +373,7 @@ PY
 
 # _uc_py DIR ARGS...: uc_ackwriter.py in a PY_IMAGE container on the bench network with $OUT/DIR as /out, as the host user.
 _uc_py() {
-  local dir=$1 c=tideskv-bench-py-$TS-$RANDOM; shift
+  local dir=$1 c=larderkv-bench-py-$TS-$RANDOM; shift
   _track "$c"
   docker run --rm --name "$c" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" --user "$(id -u):$(id -g)" \
     -v "$OUT/$dir:/out" -v "$HERE_RUN/uc_ackwriter.py:/uc_ackwriter.py:ro" "$PY_IMAGE" python -I /uc_ackwriter.py "$@"
@@ -462,7 +462,7 @@ _uc_u7_signal() {
 # One point, files in DIR (relative to $OUT): baseline probe, probe container, writer, N acked writes, signal, restart,
 # probe, verify. PREFIX is unique per point (the data dir is kept, so a repeated key name could hide a lost write).
 _uc_u7_point() {
-  local d=$1 sig=$2 n=$3 prefix=$4 w=tideskv-bench-writer-$TS-$RANDOM p=tideskv-bench-probe-$TS-$RANDOM until
+  local d=$1 sig=$2 n=$3 prefix=$4 w=larderkv-bench-writer-$TS-$RANDOM p=larderkv-bench-probe-$TS-$RANDOM until
   mkdir -p "$OUT/$d"
   _uc_py "$d" probe --host "$SERVER_CONTAINER" --port "$SERVER_PORT" --baseline-secs 10 --prefix u7: \
     --keymax "$U7_KEYS" --out /out/baseline.json >/dev/null \
@@ -508,7 +508,7 @@ case_U7() {
 
 # _uc_f1_tool REPDIR ARGS...: f1_matrix.py in a PY_IMAGE container on the bench network, files read-only, REPDIR as /out.
 _uc_f1_tool() {
-  local dir=$1 c=tideskv-bench-f1-$TS-$RANDOM; shift
+  local dir=$1 c=larderkv-bench-f1-$TS-$RANDOM; shift
   _track "$c"
   docker run --rm --name "$c" --network "$NET" --cpuset-cpus "$CLIENT_CPUS" --user "$(id -u):$(id -g)" -v "$OUT/$dir:/out" \
     -v "$HERE_RUN/f1_matrix.py:/f1/f1_matrix.py:ro" -v "$HERE_RUN/f1_cases.txt:/f1/f1_cases.txt:ro" \
@@ -531,7 +531,7 @@ _uc_f1_ref_start() {
 # F1: this server (relaxed) and a fresh Redis 7.2 get the same commands (f1_cases.txt); one run is deterministic.
 # Every server's matrix lands in F1/<server>/rep1/matrix.json; F1/matrix.json merges the servers done so far.
 case_F1() {
-  local s=$1 rep=F1/$1/rep$2 ref=tideskv-bench-redis-$TS-$RANDOM rc=0 merged=() f
+  local s=$1 rep=F1/$1/rep$2 ref=larderkv-bench-redis-$TS-$RANDOM rc=0 merged=() f
   _uc_up "$s" F1 || return 1
   if _uc_f1_ref_start "$ref"; then
     _uc_f1_tool "$rep" run --target "$s=$SERVER_CONTAINER:$SERVER_PORT" --ref "$ref:6379" --cases /f1/f1_cases.txt \

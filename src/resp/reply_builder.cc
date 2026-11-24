@@ -4,7 +4,7 @@
 
 #include "common/score_format.h"
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 
 void ReplyBuilder::Line(char prefix, std::string_view s) {
   buf_.push_back(prefix);
@@ -85,4 +85,4 @@ void ReplyBuilder::SwapOut(std::string* out) {
   }
 }
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

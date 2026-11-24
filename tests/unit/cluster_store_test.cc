@@ -10,7 +10,7 @@
 #include "cluster/nodes_parser.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 const std::string kA(40, 'a');
@@ -79,4 +79,4 @@ TEST(LocalAddrs, MatchesTheBindAddressOrAnyLocalAddressForAWildcard) {  // Kvroc
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

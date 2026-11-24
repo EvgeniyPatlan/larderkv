@@ -12,7 +12,7 @@
 #include "common/status.h"
 #include "net/connection.h"
 
-namespace tideskv::net {
+namespace larderkv::net {
 
 struct ServerOptions {
   std::string bind = "127.0.0.1";
@@ -70,4 +70,4 @@ class Server {
   uint16_t port_ = 0;
 };
 
-}  // namespace tideskv::net
+}  // namespace larderkv::net

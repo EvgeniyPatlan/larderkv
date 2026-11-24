@@ -9,7 +9,7 @@
 #include "types/errors.h"
 #include "types/sample.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Result<Collection> Typed(Result<StoredObject> obj, uint8_t db, std::string_view key,
@@ -168,4 +168,4 @@ Result<std::vector<Element>> RandomElements(ReadView& view, const Collection& c,
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

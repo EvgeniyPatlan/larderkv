@@ -11,7 +11,7 @@
 #include "exec/engine.h"
 #include "exec/recording_txn.h"
 
-namespace tideskv::engine_internal {
+namespace larderkv::engine_internal {
 
 inline thread_local Engine::Batch* t_batch = nullptr;  // the active batch of this thread (G1)
 inline thread_local bool t_wait_through_busy = false;  // an Engine::WaitThroughBusyScope is alive
@@ -80,4 +80,4 @@ inline std::vector<uint8_t> FlushedDbs(const std::vector<encoding::ReplOp>& ops)
   return out;
 }
 
-}  // namespace tideskv::engine_internal
+}  // namespace larderkv::engine_internal

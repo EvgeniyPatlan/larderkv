@@ -4,7 +4,7 @@
 
 #include "common/clock.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Deterministic time for expiry tests. Starts at 2023-11-14T22:13:20Z.
 class FakeClock final : public Clock {
@@ -18,4 +18,4 @@ class FakeClock final : public Clock {
   std::atomic<int64_t> now_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

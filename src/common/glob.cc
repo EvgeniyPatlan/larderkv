@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 unsigned char Fold(char c, bool nocase) {
@@ -90,4 +90,4 @@ bool GlobMatch(std::string_view pat, std::string_view str, bool nocase) {
   return p == pat.size();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

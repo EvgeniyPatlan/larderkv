@@ -8,7 +8,7 @@
 #include "server/connection_block_handler.h"
 #include "support/fake_link.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -210,4 +210,4 @@ TEST(ConnectionBlockHandler, HugeTimeoutBlocksForeverAndNormalOneHasADeadline) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

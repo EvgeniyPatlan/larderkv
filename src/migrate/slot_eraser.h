@@ -10,7 +10,7 @@
 #include "exec/engine.h"
 
 // The range eraser (M7b D9): the source's cleanup, the target's IMPORT start/fail/link loss, FLUSHSLOTS.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 class SlotEraser {
  public:
@@ -34,4 +34,4 @@ class SlotEraser {
   Hooks hooks_;
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

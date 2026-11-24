@@ -8,7 +8,7 @@
 
 #include "script/sha1hex.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 class StubCaller final : public ScriptCaller {
@@ -177,4 +177,4 @@ TEST_F(ScriptEngineFixture, LoadRefreshesTheLuaMemoryFigure) {  // B2: INFO used
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

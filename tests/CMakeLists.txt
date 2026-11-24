@@ -5,34 +5,34 @@ file(GLOB SUPPORT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/support/
 if(SUPPORT_SOURCES)
   add_library(test_support STATIC ${SUPPORT_SOURCES})
   target_include_directories(test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(test_support PUBLIC tideskv_core GTest::gtest)
-  tideskv_defaults(test_support)
+  target_link_libraries(test_support PUBLIC larderkv_core GTest::gtest)
+  larderkv_defaults(test_support)
   # TestServer passes these to every child server's TSAN_OPTIONS (R17); public so tests can check it.
   target_compile_definitions(test_support PUBLIC
-    TIDESKV_TSAN_SUPPRESSIONS="${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
+    LARDERKV_TSAN_SUPPRESSIONS="${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
 else()
   add_library(test_support INTERFACE)
   target_include_directories(test_support INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(test_support INTERFACE tideskv_core GTest::gtest)
+  target_link_libraries(test_support INTERFACE larderkv_core GTest::gtest)
 endif()
 
 file(GLOB UNIT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unit/*.cc)
 add_executable(unit_tests ${UNIT_SOURCES})
-target_link_libraries(unit_tests PRIVATE test_support tidesdb tideskv_lua GTest::gtest rapidcheck rapidcheck_gtest)
-tideskv_defaults(unit_tests)
+target_link_libraries(unit_tests PRIVATE test_support tidesdb larderkv_lua GTest::gtest rapidcheck rapidcheck_gtest)
+larderkv_defaults(unit_tests)
 gtest_discover_tests(unit_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 60)
 # The whole suite again with the slotless key layout (unit_main.cc); cluster and migration tests skip there.
 gtest_discover_tests(unit_tests DISCOVERY_MODE PRE_TEST TEST_PREFIX "slotless."
-                     PROPERTIES TIMEOUT 60 ENVIRONMENT "TIDESKV_TEST_KEY_LAYOUT=slotless")
+                     PROPERTIES TIMEOUT 60 ENVIRONMENT "LARDERKV_TEST_KEY_LAYOUT=slotless")
 
 file(GLOB CONTRACT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/contract/*.cc)
 if(CONTRACT_SOURCES)
   add_executable(contract_tests ${CONTRACT_SOURCES})
-  # tidesdb directly: some contract tests set up on-disk state an older TidesKV would have left
+  # tidesdb directly: some contract tests set up on-disk state an older LarderKV would have left
   target_link_libraries(contract_tests PRIVATE test_support tidesdb GTest::gtest_main)
-  tideskv_defaults(contract_tests)
-  if(TIDESKV_COMPRESSION)
-    target_compile_definitions(contract_tests PRIVATE TIDESKV_TEST_COMPRESSION)
+  larderkv_defaults(contract_tests)
+  if(LARDERKV_COMPRESSION)
+    target_compile_definitions(contract_tests PRIVATE LARDERKV_TEST_COMPRESSION)
   endif()
   gtest_discover_tests(contract_tests DISCOVERY_MODE PRE_TEST)
 endif()
@@ -68,19 +68,19 @@ foreach(suite cache merge_iter random_read range_covering compaction_partition b
   target_link_libraries(tidesdb_${suite}_tests PRIVATE tidesdb)
 endforeach()
 # the arena suite counts allocations by overriding malloc, which a sanitizer's allocator cannot share
-if(NOT TIDESKV_SANITIZE)
+if(NOT LARDERKV_SANITIZE)
   target_compile_definitions(tidesdb_btree_arena_tests PRIVATE ARENA_COUNT_ALLOCS)
   # the exact node arena suite counts a node decode's allocations the same way
   target_compile_definitions(tidesdb_btree_node_arena_tests PRIVATE NODE_ARENA_COUNT_ALLOCS)
 endif()
 # the syscall suite observes ftruncate and pthread_sigmask by overriding them, which a sanitizer's runtime
 # owns, so the overrides are built only without one
-if(NOT TIDESKV_SANITIZE)
+if(NOT LARDERKV_SANITIZE)
   target_compile_definitions(tidesdb_io_trim_tests PRIVATE IO_TRIM_INTERPOSE)
 endif()
 # the WAL flusher suite counts flush-thread signals and synced bytes by overriding pthread_cond_signal,
 # pwrite and fdatasync, which a sanitizer's runtime owns, so the overrides are built only without one
-if(NOT TIDESKV_SANITIZE)
+if(NOT LARDERKV_SANITIZE)
   target_compile_definitions(tidesdb_wal_flusher_tests PRIVATE WAL_FLUSHER_INTERPOSE)
 endif()
 add_test(NAME TidesDbPlanner COMMAND tidesdb_planner_tests)
@@ -128,13 +128,13 @@ add_test(NAME TidesDbL0QueueBytes COMMAND tidesdb_l0_queue_bytes_tests WORKING_D
 add_test(NAME TidesDbIterNoCacheFill COMMAND tidesdb_iter_no_cache_fill_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 file(GLOB INTEGRATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/integration/*.cc)
-if(INTEGRATION_SOURCES AND TARGET tideskv-server)
+if(INTEGRATION_SOURCES AND TARGET larderkv-server)
   add_executable(integration_tests ${INTEGRATION_SOURCES})
   target_link_libraries(integration_tests PRIVATE test_support GTest::gtest_main)
-  target_compile_definitions(integration_tests PRIVATE TIDESKV_SERVER_BIN="$<TARGET_FILE:tideskv-server>")
-  target_compile_definitions(integration_tests PRIVATE TIDESKV_EXPECTED_ALLOCATOR="${TIDESKV_ALLOCATOR_NAME}")
-  add_dependencies(integration_tests tideskv-server)
-  tideskv_defaults(integration_tests)
+  target_compile_definitions(integration_tests PRIVATE LARDERKV_SERVER_BIN="$<TARGET_FILE:larderkv-server>")
+  target_compile_definitions(integration_tests PRIVATE LARDERKV_EXPECTED_ALLOCATOR="${LARDERKV_ALLOCATOR_NAME}")
+  add_dependencies(integration_tests larderkv-server)
+  larderkv_defaults(integration_tests)
   # Throughput-bound tests whose work cannot shrink without losing what they check, slow under a
   # sanitizer (Debug, clang, everything instrumented). Seconds measured with taskset -c 0-3 (two SMT
   # pairs, like the 4-vCPU CI runner), sanitized, beside three other heavy tests; the CI runners are
@@ -152,7 +152,7 @@ if(INTEGRATION_SOURCES AND TARGET tideskv-server)
       ListZsetIT.LargeListAcrossManyFlushes)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)
   set(slow_timeout 60)
-  if(TIDESKV_SANITIZE)
+  if(LARDERKV_SANITIZE)
     set(slow_timeout 300)
   endif()
   gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "-${slow_filter}"
@@ -161,18 +161,18 @@ if(INTEGRATION_SOURCES AND TARGET tideskv-server)
                        PROPERTIES TIMEOUT ${slow_timeout})
 endif()
 
-if(TIDESKV_FUZZ)
+if(LARDERKV_FUZZ)
   add_executable(resp_parser_fuzz ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/resp_parser_fuzz.cc)
   target_compile_options(resp_parser_fuzz PRIVATE -fsanitize=fuzzer)
   target_link_options(resp_parser_fuzz PRIVATE -fsanitize=fuzzer)
-  target_link_libraries(resp_parser_fuzz PRIVATE tideskv_core)
-  tideskv_defaults(resp_parser_fuzz)
+  target_link_libraries(resp_parser_fuzz PRIVATE larderkv_core)
+  larderkv_defaults(resp_parser_fuzz)
 
   add_executable(replog_codec_fuzz ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/replog_codec_fuzz.cc)
   target_compile_options(replog_codec_fuzz PRIVATE -fsanitize=fuzzer)
   target_link_options(replog_codec_fuzz PRIVATE -fsanitize=fuzzer)
-  target_link_libraries(replog_codec_fuzz PRIVATE tideskv_core)
-  tideskv_defaults(replog_codec_fuzz)
+  target_link_libraries(replog_codec_fuzz PRIVATE larderkv_core)
+  larderkv_defaults(replog_codec_fuzz)
 endif()
 
 add_test(NAME engine_boundary
@@ -228,12 +228,12 @@ add_test(NAME bench_cases
   COMMAND bash bench/compare/test_cases.sh
   WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
-option(TIDESKV_COMPAT "Run the Go compatibility suites (needs Go >= 1.22; first run downloads modules)" OFF)
+option(LARDERKV_COMPAT "Run the Go compatibility suites (needs Go >= 1.22; first run downloads modules)" OFF)
 find_program(GO_EXECUTABLE go)
-if(TIDESKV_COMPAT AND NOT GO_EXECUTABLE)
-  message(WARNING "TIDESKV_COMPAT is ON but no Go toolchain was found; compat_kvrocks is not registered")
-elseif(TIDESKV_COMPAT AND TARGET tideskv-server)
-  add_test(NAME compat_kvrocks COMMAND ${PROJECT_SOURCE_DIR}/scripts/compat.sh $<TARGET_FILE:tideskv-server>)
+if(LARDERKV_COMPAT AND NOT GO_EXECUTABLE)
+  message(WARNING "LARDERKV_COMPAT is ON but no Go toolchain was found; compat_kvrocks is not registered")
+elseif(LARDERKV_COMPAT AND TARGET larderkv-server)
+  add_test(NAME compat_kvrocks COMMAND ${PROJECT_SOURCE_DIR}/scripts/compat.sh $<TARGET_FILE:larderkv-server>)
   set_tests_properties(compat_kvrocks PROPERTIES TIMEOUT 1800 LABELS compat)
 endif()
 
@@ -241,29 +241,29 @@ file(GLOB STRESS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/stress/*.
 if(STRESS_SOURCES)
   add_executable(stress_tests ${STRESS_SOURCES})
   target_link_libraries(stress_tests PRIVATE test_support GTest::gtest_main)
-  tideskv_defaults(stress_tests)
+  larderkv_defaults(stress_tests)
   gtest_discover_tests(stress_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 120 LABELS stress)
 endif()
 
 # kill -9 durability rounds restart the server many times: own executable, label and timeout. The crash
 # and multinode suites share one resource lock: one heavy test at a time, the rest of ctest -j alongside.
 file(GLOB CRASH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/crash/*.cc)
-if(CRASH_SOURCES AND TARGET tideskv-server)
+if(CRASH_SOURCES AND TARGET larderkv-server)
   add_executable(crash_tests ${CRASH_SOURCES})
   target_link_libraries(crash_tests PRIVATE test_support tidesdb GTest::gtest_main)
-  target_compile_definitions(crash_tests PRIVATE TIDESKV_SERVER_BIN="$<TARGET_FILE:tideskv-server>")
-  add_dependencies(crash_tests tideskv-server)
-  tideskv_defaults(crash_tests)
+  target_compile_definitions(crash_tests PRIVATE LARDERKV_SERVER_BIN="$<TARGET_FILE:larderkv-server>")
+  add_dependencies(crash_tests larderkv-server)
+  larderkv_defaults(crash_tests)
   gtest_discover_tests(crash_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300 LABELS crash RESOURCE_LOCK heavy_servers)
 endif()
 
 # L5 replication (M6a exit criterion): several servers per test, kill -9 loops and failovers
 file(GLOB MULTINODE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/multinode/*.cc)
-if(MULTINODE_SOURCES AND TARGET tideskv-server)
+if(MULTINODE_SOURCES AND TARGET larderkv-server)
   add_executable(multinode_tests ${MULTINODE_SOURCES})
   target_link_libraries(multinode_tests PRIVATE test_support GTest::gtest_main)
-  target_compile_definitions(multinode_tests PRIVATE TIDESKV_SERVER_BIN="$<TARGET_FILE:tideskv-server>")
-  add_dependencies(multinode_tests tideskv-server)
-  tideskv_defaults(multinode_tests)
+  target_compile_definitions(multinode_tests PRIVATE LARDERKV_SERVER_BIN="$<TARGET_FILE:larderkv-server>")
+  add_dependencies(multinode_tests larderkv-server)
+  larderkv_defaults(multinode_tests)
   gtest_discover_tests(multinode_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900 LABELS multinode RESOURCE_LOCK heavy_servers)
 endif()

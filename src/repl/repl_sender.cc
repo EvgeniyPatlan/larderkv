@@ -11,7 +11,7 @@
 #include "encoding/replog_codec.h"
 #include "repl/full_sync_frames.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -231,4 +231,4 @@ Status ReplSender::CheckLiveness() {
   return Status::Ok();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

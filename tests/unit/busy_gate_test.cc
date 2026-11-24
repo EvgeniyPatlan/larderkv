@@ -14,7 +14,7 @@
 #include "support/fake_clock.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using namespace std::chrono_literals;
@@ -329,4 +329,4 @@ TEST(BusyDispatch, ScriptSubcommandsWhileBusy) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

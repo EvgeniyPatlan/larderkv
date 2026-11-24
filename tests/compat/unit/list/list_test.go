@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/list/list_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/list/list_test.go; changes are marked "larderkv:".
 
 package list
 
@@ -34,7 +34,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 // We need a value larger than list-max-ziplist-value to make sure
@@ -46,7 +46,7 @@ var largeValue = map[string]string{
 
 const blockingTimeout = "0.2"
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no TidesKV equivalent,
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no LarderKV equivalent,
 // so the suite runs once with default configs; go-redis already speaks RESP3 by default.
 func TestLTRIM(t *testing.T) {
 	testLTRIM(t, util.KvrocksServerConfigs{})
@@ -95,7 +95,7 @@ func testLTRIM(t *testing.T, configs util.KvrocksServerConfigs) {
 	}
 }
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no TidesKV equivalent,
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no LarderKV equivalent,
 // so the suite runs once with default configs; go-redis already speaks RESP3 by default.
 func TestZipList(t *testing.T) {
 	testZipList(t, util.KvrocksServerConfigs{})
@@ -249,7 +249,7 @@ func testZipList(t *testing.T, configs util.KvrocksServerConfigs) {
 	})
 }
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no TidesKV equivalent,
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no LarderKV equivalent,
 // so the suite runs once with default configs; go-redis already speaks RESP3 by default.
 func TestList(t *testing.T) {
 	testList(t, util.KvrocksServerConfigs{})
@@ -956,7 +956,7 @@ func testList(t *testing.T, configs util.KvrocksServerConfigs) {
 
 	t.Run("LPOS rank negation overflow", func(t *testing.T) {
 		require.NoError(t, rdb.Del(ctx, "mylist").Err())
-		util.ErrorRegexp(t, rdb.Do(ctx, "LPOS", "mylist", "foo", "RANK", "-9223372036854775808").Err(), ".*value is out of range, value must between.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "LPOS", "mylist", "foo", "RANK", "-9223372036854775808").Err(), ".*value is out of range, value must between.*") // larderkv: Redis 7.2 text
 	})
 
 	for listType, large := range largeValue {
@@ -1482,9 +1482,9 @@ func testList(t *testing.T, configs util.KvrocksServerConfigs) {
 	}
 }
 
-// tideskv: Kvrocks-only kmetadata command; the original body only inspected kmetadata output.
+// larderkv: Kvrocks-only kmetadata command; the original body only inspected kmetadata output.
 func TestRPOPLPUSH(t *testing.T) {
-	t.Skip("tideskv: Kvrocks-only kmetadata command")
+	t.Skip("larderkv: Kvrocks-only kmetadata command")
 }
 
 // TestPotentialDataRaceInBlockingCommand is to test blocking command's callback

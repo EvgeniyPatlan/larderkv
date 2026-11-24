@@ -9,7 +9,7 @@
 #include "types/object_store.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -265,4 +265,4 @@ TEST_F(CollectionTest, SaveCollectionWritesAChangedMetaRecord) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

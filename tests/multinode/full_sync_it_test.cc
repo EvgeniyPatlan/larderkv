@@ -20,7 +20,7 @@
 // test here forces the full sync (PF1): the replica writes a key as a standalone node first
 // (ForceFullSync), or the master's log is trimmed past seq 1 before the replica connects (WaitTrimmed).
 // A replica whose load was aborted is empty again, so its retry is a full sync only on a trimmed log.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -43,11 +43,11 @@ bool Loading(RespClient& c) { return InfoField(c, "persistence", "loading") == 1
 TEST(FullSyncIT, FullSyncUnderConcurrentWrites) {  // Review Focus #2
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 20000);
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "100"}).str, "OK");  // ~2 s of transfer
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   Workload load(m.port(), seed, 4);
@@ -88,7 +88,7 @@ void WriteEveryType(RespClient& mc) {
 }
 
 TEST(FullSyncIT, FullSyncCopiesEveryTypeDbAndTtl) {  // Review Focus #3
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   const auto write_start = std::chrono::steady_clock::now();
   WriteEveryType(*mc);
@@ -99,7 +99,7 @@ TEST(FullSyncIT, FullSyncCopiesEveryTypeDbAndTtl) {  // Review Focus #3
   const auto write_time =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - write_start);
   const std::chrono::milliseconds ttl = 10s + 5 * write_time;
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   ASSERT_EQ(mc->Command({"SET", "soon", "v", "PX", std::to_string(ttl.count())}).str, "OK");
@@ -127,11 +127,11 @@ TEST(FullSyncIT, FullSyncCopiesEveryTypeDbAndTtl) {  // Review Focus #3
 }
 
 TEST(FullSyncIT, ReplicaRestartAfterFullSyncContinues) {  // Review Focus #1 (right after EndLoad)
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 1000);
-  TempDir dir("tideskv-fullsync-replica");
-  TestServer r(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TempDir dir("larderkv-fullsync-replica");
+  TestServer r(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   {
     auto rc = Client(r);
     ASSERT_TRUE(ForceFullSync(*rc));
@@ -149,11 +149,11 @@ TEST(FullSyncIT, ReplicaRestartAfterFullSyncContinues) {  // Review Focus #1 (ri
 }
 
 TEST(FullSyncIT, MasterSilentDuringTheTransferTimesOutThenRetries) {  // Review Focus #5
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 20000);
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "200"}).str, "OK");  // ~4 s of transfer
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = {"--repl-timeout", "2"}});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--repl-timeout", "2"}});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   Follow(r, m);
@@ -168,12 +168,12 @@ TEST(FullSyncIT, MasterSilentDuringTheTransferTimesOutThenRetries) {  // Review 
 }
 
 TEST(FullSyncIT, ReplicaStalledDuringTheTransferIsDroppedThenRetries) {
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = {"--repl-timeout", "2"}});
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = {"--repl-timeout", "2"}});
   auto mc = Client(m);
   Fill(*mc, 20000, 2000);  // 40 MB: more than the socket buffers hold
   WaitTrimmed(*mc, "100000");
   if (HasFatalFailure()) return;
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto rc = Client(r);
   ASSERT_EQ(rc->Command({"CONFIG", "SET", "key-load-delay", "100"}).str, "OK");
   Follow(r, m);
@@ -188,13 +188,13 @@ TEST(FullSyncIT, ReplicaStalledDuringTheTransferIsDroppedThenRetries) {
 }
 
 TEST(FullSyncIT, ReplicaofAnotherMasterDuringTheLoadAbortsIt) {  // D7
-  TestServer a(TIDESKV_SERVER_BIN);
-  TestServer b(TIDESKV_SERVER_BIN);
+  TestServer a(LARDERKV_SERVER_BIN);
+  TestServer b(LARDERKV_SERVER_BIN);
   auto ac = Client(a);
   auto bc = Client(b);
   Fill(*ac, 20000);
   ASSERT_EQ(bc->Command({"SET", "only-on-b", "1"}).str, "OK");
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   ASSERT_EQ(rc->Command({"CONFIG", "SET", "key-load-delay", "400"}).str, "OK");
@@ -211,12 +211,12 @@ TEST(FullSyncIT, ReplicaofAnotherMasterDuringTheLoadAbortsIt) {  // D7
 }
 
 TEST(FullSyncIT, TwoReplicasFullSyncAtOnce) {  // Kvrocks TestReplicationWithMultiSlaves
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 5000);
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "400"}).str, "OK");  // ~2 s each
-  TestServer r1(TIDESKV_SERVER_BIN);
-  TestServer r2(TIDESKV_SERVER_BIN);
+  TestServer r1(LARDERKV_SERVER_BIN);
+  TestServer r2(LARDERKV_SERVER_BIN);
   auto c1 = Client(r1);
   ASSERT_EQ(c1->Command({"SET", "own", "1"}).str, "OK");  // foreign data: CONTINUE impossible
   auto c2 = Client(r2);
@@ -235,13 +235,13 @@ TEST(FullSyncIT, TwoReplicasFullSyncAtOnce) {  // Kvrocks TestReplicationWithMul
 // open far longer than the trimmer's 1 s tick, so the trim that follows the writes always lands
 // mid-transfer: no race against the trimmer.
 TEST(FullSyncIT, TrimDuringATransferDropsAndRetries) {  // Review Focus #2
-  TestServer m(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
   auto mc = Client(m);
   Fill(*mc, 20000);
   WaitTrimmed(*mc, "2000");
   if (HasFatalFailure()) return;
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "1000"}).str, "OK");  // ~20 s
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
   auto rc = Client(r);
   ASSERT_TRUE(WaitFor([&] { return Loading(*rc); }, 10s));
   EXPECT_EQ(InfoField(*mc, "stats", "sync_full"), 1);
@@ -256,4 +256,4 @@ TEST(FullSyncIT, TrimDuringATransferDropsAndRetries) {  // Review Focus #2
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

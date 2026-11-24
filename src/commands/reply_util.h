@@ -7,7 +7,7 @@
 #include "types/errors.h"  // re-exported: handlers use the kErr* constants
 
 // Status -> reply mapping and message helpers for the data commands.
-namespace tideskv {
+namespace larderkv {
 
 std::string InvalidExpireError(std::string_view command);  // "ERR invalid expire time in 'set' command"
 std::string ArityError(std::string_view command);          // "ERR wrong number of arguments for 'x' command"
@@ -24,4 +24,4 @@ std::string SubcommandSyntaxError(std::string_view sub, std::string_view command
 // with details logged server-side and never sent to the client.
 void ReplyError(ExecContext& ctx, const Status& st);
 
-}  // namespace tideskv
+}  // namespace larderkv

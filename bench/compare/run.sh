@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# TidesKV vs Kvrocks comparison benchmark (notes spec 2026-10-18).
+# LarderKV vs Kvrocks comparison benchmark (notes spec 2026-10-18).
 # Usage: bench/compare/run.sh [--quick|--medium|--large [--no-w7-sweep]] [--cases] [--smoke] [--relaxed-mode none|interval] [--dirty] [--out DIR]
 #   --relaxed-mode defaults to none; --out defaults to build/bench/<UTC timestamp> and must not hold a non-empty data/
 #   --large runs W7 (256 KiB values) only; with --smoke on 512 keys and 10/30 s phases
@@ -50,7 +50,7 @@ if ((!W7_SWEEP)) && [[ $SIZE != large* ]]; then echo "--no-w7-sweep needs --larg
 # Starts each server at both levels, checks parity and runs every workload's probe once (no memtier).
 run_smoke() {
   local server level w line
-  for server in tideskv kvrocks; do
+  for server in larderkv kvrocks; do
     for level in relaxed strict; do
       start_server "$server" "$level" "$OUT/data/$server"
       parity_check "$server" "$level"
@@ -206,7 +206,7 @@ run_full() {
   docker pull -q "$KVROCKS_IMAGE" >/dev/null; docker pull -q "$MEMTIER_IMAGE" >/dev/null; docker pull -q "$CLI_IMAGE" >/dev/null
   write_meta
   local server
-  for server in tideskv kvrocks; do
+  for server in larderkv kvrocks; do
     run_server "$server" || log "$server: run failed, continuing"
     remove_data || true  # one server's data at a time; disk.json already holds its sizes
   done
@@ -217,7 +217,7 @@ run_full() {
 }
 
 # ---- W7 (--large): 256 KiB values on a miss-heavy cache (notes design 2026-11-09) ----
-W7_SERVERS="tideskv kvrocks kvrocks-blob"
+W7_SERVERS="larderkv kvrocks kvrocks-blob"
 CLIENT_BOUND_PCT=85
 
 # The phases in run order. The workers-16 pass at R32 runs right after R32, on the same data, before M32 rewrites it.
@@ -236,7 +236,7 @@ _stop_bg() { local p; for p in "$@"; do stop_sampler "$p"; done; }
 # Writes <server>/large/<phase>.{json,status,settle,cpu,io0,io1,io1s,io2,settle-after,info0,info1,stats.jsonl,
 # client.jsonl,diskstats}. A status of "ok" can carry warning lines after it (a failed page-cache drop).
 run_w7_phase() {
-  local phase=$1 base="$CUR/large/$1" mc="tideskv-bench-memtier-$TS-w7-$CUR-$1" spid dpid cpid cpu0 cpu1 ds
+  local phase=$1 base="$CUR/large/$1" mc="larderkv-bench-memtier-$TS-w7-$CUR-$1" spid dpid cpid cpu0 cpu1 ds
   mkdir -p "$OUT/$CUR/large"
   ds=$OUT/$base.diskstats
   settle "$OUT/$base.settle" || { echo "could not read the server's cgroup to wait for it to settle" >"$OUT/$base.status"; return; }
@@ -331,7 +331,7 @@ run_large() {
 # sourcing run.sh (the tests do) defines the helpers without running anything
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   bench_init "$OUT_ARG"
-  build_tideskv_image
+  build_larderkv_image
   if ((CASES_MODE)); then
     if ((SMOKE)); then run_cases_smoke; exit; fi
     run_cases

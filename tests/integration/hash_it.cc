@@ -6,13 +6,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 
 TEST(HashIT, BigValuesAndResp3Map) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   const std::string big(1 << 20, 'v');
@@ -27,7 +27,7 @@ TEST(HashIT, BigValuesAndResp3Map) {
 }
 
 TEST(HashIT, HscanVisitsAThousandFields) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 1000; i += 100) {
@@ -52,7 +52,7 @@ TEST(HashIT, HscanVisitsAThousandFields) {
 }
 
 TEST(HashIT, CrossSlotRenameOfALargeHashOnTheRealBackend) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 3000; i += 100) {
@@ -70,4 +70,4 @@ TEST(HashIT, CrossSlotRenameOfALargeHashOnTheRealBackend) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

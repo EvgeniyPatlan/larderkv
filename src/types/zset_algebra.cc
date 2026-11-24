@@ -8,7 +8,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -158,4 +158,4 @@ uint64_t ZsetInterCardinality(const std::vector<ZsetSource>& sources, uint64_t l
   return n;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

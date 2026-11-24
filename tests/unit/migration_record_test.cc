@@ -6,7 +6,7 @@
 
 #include "storage/memory_storage.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 const std::string kB(40, 'b');
@@ -75,4 +75,4 @@ TEST(MigrationRecord, LoadFindsNothingOnAFreshNode) {
 }
 
 }  // namespace
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

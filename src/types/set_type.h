@@ -12,7 +12,7 @@
 
 // Set type logic (spec §4.4) on the collection layer: a member is a subkey with an empty value.
 // Every function answers UserError(kErrWrongType) for a live key of another type.
-namespace tideskv {
+namespace larderkv {
 
 // SADD: the number of members that were not present. Existing members are not rewritten.
 Result<int64_t> SetAdd(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::string_view key,
@@ -47,4 +47,4 @@ Result<std::vector<std::string>> SetRandomMembers(ReadView& view, uint8_t db, st
 Result<int64_t> SetMove(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::string_view src,
                         std::string_view dst, std::string_view member, int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

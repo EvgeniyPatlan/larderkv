@@ -8,7 +8,7 @@
 //   expire key: [db u8][expire_ms u64][slot u16][user_key]
 // The db byte comes first in every keyspace CF, so one db is one contiguous prefix. With the slotless layout
 // (key_layout.h) the slot u16 is absent: every `slot` argument is ignored and every decoded `slot` is 0.
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 inline constexpr uint8_t kNumDatabases = 16;
 
@@ -42,4 +42,4 @@ bool DecodeExpireKey(std::string_view encoded, ExpireKey* out);
 // no such bound exists (all bytes 0xff, or an empty prefix): iterate to the end.
 std::string PrefixUpperBound(std::string_view prefix);
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

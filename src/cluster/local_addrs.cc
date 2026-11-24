@@ -7,7 +7,7 @@
 
 #include <algorithm>
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 std::vector<std::string> LocalInterfaceAddresses() {
   std::vector<std::string> out;
@@ -32,4 +32,4 @@ bool MatchListeningIp(std::string_view bind, std::string_view host, const std::v
   return std::find(local.begin(), local.end(), host) != local.end();
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

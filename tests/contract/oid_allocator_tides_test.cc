@@ -4,7 +4,7 @@
 #include "support/temp_dir.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 using test::TempDir;
 
@@ -39,4 +39,4 @@ TEST(OidAllocatorTides, LeaseInsideAnOpenTransactionSurvivesReopen) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

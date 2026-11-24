@@ -13,7 +13,7 @@
 #include "types/list_move.h"
 #include "types/list_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Bulk;
@@ -247,4 +247,4 @@ TEST_F(BlockingServeBusy, BlockedClientNeverReceivesBusy) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

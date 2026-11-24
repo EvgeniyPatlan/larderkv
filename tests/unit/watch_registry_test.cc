@@ -5,7 +5,7 @@
 #include "encoding/key_codec.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct WatchRegistryTest : ::testing::Test {
@@ -130,4 +130,4 @@ TEST_F(WatchRegistryTest, ExistingWatchedListsOnlyExistingKeysOfThatDb) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

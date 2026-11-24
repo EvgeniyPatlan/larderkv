@@ -11,7 +11,7 @@
 
 // F6: the load accounts for what it could not do, so a test whose server stays up can tell a healthy
 // load from a failed one.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -20,7 +20,7 @@ constexpr int kClients = 2;
 
 TEST(Workload, CountsErrorRepliesByTextAndClientsThatEndEarly) {
   // A replica of nothing: up, read-only, so every write is refused.
-  TestServer replica(TIDESKV_SERVER_BIN, {.extra_args = {"--replicaof", "127.0.0.1 1"}});
+  TestServer replica(LARDERKV_SERVER_BIN, {.extra_args = {"--replicaof", "127.0.0.1 1"}});
   Workload load(replica.port(), Seed(), kClients);
   load.Start();
   std::this_thread::sleep_for(300ms);
@@ -39,4 +39,4 @@ TEST(Workload, CountsErrorRepliesByTextAndClientsThatEndEarly) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

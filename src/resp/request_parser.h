@@ -4,7 +4,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 
 // Limits for clients that have not authenticated yet.
 inline constexpr size_t kUnauthMaxMultibulkLen = 10;
@@ -60,4 +60,4 @@ class RequestParser {
   bool unauthenticated_ = false;
 };
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

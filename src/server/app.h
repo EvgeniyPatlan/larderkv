@@ -29,7 +29,7 @@
 #include "types/oid_allocator.h"
 #include "types/special_key_filter.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Status SetupLogging(const ConfigValues& values);
 
@@ -118,4 +118,4 @@ class App final : public ServerServices {
   bool stopped_ = false;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

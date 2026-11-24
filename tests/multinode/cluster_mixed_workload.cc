@@ -5,7 +5,7 @@
 
 #include "common/crc16.h"
 
-namespace tideskv::test::multinode {
+namespace larderkv::test::multinode {
 namespace {
 
 using Command = std::vector<std::string>;
@@ -122,4 +122,4 @@ std::map<std::string, uint64_t> ClusterMixedWorkload::errors() const {
   return errors_;
 }
 
-}  // namespace tideskv::test::multinode
+}  // namespace larderkv::test::multinode

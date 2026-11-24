@@ -14,7 +14,7 @@
 // L5 (M6a exit criterion): promotion, demotion and repointing follow the PSYNC rule (D8) through the
 // replid history (D7): a node at or behind the new master continues, one ahead of it gets FULLRESYNC
 // and is never merged: it loads the new master's data instead (M6b).
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -31,8 +31,8 @@ void ExpectFullSyncedFrom(const TestServer& master, const TestServer& replica, i
 TEST(Failover, PromoteReplicaThenDemoteOldMasterPartialSyncs) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TestServer a(TIDESKV_SERVER_BIN);
-  TestServer b(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(a)});
+  TestServer a(LARDERKV_SERVER_BIN);
+  TestServer b(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(a)});
   ASSERT_TRUE(WaitConnected(b));
   {
     // No TTLs: the old master's reaper must not write between the promotion and its demotion, or its
@@ -67,9 +67,9 @@ TEST(Failover, PromoteReplicaThenDemoteOldMasterPartialSyncs) {
 TEST(Failover, PromoteUnderLoadThenRepointSecondReplica) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TestServer m(TIDESKV_SERVER_BIN);
-  TestServer a(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
-  TestServer b(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer m(LARDERKV_SERVER_BIN);
+  TestServer a(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer b(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
   ASSERT_TRUE(WaitConnected(a));
   ASSERT_TRUE(WaitConnected(b));
   Workload load(m.port(), seed, kClients);
@@ -112,9 +112,9 @@ TEST(Failover, PromoteUnderLoadThenRepointSecondReplica) {
 TEST(Failover, PromoteThenRepointASecondReplicaThatIsBehind) {
   const uint32_t seed = Seed();
   SCOPED_TRACE("seed " + std::to_string(seed));
-  TestServer m(TIDESKV_SERVER_BIN);
-  TestServer a(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
-  TestServer b(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer m(LARDERKV_SERVER_BIN);
+  TestServer a(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer b(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
   ASSERT_TRUE(WaitConnected(a));
   ASSERT_TRUE(WaitConnected(b));
   auto mc = Client(m);
@@ -156,8 +156,8 @@ TEST(Failover, PromoteThenRepointASecondReplicaThatIsBehind) {
 // promoted replica; the old master, ahead of the new master's history, gets FULLRESYNC and loses them,
 // as in Redis.
 TEST(Failover, OldMasterWithUnreplicatedWritesIsResynced) {
-  TestServer m(TIDESKV_SERVER_BIN);
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
+  TestServer m(LARDERKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = ReplicaOfArgs(m)});
   ASSERT_TRUE(WaitConnected(r));
   auto mc = Client(m);
   auto rc = Client(r);
@@ -191,4 +191,4 @@ TEST(Failover, OldMasterWithUnreplicatedWritesIsResynced) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 
 // Appends RESP2 or RESP3 encoded replies to an output buffer. One per connection;
 // HELLO switches the protocol before its own reply is written.
@@ -54,4 +54,4 @@ class ReplyBuilder {
   std::string buf_;
 };
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

@@ -10,7 +10,7 @@
 #include "exec/engine.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Runs StringSet for one key and replies like SET (OK / nil / old value with GET).
@@ -141,4 +141,4 @@ void RegisterStringCommands(CommandRegistry& r) {
   r.Register({"msetnx", -3, kCmdWrite, 1, -1, 2, &MSetNx});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

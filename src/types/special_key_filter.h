@@ -8,7 +8,7 @@
 #include "common/status.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Keys (as encoded meta-CF keys) whose meta record is, or once was, a collection or carried a TTL.
 // A blocked bloom: 512-bit blocks, kBitsPerKey bits per key, 7 probes in one block, words are
@@ -95,4 +95,4 @@ struct SpecialKeyCheck {
 // Scans the whole meta CF of `view` (O(keys); for DEBUG and tests).
 Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter);
 
-}  // namespace tideskv
+}  // namespace larderkv

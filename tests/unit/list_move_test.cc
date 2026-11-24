@@ -8,7 +8,7 @@
 #include "types/object_store.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Strings = std::vector<std::string>;
@@ -115,4 +115,4 @@ TEST_F(ListMoveTest, PopFirstPopsALargeCountInOrder) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

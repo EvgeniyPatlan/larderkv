@@ -6,7 +6,7 @@
 #include <utility>
 #include <variant>
 
-namespace tideskv {
+namespace larderkv {
 
 enum class StatusCode : uint8_t {
   kOk = 0,
@@ -91,4 +91,4 @@ Status MoveInto(Result<T>&& r, T* out) {
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -17,16 +17,16 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr int kWriters = 8;
 constexpr int kDefaultRounds = 20;
 constexpr int kKeysPerTxn = 32;
 
-// TIDESKV_CRASH_ROUNDS shortens the run in CI; anything that is not a positive integer keeps the default.
+// LARDERKV_CRASH_ROUNDS shortens the run in CI; anything that is not a positive integer keeps the default.
 int Rounds() {
-  const char* env = std::getenv("TIDESKV_CRASH_ROUNDS");
+  const char* env = std::getenv("LARDERKV_CRASH_ROUNDS");
   if (env == nullptr) return kDefaultRounds;
   char* end = nullptr;
   const long parsed = std::strtol(env, &end, 10);
@@ -98,15 +98,15 @@ AckedIndexes RunWritersUntilKilled(TestServer& srv, std::chrono::milliseconds ru
 }
 
 void RunCrashRound(const std::string& sync_mode, int round, const RoundOptions& opts = {}) {
-  TempDir dir("tideskv-crash");
+  TempDir dir("larderkv-crash");
   AckedIndexes acked;
   {
     std::vector<std::string> args = {"--sync-mode", sync_mode, "--memtable-size", "1mb", "--workers", "8"};
     args.insert(args.end(), opts.extra_args.begin(), opts.extra_args.end());
-    TestServer srv(TIDESKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
+    TestServer srv(LARDERKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
     acked = RunWritersUntilKilled(srv, std::chrono::milliseconds(400 + 37 * round), opts);
   }
-  TestServer again(TIDESKV_SERVER_BIN, {.extra_args = {"--sync-mode", sync_mode}, .dir = dir.str()});
+  TestServer again(LARDERKV_SERVER_BIN, {.extra_args = {"--sync-mode", sync_mode}, .dir = dir.str()});
   auto c = again.Connect();
   ASSERT_NE(c, nullptr);
   size_t n_acked = 0;
@@ -149,4 +149,4 @@ TEST(CrashDurability, ConcurrentWritersSurviveKill9UnderInterval) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

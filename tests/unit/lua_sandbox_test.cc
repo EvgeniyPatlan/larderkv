@@ -7,7 +7,7 @@
 #include "script/rand48.h"
 #include "script/sha1hex.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 class FakeHost final : public SandboxHost {
@@ -266,4 +266,4 @@ TEST_F(SandboxTest, MathRandomFullIntRangeHasNoOverflow) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

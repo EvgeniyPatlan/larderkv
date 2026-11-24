@@ -12,7 +12,7 @@
 #include "exec/commit_listener.h"
 #include "storage/compactor.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Background compaction (M3 plan E6, M2 Task 3 verdict). Classifies committed range deletes:
 //  - a 1-byte prefix (FLUSHDB of that db) or a DeleteRange (FLUSHALL) -> compact that whole CF
@@ -104,4 +104,4 @@ class CompactionScheduler final : public CommitListener {
   std::thread thread_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

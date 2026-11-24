@@ -7,7 +7,7 @@
 #include "common/status.h"
 
 // Longest common subsequence, ported from Redis 7.2 lcsCommand (same ranges, same order).
-namespace tideskv {
+namespace larderkv {
 
 struct LcsMatch {
   uint32_t a_start = 0, a_end = 0, b_start = 0, b_end = 0, len = 0;
@@ -22,4 +22,4 @@ struct LcsResult {
 Result<LcsResult> ComputeLcs(std::string_view a, std::string_view b, bool compute_sequence,
                              int64_t min_match_len);
 
-}  // namespace tideskv
+}  // namespace larderkv

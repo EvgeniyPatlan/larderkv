@@ -8,7 +8,7 @@
 
 // Expected digests were produced by redis:7.2.5 (--enable-debug-command yes) on the same commands
 // (redis72-replication §10.4, plus the zset score and multi-db cases re-run for M6a Task 7).
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 const std::string kZeros = "+0000000000000000000000000000000000000000\r\n";
@@ -198,4 +198,4 @@ TEST_F(CmdDebugTest, DebugSpecialKeysReportsMissing) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

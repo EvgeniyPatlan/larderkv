@@ -9,7 +9,7 @@
 #include "exec/thread_commit_seq.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // sys/repl_first: 8-byte BE seq of the oldest retained replog entry (written by trimming).
@@ -497,4 +497,4 @@ Status ReplLog::CommitLoadAbort(WriteTxn& txn) {
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

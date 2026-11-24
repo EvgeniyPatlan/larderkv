@@ -7,7 +7,7 @@
 
 #include "migrate/migration_service.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using cluster::SlotRange;
@@ -102,4 +102,4 @@ void MigrationService::ApplyTransition() {
   for (SlotRange r : done.to_clean) RunCleanup(r);  // inline on the worker: CLUSTERX waits (Writer's note 4)
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

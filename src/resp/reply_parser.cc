@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <limits>
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 namespace {
 
 constexpr int kMaxDepth = 10000;  // deeper than any reply our handlers write
@@ -153,4 +153,4 @@ Result<ReplyNode> ParseReply(std::string_view data) {
   return node;
 }
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

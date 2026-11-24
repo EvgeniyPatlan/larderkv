@@ -10,7 +10,7 @@
 #include "exec/engine.h"
 #include "exec/engine_internal.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr std::string_view kWholeCfLo("\x00", 1);  // with an empty hi: every key of the CF
@@ -133,4 +133,4 @@ void Engine::FinishLoad() {
   loading_.store(false, std::memory_order_release);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

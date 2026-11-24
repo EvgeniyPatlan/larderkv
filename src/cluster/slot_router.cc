@@ -5,7 +5,7 @@
 #include "cluster/cluster_errors.h"
 #include "common/crc16.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 // Redis getNodeByQuery's READONLY branch (cluster.c): a replica of the slot's owner serves non-writes.
@@ -68,4 +68,4 @@ RouteDecision Route(const Topology& t, const std::vector<std::string_view>& keys
   return Route(t, kNone, keys, is_write, readonly_session, /*asking=*/false);
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

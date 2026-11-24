@@ -10,7 +10,7 @@
 // One process-wide value, chosen once at boot from the data dir (OpenFormat) before the Engine exists; a
 // replica's full sync may switch it under the Engine's load barrier (AdoptKeyLayout). Every codec function
 // reads it: one relaxed load of a value that changes at most at those two points.
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 enum class KeyLayout : uint8_t { kSlotted, kSlotless };
 
@@ -47,4 +47,4 @@ class ScopedKeyLayout {
   KeyLayout previous_;
 };
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

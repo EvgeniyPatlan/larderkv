@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace tideskv {
+namespace larderkv {
 
 namespace {
 
@@ -62,4 +62,4 @@ void CursorStore::SetRandomKeyCursor(uint8_t db, std::string key) {
   if (db < random_key_cursors_.size()) random_key_cursors_[db] = std::move(key);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -17,7 +17,7 @@
 #include "support/snapshot_cut.h"
 #include "support/temp_dir.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -83,7 +83,7 @@ void ProbeUntil(ReplLog& log, uint64_t until, int* good, int* bad) {
 }
 
 TEST(ReplLogSnapshotCutTides, ActivateAndSnapshotIsAnExactCutUnderConcurrentCommits) {
-  TempDir dir("tideskv-snapcut");
+  TempDir dir("larderkv-snapcut");
   auto s = TidesStorage::Open(Opts(dir, kMemtableBytes));
   ASSERT_TRUE(s.ok()) << s.status().ToString();
   FakeClock clock;
@@ -119,7 +119,7 @@ TEST(ReplLogSnapshotCutTides, ActivateAndSnapshotIsAnExactCutUnderConcurrentComm
 
 // Start's whole-CF range delete, End's baseline and the marker survive a restart of the real engine.
 TEST(ReplLogLoadTides, LoadTransactionsAndTheMarkerSurviveARestart) {
-  TempDir dir("tideskv-load");
+  TempDir dir("larderkv-load");
   FakeClock clock;
   const std::string record =
       encoding::EncodeReplogBatch({{ReplOpType::kPut, ColumnFamily::kMeta, "a", "1"}}, 5, 1000);
@@ -160,4 +160,4 @@ TEST(ReplLogLoadTides, LoadTransactionsAndTheMarkerSurviveARestart) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

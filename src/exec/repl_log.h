@@ -14,7 +14,7 @@
 #include "encoding/replog_codec.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // sys/repl_load_incomplete: present from the first to the last transaction of a replica's full-sync load
 // (M6b D5); node-local. Recover() reports it so that startup discards the partial keyspace.
@@ -198,4 +198,4 @@ class ReplLog {
   std::condition_variable window_cv_;  // the window emptied, a drainer left, or a head persist ended
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

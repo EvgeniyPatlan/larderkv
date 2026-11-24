@@ -211,10 +211,10 @@ def _case_order(cases):
 
 
 def _throughput(by, cases, lv):
-    out = ["| Case | TidesKV ops/s | Kvrocks ops/s | ratio | TidesKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms | runs |",
+    out = ["| Case | LarderKV ops/s | Kvrocks ops/s | ratio | LarderKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms | runs |",
            "|---|---|---|---|---|---|---|"]
     for c in _case_order(cases):
-        t, k = by[("tideskv", lv, c)], by[("kvrocks", lv, c)]
+        t, k = by[("larderkv", lv, c)], by[("kvrocks", lv, c)]
         out.append("| %s | %s | %s | %s | %s | %s | %s |" % (
             c, _txt(t, t["ops"] and round(t["ops"]), "%d"), _txt(k, k["ops"] and round(k["ops"]), "%d"),
             _ratio(t, k), _lat(t), _lat(k), _runs(t, k)))
@@ -224,22 +224,22 @@ def _throughput(by, cases, lv):
 def _scan_line(by, cases, lv):
     if "C8" not in cases:
         return []
-    t, k = by[("tideskv", lv, "C8")], by[("kvrocks", lv, "C8")]
+    t, k = by[("larderkv", lv, "C8")], by[("kvrocks", lv, "C8")]
     if t["scan_p99"] is None and k["scan_p99"] is None:
         return []
     f = lambda c: "–" if c["scan_p99"] is None else "%.3f" % c["scan_p99"]
     return ["", "C8 runs C1, C2 and C5 next to a rate-limited SCAN: ops/s is the sum of the three, each latency the "
-            "worst of the three. SCAN p99 ms: TidesKV %s, Kvrocks %s." % (f(t), f(k))]
+            "worst of the three. SCAN p99 ms: LarderKV %s, Kvrocks %s." % (f(t), f(k))]
 
 
 def _rate_table(meta, by, cases, lv):
     target = meta.get("case_rate", "?")
-    out = ["| Case | target ops/s | TidesKV achieved ops/s | Kvrocks achieved ops/s | TidesKV p99 ms "
-           "| Kvrocks p99 ms | TidesKV CPU µs/op | Kvrocks CPU µs/op |", "|---|---|---|---|---|---|---|---|"]
+    out = ["| Case | target ops/s | LarderKV achieved ops/s | Kvrocks achieved ops/s | LarderKV p99 ms "
+           "| Kvrocks p99 ms | LarderKV CPU µs/op | Kvrocks CPU µs/op |", "|---|---|---|---|---|---|---|---|"]
     for c in _case_order(cases):
         if c == "C8":
             continue
-        t, k = by[("tideskv", lv, c)], by[("kvrocks", lv, c)]
+        t, k = by[("larderkv", lv, c)], by[("kvrocks", lv, c)]
         out.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (
             c, target, _ok_err(t, t["rate_ops"] and round(t["rate_ops"]), "%d"),
             _ok_err(k, k["rate_ops"] and round(k["rate_ops"]), "%d"), _ok_err(t, t["rate_p99"], "%.3f"),
@@ -249,10 +249,10 @@ def _rate_table(meta, by, cases, lv):
 
 
 def _resources(by, cases, lv):
-    out = ["| Case | TidesKV peak mem | Kvrocks peak mem | TidesKV disk after | Kvrocks disk after |",
+    out = ["| Case | LarderKV peak mem | Kvrocks peak mem | LarderKV disk after | Kvrocks disk after |",
            "|---|---|---|---|---|"]
     for c in _case_order(cases):
-        t, k = by[("tideskv", lv, c)], by[("kvrocks", lv, c)]
+        t, k = by[("larderkv", lv, c)], by[("kvrocks", lv, c)]
         out.append("| %s | %s | %s | %s | %s |" % (
             c, _txt(t, t["mem_peak_bytes"], "%d") if t["mem_peak_bytes"] is None else base._gib(t["mem_peak_bytes"]),
             _txt(k, k["mem_peak_bytes"], "%d") if k["mem_peak_bytes"] is None else base._gib(k["mem_peak_bytes"]),
@@ -282,8 +282,8 @@ def _expiry_table(expiry):
 
 def _titles(meta):
     relaxed = meta.get("relaxed_mode", "none")
-    return {"relaxed": "Relaxed durability (TidesKV `sync-mode %s` vs Kvrocks `rocksdb.write_options.sync no`)" % relaxed,
-            "strict": "Strict durability (TidesKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)"}
+    return {"relaxed": "Relaxed durability (LarderKV `sync-mode %s` vs Kvrocks `rocksdb.write_options.sync no`)" % relaxed,
+            "strict": "Strict durability (LarderKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)"}
 
 
 def _level_sections(meta, by, cases):
@@ -320,11 +320,11 @@ def render(meta, cells, expiry, disks, configs, run_dir=None):
     by = {(c["server"], c["level"], c["case"]): c for c in cells}
     cases = sorted({c["case"] for c in cells}, key=_case_key)
     status = {c["case"]: c["status"] for c in cells}
-    out = base.header_lines(meta, "# TidesKV vs Kvrocks: common cases C1-C8")
+    out = base.header_lines(meta, "# LarderKV vs Kvrocks: common cases C1-C8")
     out += ["%s repeats per case, then one fixed-rate pass at %s ops/s (the achieved rate is what is shown). A ratio "
-            "above 1 means TidesKV is ahead on throughput; `≈` means within %.2f-%.2f." % (
+            "above 1 means LarderKV is ahead on throughput; `≈` means within %.2f-%.2f." % (
                 meta.get("case_repeats", "?"), meta.get("case_rate", "?"), *NOISE_BAND), ""]
-    out += ["## Correctness", "", "The differential test (TidesKV against Kvrocks, `cases-diff.log`) gates the timed "
+    out += ["## Correctness", "", "The differential test (LarderKV against Kvrocks, `cases-diff.log`) gates the timed "
             "runs; a case that did not pass shows its status instead of numbers.", "", "| Case | diff status |",
             "|---|---|"] + ["| %s | %s |" % (c, status[c]) for c in cases] + [""]
     out += _level_sections(meta, by, cases)

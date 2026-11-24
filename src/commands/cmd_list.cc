@@ -10,7 +10,7 @@
 #include "common/string_util.h"
 #include "types/list_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void ReplyStrings(ExecContext& ctx, const std::vector<std::string>& items) {
@@ -107,4 +107,4 @@ void RegisterListCommands(CommandRegistry& r) {
   r.Register({"lrange", 4, kCmdReadOnly, 1, 1, 1, &LRange});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

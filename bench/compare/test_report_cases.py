@@ -13,7 +13,7 @@ import report_cases  # noqa: E402
 import test_report  # noqa: E402
 
 CASES = ["C%d" % i for i in range(1, 9)]
-SERVERS = ("tideskv", "kvrocks")
+SERVERS = ("larderkv", "kvrocks")
 
 
 def memtier(path, ops, p50=0.1, p99=0.5, p999=1.0, count=None, duration_ms=30000):
@@ -34,7 +34,7 @@ def make_cases_run(root, cases=CASES, repeats=3, rate=10000, diff=None, ops=None
     """A complete cases run; ops maps (server, case) to the ops/s of every repeat (default 1000)."""
     ops = ops or {}
     write(os.path.join(root, "meta.json"), json.dumps({
-        "mode": "cases", "case_repeats": repeats, "case_rate": rate, "tideskv_sha": "abc1234",
+        "mode": "cases", "case_repeats": repeats, "case_rate": rate, "larderkv_sha": "abc1234",
         "kvrocks_image": "apache/kvrocks:2.17.0", "memtier_image": "m", "size": "quick", "relaxed_mode": "none",
         "warmup_s": 10, "duration_s": 30, "server_cpus": "0-3", "server_mem": "8g", "host": "test",
         "started_utc": "t", "w6_del_target_per_s": 0}))
@@ -98,19 +98,19 @@ class CasesReportTest(unittest.TestCase):
 
     def test_median_of_three_by_ops(self):
         make_cases_run(self.root, cases=["C1"])
-        d = os.path.join(self.root, "tideskv", "relaxed")
+        d = os.path.join(self.root, "larderkv", "relaxed")
         for k, (ops, p99) in enumerate(((100, 0.1), (300, 0.3), (200, 0.2)), 1):
             _single(d, "C1.r%d" % k, ops, p99=p99)
         _, cells = self.collect()
-        c = cell(cells, "tideskv", "relaxed", "C1")
+        c = cell(cells, "larderkv", "relaxed", "C1")
         self.assertEqual(c["ops"], 200)
         self.assertAlmostEqual(c["p99"], 0.2)
         self.assertEqual(c["runs"], 3)
         self.assertIsNone(c["error"])
 
     def test_ratio_noise_band(self):
-        make_cases_run(self.root, cases=["C1", "C2"], ops={("tideskv", "C1"): 1040, ("kvrocks", "C1"): 1000,
-                                                           ("tideskv", "C2"): 1060, ("kvrocks", "C2"): 1000})
+        make_cases_run(self.root, cases=["C1", "C2"], ops={("larderkv", "C1"): 1040, ("kvrocks", "C1"): 1000,
+                                                           ("larderkv", "C2"): 1060, ("kvrocks", "C2"): 1000})
         text = self.render()
         row1 = next(l for l in text.splitlines() if l.startswith("| C1 | 1040"))
         row2 = next(l for l in text.splitlines() if l.startswith("| C2 | 1060"))
@@ -119,9 +119,9 @@ class CasesReportTest(unittest.TestCase):
 
     def test_diverged_case_has_no_numbers(self):
         make_cases_run(self.root, diff={**{c: "pass" for c in CASES}, "C3": "diverged"})
-        _single(os.path.join(self.root, "tideskv", "relaxed"), "C3.r1", 777777)
+        _single(os.path.join(self.root, "larderkv", "relaxed"), "C3.r1", 777777)
         meta, cells = self.collect()
-        c = cell(cells, "tideskv", "relaxed", "C3")
+        c = cell(cells, "larderkv", "relaxed", "C3")
         self.assertEqual(c["status"], "diverged")
         self.assertIsNone(c["ops"])
         text = self.render()
@@ -131,11 +131,11 @@ class CasesReportTest(unittest.TestCase):
 
     def test_c8_sums_parts_and_takes_worst_p99(self):
         make_cases_run(self.root, cases=["C8"], repeats=1)
-        d = os.path.join(self.root, "tideskv", "relaxed")
+        d = os.path.join(self.root, "larderkv", "relaxed")
         for part, ops, p99 in (("c1", 100, 0.5), ("c2", 200, 2.5), ("c5", 300, 1.5), ("scan", 1, 9.0)):
             memtier(os.path.join(d, "C8.r1.%s.json" % part), ops, p99=p99)
         _, cells = self.collect()
-        c = cell(cells, "tideskv", "relaxed", "C8")
+        c = cell(cells, "larderkv", "relaxed", "C8")
         self.assertEqual(c["ops"], 600)
         self.assertAlmostEqual(c["p99"], 2.5)
         self.assertAlmostEqual(c["scan_p99"], 9.0)
@@ -165,14 +165,14 @@ class CasesReportTest(unittest.TestCase):
                              "dbsize_after": 5900, "bytes_before": 4 << 30, "bytes_after": 3 << 30, "waited_s": 70}))
         text = self.render()
         self.assertIn("## Expiry", text)
-        self.assertIn("| TidesKV | 1000 | 800 | 5000 | 5800 | 5800 | 0 | 4.00 GiB | 3.00 GiB | 1.00 GiB |", text)
+        self.assertIn("| LarderKV | 1000 | 800 | 5000 | 5800 | 5800 | 0 | 4.00 GiB | 3.00 GiB | 1.00 GiB |", text)
         self.assertIn("| Kvrocks | 1000 | 800 | 5000 | 5800 | 5900 | 100 | 4.00 GiB | 3.00 GiB | 1.00 GiB |", text)
 
     def test_missing_expiry_is_err_not_raise(self):
         make_cases_run(self.root, cases=["C1"])
-        os.remove(os.path.join(self.root, "tideskv", "expiry.json"))
+        os.remove(os.path.join(self.root, "larderkv", "expiry.json"))
         text = self.render()
-        self.assertIn("TidesKV expiry", text)
+        self.assertIn("LarderKV expiry", text)
 
     def test_c8_row_first(self):
         make_cases_run(self.root)

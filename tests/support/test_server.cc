@@ -19,7 +19,7 @@
 
 extern char** environ;  // POSIX; declared explicitly rather than relying on _GNU_SOURCE
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 uint16_t TestServer::FreePort() {
   const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -45,7 +45,7 @@ TestServer::TestServer(std::string binary) : TestServer(std::move(binary), Optio
 
 namespace {
 constexpr int kSpawnAttempts = 5;
-constexpr int kExitPortInUse = 3;  // tideskv-server: the port is taken (ServerIT.PortInUseExitsWithCode3)
+constexpr int kExitPortInUse = 3;  // larderkv-server: the port is taken (ServerIT.PortInUseExitsWithCode3)
 
 // R17: what a sanitizer prints when it finds something. TSan keeps running (halt_on_error=0) and a
 // killed child never reaches its exit code, so the log, not the exit status, is what proves a clean run.
@@ -70,7 +70,7 @@ constexpr size_t kMaxReportBytes = 64 * 1024;
 std::string WithChildTsanOptions(std::string_view base) {
   std::string out(base);
   if (!out.empty()) out += ':';
-  return out.append("detect_deadlocks=0:suppressions=").append(TIDESKV_TSAN_SUPPRESSIONS);
+  return out.append("detect_deadlocks=0:suppressions=").append(LARDERKV_TSAN_SUPPRESSIONS);
 }
 
 // The child's environment: ours, minus the overridden names, plus the overrides; TSAN_OPTIONS always
@@ -107,7 +107,7 @@ std::vector<std::string> ChildEnv(const std::vector<std::pair<std::string, std::
 TestServer::TestServer(std::string binary, Options options)
     : binary_(std::move(binary)), options_(std::move(options)) {
   if (options_.dir.empty()) {
-    owned_dir_ = std::make_unique<TempDir>("tideskv-it");
+    owned_dir_ = std::make_unique<TempDir>("larderkv-it");
     dir_ = owned_dir_->str();
   } else {
     dir_ = options_.dir;
@@ -127,7 +127,7 @@ void TestServer::SpawnUntilReady() {
     if (!port_busy || attempt == kSpawnAttempts) {
       // A child that already exited is reported here; the destructor must not report it again.
       if (!IsRunning()) exit_consumed_ = true;
-      ADD_FAILURE() << "tideskv-server did not become ready; stderr:\n" << StderrSinceStart();
+      ADD_FAILURE() << "larderkv-server did not become ready; stderr:\n" << StderrSinceStart();
       return;
     }
     exit_code_.reset();  // this attempt's exit is handled, not a test failure
@@ -136,7 +136,7 @@ void TestServer::SpawnUntilReady() {
 }
 
 void TestServer::Restart() {
-  if (IsRunning() && Terminate() != 0) ADD_FAILURE() << "tideskv-server did not stop cleanly before Restart";
+  if (IsRunning() && Terminate() != 0) ADD_FAILURE() << "larderkv-server did not stop cleanly before Restart";
   options_.port = port_;  // the same port: replicas and clients find it again
   exit_code_.reset();
   exit_consumed_ = false;
@@ -185,21 +185,21 @@ TestServer::~TestServer() {
     // fails, and the background checkpoint holds SIGTERM up to TidesDB's 60 s flush wait.
     // Its files are gone, so a clean shutdown proves nothing: kill it rather than wait out that stall.
     if (std::error_code ec; !std::filesystem::exists(dir_, ec)) {
-      ADD_FAILURE() << "tideskv-server's data dir was removed while the server ran: " << dir_
+      ADD_FAILURE() << "larderkv-server's data dir was removed while the server ran: " << dir_
                     << " (keep the TempDir alive until the server is stopped)";
       Kill9();
     } else if (const int code = Terminate(); code < 0) {
       Kill9();
-      ADD_FAILURE() << "tideskv-server did not exit after SIGTERM; stderr:\n" << Stderr();
+      ADD_FAILURE() << "larderkv-server did not exit after SIGTERM; stderr:\n" << Stderr();
     } else if (code != 0) {
-      ADD_FAILURE() << "tideskv-server exited with " << code << "; stderr:\n" << Stderr();
+      ADD_FAILURE() << "larderkv-server exited with " << code << "; stderr:\n" << Stderr();
     }
   } else if (exit_code_ && !exit_consumed_ && *exit_code_ != 0) {
-    ADD_FAILURE() << "tideskv-server exited unexpectedly with " << *exit_code_ << "; stderr:\n" << Stderr();
+    ADD_FAILURE() << "larderkv-server exited unexpectedly with " << *exit_code_ << "; stderr:\n" << Stderr();
   }
   // Every run's log (Restart included), however the child ended: SIGTERM, kill -9, or its own exit.
   if (const std::string report = SanitizerReport(); !report.empty()) {
-    ADD_FAILURE() << "sanitizer report in tideskv-server (port " << port_ << ", dir " << dir_ << "):\n"
+    ADD_FAILURE() << "sanitizer report in larderkv-server (port " << port_ << ", dir " << dir_ << "):\n"
                   << report;
   }
 }
@@ -309,4 +309,4 @@ std::string TestServer::SanitizerReport() const {
   return log.substr(begin, kMaxReportBytes);
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

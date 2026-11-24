@@ -6,7 +6,7 @@
 #include "script/sha1hex.h"
 #include "support/cluster_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 const std::string kNonLocal = "Script attempted to access a non local key in a cluster node";
@@ -83,4 +83,4 @@ TEST(ClusterScript, TheCallersReadonlyFlagCoversTheScriptsCalls) {  // script.c:
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

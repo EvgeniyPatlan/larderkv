@@ -14,7 +14,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Makes a re-run command report "would block" instead of parking again.
@@ -135,4 +135,4 @@ void DispatchAndServe(const CommandRegistry& registry, ExecContext& ctx, const A
   ServeBlockedClients(registry, ctx.server, *ctx.ready);  // before this command's reply leaves (F6)
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

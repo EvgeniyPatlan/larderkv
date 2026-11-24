@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr size_t kMaxLongDoubleChars = size_t{5} * 1024;  // Redis MAX_LONG_DOUBLE_CHARS
@@ -43,4 +43,4 @@ std::string FormatLongDouble(long double v) {
   return std::string(buf, static_cast<size_t>(len));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

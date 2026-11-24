@@ -15,7 +15,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 uint16_t g_taken_port = 0;  // EXPECT_NONFATAL_FAILURE's statement may not use locals
@@ -23,7 +23,7 @@ std::string g_fake_server;  // likewise
 std::string g_marker;       // likewise
 std::string g_data_dir;     // likewise
 
-// A stand-in for tideskv-server: prints `lines` to stderr, then idles until SIGTERM and exits 0, so only
+// A stand-in for larderkv-server: prints `lines` to stderr, then idles until SIGTERM and exits 0, so only
 // the log can make the harness fail the test.
 std::string WriteFakeServer(const TempDir& dir, const std::string& lines) {
   const auto path = dir.path() / "fake-server.sh";
@@ -47,10 +47,10 @@ bool WaitForLog(const TestServer& s, const std::string& needle) {
 // A child that cannot bind its port must never be reported ready because some other server
 // (here: `first`) answers PING on that port (M5a plan G6).
 TEST(TestServerIT, ForeignServerOnThePortIsNotReady) {
-  TestServer first(TIDESKV_SERVER_BIN);
+  TestServer first(LARDERKV_SERVER_BIN);
   g_taken_port = first.port();
   EXPECT_NONFATAL_FAILURE(
-      { TestServer second(TIDESKV_SERVER_BIN, {.port = g_taken_port}); }, "did not become ready");
+      { TestServer second(LARDERKV_SERVER_BIN, {.port = g_taken_port}); }, "did not become ready");
   auto c = first.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"PING"}).str, "PONG");
@@ -62,7 +62,7 @@ TEST(TestServerIT, ParallelStartsGetDistinctPorts) {
   std::vector<std::unique_ptr<TestServer>> servers(kServers);
   std::vector<std::thread> threads;
   for (int i = 0; i < kServers; ++i) {
-    threads.emplace_back([&, i] { servers[i] = std::make_unique<TestServer>(TIDESKV_SERVER_BIN); });
+    threads.emplace_back([&, i] { servers[i] = std::make_unique<TestServer>(LARDERKV_SERVER_BIN); });
   }
   for (auto& t : threads) t.join();
   std::set<uint16_t> ports;
@@ -80,7 +80,7 @@ TEST(TestServerIT, ParallelStartsGetDistinctPorts) {
 // R17: a sanitizer report in a child server fails the test that owns the server, even when the child
 // exits 0 (TSan's halt_on_error=0 keeps it running) or is killed with SIGKILL before it could exit 66.
 TEST(TestServerIT, SanitizerReportInTheChildLogFailsTheTest) {
-  TempDir dir("tideskv-fake-server");
+  TempDir dir("larderkv-fake-server");
   for (const char* marker : {"WARNING: ThreadSanitizer: data race (pid=1)",
                              "ERROR: AddressSanitizer: heap-use-after-free on address 0x1",
                              "ERROR: LeakSanitizer: detected memory leaks",
@@ -97,12 +97,12 @@ TEST(TestServerIT, SanitizerReportInTheChildLogFailsTheTest) {
           TestServer s(g_fake_server, {.wait_ready = false});
           ASSERT_TRUE(WaitForLog(s, g_marker));
         },
-        "sanitizer report in tideskv-server");
+        "sanitizer report in larderkv-server");
   }
 }
 
 TEST(TestServerIT, KilledChildWithASanitizerReportStillFailsTheTest) {
-  TempDir dir("tideskv-fake-server");
+  TempDir dir("larderkv-fake-server");
   g_marker = "WARNING: ThreadSanitizer: data race (pid=1)";
   g_fake_server = WriteFakeServer(dir, "echo '" + g_marker + "' >&2");
   EXPECT_NONFATAL_FAILURE(
@@ -111,14 +111,14 @@ TEST(TestServerIT, KilledChildWithASanitizerReportStillFailsTheTest) {
         ASSERT_TRUE(WaitForLog(s, g_marker));
         s.Kill9();
       },
-      "sanitizer report in tideskv-server");
+      "sanitizer report in larderkv-server");
 }
 
 // CF-M6b-11: TSan's deadlock detector aborts a thread holding more than 64 mutexes (an MSET of ~100 keys
 // takes ~100 key stripes), so child servers run with detect_deadlocks=0; the inherited options are kept.
 // The harness also passes the narrow suppressions file and clears DEBUGINFOD_URLS.
 TEST(TestServerIT, ChildRunsWithTheHarnessSanitizerOptions) {
-  TempDir dir("tideskv-fake-server");
+  TempDir dir("larderkv-fake-server");
   g_fake_server =
       WriteFakeServer(dir, "echo \"tsan=[$TSAN_OPTIONS] debuginfod=[${DEBUGINFOD_URLS-unset}]\" >&2");
   TestServer s(g_fake_server, {.wait_ready = false, .env = {{"TSAN_OPTIONS", "verbosity=0"}}});
@@ -127,16 +127,16 @@ TEST(TestServerIT, ChildRunsWithTheHarnessSanitizerOptions) {
   EXPECT_NE(log.find("tsan=[verbosity=0:"), std::string::npos) << log;
   EXPECT_NE(log.find("detect_deadlocks=0"), std::string::npos) << log;
   // The narrow suppressions for third-party code (tests/sanitizers/tsan.supp), as an existing file.
-  const std::string supp = std::string("suppressions=") + TIDESKV_TSAN_SUPPRESSIONS;
+  const std::string supp = std::string("suppressions=") + LARDERKV_TSAN_SUPPRESSIONS;
   EXPECT_NE(log.find(supp), std::string::npos) << log;
-  EXPECT_TRUE(std::filesystem::exists(TIDESKV_TSAN_SUPPRESSIONS));
+  EXPECT_TRUE(std::filesystem::exists(LARDERKV_TSAN_SUPPRESSIONS));
   // A symbolizer must never wait on the network mid-report (with the gate held): no debuginfod.
   EXPECT_NE(log.find("debuginfod=[]"), std::string::npos) << log;
 }
 
 // The real server, started and stopped cleanly, leaves no sanitizer report (in the asan and tsan builds).
 TEST(TestServerIT, CleanServerRunHasNoSanitizerReport) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
@@ -147,7 +147,7 @@ TEST(TestServerIT, CleanServerRunHasNoSanitizerReport) {
 // CF-M6b-11: one command holding ~200 key stripes at once; without detect_deadlocks=0 a TSan child
 // aborts here (sanitizer_deadlock_detector.h:67, more than 64 held locks).
 TEST(TestServerIT, ManyKeyMsetRunsUnderEverySanitizer) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   std::vector<std::string> cmd = {"MSET"};
@@ -175,7 +175,7 @@ std::string ThreadStates(pid_t pid) {
 // stop reaches it. Pause must return only once every thread is stopped, or a test's "frozen" replica may
 // still acknowledge the writes sent right after it (WaitIT under load).
 TEST(TestServerIT, PauseReturnsOnceEveryThreadIsStopped) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   for (int round = 0; round < 100; ++round) {
     s.Pause();
     const std::string states = ThreadStates(s.pid());
@@ -191,15 +191,15 @@ TEST(TestServerIT, PauseReturnsOnceEveryThreadIsStopped) {
 // deletes the data dir of a running server: its next flush fails, and the background checkpoint then holds
 // SIGTERM up to TidesDB's 60 s flush wait (ReplicationIT under load). The harness reports it.
 TEST(TestServerIT, ADataDirRemovedWhileTheServerRunsFailsTheTest) {
-  auto dir = std::make_unique<TempDir>("tideskv-it-data");
+  auto dir = std::make_unique<TempDir>("larderkv-it-data");
   g_data_dir = dir->str();
   EXPECT_NONFATAL_FAILURE(
       {
-        TestServer s(TIDESKV_SERVER_BIN, {.dir = g_data_dir});
+        TestServer s(LARDERKV_SERVER_BIN, {.dir = g_data_dir});
         std::filesystem::remove_all(g_data_dir);
       },
       "data dir was removed while the server ran");
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

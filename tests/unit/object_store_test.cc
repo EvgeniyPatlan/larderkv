@@ -8,7 +8,7 @@
 #include "exec/recording_txn.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ExpireKeyFor;
@@ -261,4 +261,4 @@ TEST_F(ObjectStoreTest, PutObjectMetaKeepsTheExpireEntry) {
   EXPECT_TRUE((*view)->Get(ColumnFamily::kExpire, encoding::ExpireKeyFor(0, 9000, "s")).ok());
 }
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

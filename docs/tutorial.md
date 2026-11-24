@@ -1,11 +1,11 @@
-# TidesKV tutorial
+# LarderKV tutorial
 
-TidesKV is a Redis 7.2-compatible server that keeps its data on disk in [TidesDB](https://github.com/tidesdb/tidesdb), an LSM-tree storage engine. Any Redis client works unchanged, and the dataset can be larger than RAM.
+LarderKV is a Redis 7.2-compatible server that keeps its data on disk in [TidesDB](https://github.com/tidesdb/tidesdb), an LSM-tree storage engine. Any Redis client works unchanged, and the dataset can be larger than RAM.
 
 This tutorial has two parts:
 
-- [A guided demo](#part-1-guided-demo), five short acts that show TidesKV working end to end. It takes about 15 minutes, and every reply shown was checked against a TidesKV 0.1.0 server.
-- [How TidesKV works](#part-2-how-tideskv-works): the architecture, the storage model, every supported command, and configuration.
+- [A guided demo](#part-1-guided-demo), five short acts that show LarderKV working end to end. It takes about 15 minutes, and every reply shown was checked against a LarderKV 0.1.0 server.
+- [How LarderKV works](#part-2-how-larderkv-works): the architecture, the storage model, every supported command, and configuration.
 
 ## Contents
 
@@ -17,7 +17,7 @@ This tutorial has two parts:
   - [Act 4: replication](#act-4-replication)
   - [Act 5: cluster and live slot migration](#act-5-cluster-and-live-slot-migration)
   - [Clean up](#clean-up)
-- [Part 2: how TidesKV works](#part-2-how-tideskv-works)
+- [Part 2: how LarderKV works](#part-2-how-larderkv-works)
   - [Architecture](#architecture)
   - [Storage: Redis types on an LSM-tree](#storage-redis-types-on-an-lsm-tree)
   - [Durability](#durability)
@@ -41,7 +41,7 @@ You need one terminal for each server and one for the client. The demo uses thes
 
 | Port | Role |
 |---|---|
-| 6666 | master (TidesKV's default port, not Redis's 6379) |
+| 6666 | master (LarderKV's default port, not Redis's 6379) |
 | 6667 | replica |
 | 7001, 7002 | cluster nodes |
 
@@ -51,14 +51,14 @@ You need one terminal for each server and one for the client. The demo uses thes
    sudo apt-get install -y cmake ninja-build build-essential git liblz4-dev libzstd-dev redis-tools
    cmake --preset release
    cmake --build --preset release -j
-   export TIDESKV=$PWD/build/release/src/tideskv-server
+   export LARDERKV=$PWD/build/release/src/larderkv-server
    ```
 
 2. Start the server. `--sync-mode full` fsyncs every write before acknowledging it, which Act 3 relies on:
 
    ```bash
    mkdir -p /tmp/demo
-   $TIDESKV --port 6666 --dir /tmp/demo/master --sync-mode full
+   $LARDERKV --port 6666 --dir /tmp/demo/master --sync-mode full
    ```
 
 3. In the client terminal, check that it answers:
@@ -74,7 +74,7 @@ You need one terminal for each server and one for the client. The demo uses thes
 alias redis-cli='docker run --rm -i --network host redis:7.2.5 redis-cli'
 ```
 
-> **Talking point:** nothing here is TidesKV-specific. The stock Redis CLI connects, and so do redis-py, Jedis, go-redis and other Redis clients.
+> **Talking point:** nothing here is LarderKV-specific. The stock Redis CLI connects, and so do redis-py, Jedis, go-redis and other Redis clients.
 
 ### Act 1: it speaks Redis
 
@@ -130,7 +130,7 @@ SELECT 1                            # 16 databases, as in Redis
 HELLO 3                             # switch this connection to RESP3
 ```
 
-> **Talking point:** the replies follow Redis 7.2. In CI a differential test sends the same commands to TidesKV and to a real Redis 7.2 and compares the replies.
+> **Talking point:** the replies follow Redis 7.2. In CI a differential test sends the same commands to LarderKV and to a real Redis 7.2 and compares the replies.
 
 ### Act 2: transactions and scripts
 
@@ -167,7 +167,7 @@ Run it four times. It returns 1, 2, 3, and then `(error) rate limited`. `SCRIPT 
 
 ### Act 3: pull the plug, keep the data
 
-This is the strongest part of the demo. Redis keeps its data in RAM. TidesKV writes data to disk before acknowledging it.
+This is the strongest part of the demo. Redis keeps its data in RAM. LarderKV writes data to disk before acknowledging it.
 
 1. Write a key. The server is running with `--sync-mode full`:
 
@@ -178,13 +178,13 @@ This is the strongest part of the demo. Redis keeps its data in RAM. TidesKV wri
 2. Kill the server hard, so nothing gets a chance to flush. Only the master is running at this point:
 
    ```bash
-   pkill -9 -x tideskv-server
+   pkill -9 -x larderkv-server
    ```
 
 3. Start it again on the same directory and read the data back:
 
    ```bash
-   $TIDESKV --port 6666 --dir /tmp/demo/master --sync-mode full
+   $LARDERKV --port 6666 --dir /tmp/demo/master --sync-mode full
    redis-cli -p 6666 GET important       # "saved-before-crash"
    redis-cli -p 6666 HGETALL user:1      # everything from Act 1 is still there
    redis-cli -p 6666 DBSIZE
@@ -197,7 +197,7 @@ This is the strongest part of the demo. Redis keeps its data in RAM. TidesKV wri
 1. Start a second, empty server as the replica, in a new terminal:
 
    ```bash
-   $TIDESKV --port 6667 --dir /tmp/demo/replica
+   $LARDERKV --port 6667 --dir /tmp/demo/replica
    ```
 
 2. Point it at the master. It gets a full copy of the data, then follows every new write:
@@ -235,13 +235,13 @@ This is the strongest part of the demo. Redis keeps its data in RAM. TidesKV wri
 
 ### Act 5: cluster and live slot migration
 
-TidesKV nodes don't gossip with each other. A controller tells every node the topology. In production that is [kvrocks-controller](https://github.com/apache/kvrocks-controller); here you play the controller by hand.
+LarderKV nodes don't gossip with each other. A controller tells every node the topology. In production that is [kvrocks-controller](https://github.com/apache/kvrocks-controller); here you play the controller by hand.
 
 1. Start two nodes in cluster mode, in two terminals:
 
    ```bash
-   $TIDESKV --port 7001 --dir /tmp/demo/c1 --cluster-enabled yes
-   $TIDESKV --port 7002 --dir /tmp/demo/c2 --cluster-enabled yes
+   $LARDERKV --port 7001 --dir /tmp/demo/c1 --cluster-enabled yes
+   $LARDERKV --port 7002 --dir /tmp/demo/c2 --cluster-enabled yes
    ```
 
 2. Give each node a 40-character ID, then push the same topology to both. Node 1 owns slots 0–8191 and node 2 owns slots 8192–16383:
@@ -281,7 +281,7 @@ TidesKV nodes don't gossip with each other. A controller tells every node the to
 
    The last number of `SETNODES` and `SETSLOT` is the topology version. Each change must raise it.
 
-> **Talking point:** writes to the slot keep working during a migration. Only the final moment, when the source sends the last changes, is fenced with a short `TRYAGAIN`, and no acknowledged write is lost. Apache Kvrocks's own migration test suites run against TidesKV in CI.
+> **Talking point:** writes to the slot keep working during a migration. Only the final moment, when the source sends the last changes, is fenced with a short `TRYAGAIN`, and no acknowledged write is lost. Apache Kvrocks's own migration test suites run against LarderKV in CI.
 
 ### Clean up
 
@@ -293,7 +293,7 @@ rm -rf /tmp/demo
 
 ---
 
-## Part 2: how TidesKV works
+## Part 2: how LarderKV works
 
 ### Architecture
 
@@ -347,7 +347,7 @@ TidesDB is a log-structured merge-tree (LSM-tree) engine, the same family as Roc
 
 **The trade-off:** compaction rewrites data more than once (write amplification), and a deleted key takes disk space until compaction removes it.
 
-**The data model.** TidesDB stores only sorted byte keys and values. TidesKV keeps five column families, which are separate key spaces inside one TidesDB database:
+**The data model.** TidesDB stores only sorted byte keys and values. LarderKV keeps five column families, which are separate key spaces inside one TidesDB database:
 
 | Column family | Key | Holds |
 |---|---|---|
@@ -362,7 +362,7 @@ What follows from this layout:
 - `HGET user:1 name` reads one `subkey` entry, not the whole hash, so large hashes, sets and sorted sets stay cheap.
 - `ZRANGEBYSCORE` is a range scan over `zscore`, because scores are stored in an order-preserving encoding.
 - The slot is in every key, so a cluster migration copies one slot with one prefix scan.
-- Each collection has an object id in its sub-keys. `DEL` of a big hash removes all of its sub-keys with one range delete, not one delete per field. Once `compaction-collection-deletes` (default 1000) such deletes have happened, TidesKV compacts the `subkey` and `zscore` column families to reclaim the space, provided the deleted elements are at least `compaction-collection-dead-ratio` (default 0.2) of the live sub-keys. Deletes whose element count is unknown (on replicas, slot imports) skip that check, and it is also skipped once the delete count reaches 64 times the threshold, so a compaction is never deferred for good. Setting the ratio to 0 compacts at the count threshold alone.
+- Each collection has an object id in its sub-keys. `DEL` of a big hash removes all of its sub-keys with one range delete, not one delete per field. Once `compaction-collection-deletes` (default 1000) such deletes have happened, LarderKV compacts the `subkey` and `zscore` column families to reclaim the space, provided the deleted elements are at least `compaction-collection-dead-ratio` (default 0.2) of the live sub-keys. Deletes whose element count is unknown (on replicas, slot imports) skip that check, and it is also skipped once the delete count reaches 64 times the threshold, so a compaction is never deferred for good. Setting the ratio to 0 compacts at the count threshold alone.
 
 ### Durability
 
@@ -394,7 +394,7 @@ Replicas are read-only by default (`replica-read-only yes`).
 
 - Start each node with `cluster-enabled yes`. This can only be set at startup.
 - Keys map to 16384 hash slots, as in Redis Cluster. A `{hash tag}` in the key forces related keys into one slot.
-- A controller pushes the topology to each node with `CLUSTERX SETNODEID` and `CLUSTERX SETNODES`. Nodes don't gossip. [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a TidesKV cluster.
+- A controller pushes the topology to each node with `CLUSTERX SETNODEID` and `CLUSTERX SETNODES`. Nodes don't gossip. [kvrocks-controller](https://github.com/apache/kvrocks-controller) 1.3.0 can manage a LarderKV cluster.
 - Redis Cluster clients work unchanged. They follow `MOVED` and `ASK` redirects and use `READONLY` to read from replicas.
 - **Slot migration** (`CLUSTERX MIGRATE <slot|from-to> <target-node-id>`) works in four steps:
   1. The source streams the slot's data to the target.
@@ -404,7 +404,7 @@ Replicas are read-only by default (`replica-read-only yes`).
 
 ### Command reference
 
-TidesKV 0.1.0 supports 168 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
+LarderKV 0.1.0 supports 168 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
 
 | Group | Use | Commands |
 |---|---|---|
@@ -428,9 +428,9 @@ TidesKV 0.1.0 supports 168 commands. They behave as in Redis 7.2, so the [Redis 
 
 Settings are read in this order, and later sources win:
 
-1. A config file, one `name value` per line, as in Redis: `tideskv-server tideskv.conf`.
-2. The `TIDESKV_REQUIREPASS` environment variable.
-3. Command-line pairs: `--port 6380 --dir /var/lib/tideskv`.
+1. A config file, one `name value` per line, as in Redis: `larderkv-server larderkv.conf`.
+2. The `LARDERKV_REQUIREPASS` environment variable.
+3. Command-line pairs: `--port 6380 --dir /var/lib/larderkv`.
 
 `CONFIG GET *` lists every setting. `CONFIG SET` changes the ones marked runtime below. The others need a restart.
 
@@ -499,7 +499,7 @@ For cluster mode, use your client's cluster mode, such as `redis.RedisCluster` o
 ### Differences from Redis
 
 - **Not supported yet** (planned for v1.x): Streams, Bitmaps, HyperLogLog, Geo, Pub/Sub, JSON, Search, TLS, ACLs, and the commands `MOVE`, `COPY`, `SWAPDB`, `OBJECT` and `CLIENT LIST`.
-- **On-disk format:** TidesKV cannot read Redis RDB files or a Kvrocks data directory, and won't. Move data through a client instead. The project is pre-1.0, so the on-disk format may still change between versions.
+- **On-disk format:** LarderKV cannot read Redis RDB files or a Kvrocks data directory, and won't. Move data through a client instead. The project is pre-1.0, so the on-disk format may still change between versions.
 - **Default port** is 6666, not 6379.
 - **Memory:** there is no `maxmemory` or eviction, because data lives on disk. Memory use is governed by `block-cache-size`, `memtable-size` and `memtable-queue-max-memory`.
 

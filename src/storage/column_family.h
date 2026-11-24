@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace tideskv {
+namespace larderkv {
 
 // Column families (spec §4.1). Values are stable: they appear in replog records.
 enum class ColumnFamily : uint8_t { kMeta = 0, kSubkey, kZScore, kExpire, kReplog, kSys };
@@ -18,4 +18,4 @@ inline constexpr size_t CfIndex(ColumnFamily cf) { return static_cast<size_t>(cf
 
 std::string_view ColumnFamilyName(ColumnFamily cf);
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -13,7 +13,7 @@
 #include "types/cursor_store.h"
 #include "types/scan.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Resolves the cursor to a position inside the current db (D9: unknown or foreign = restart). A saved
@@ -82,4 +82,4 @@ void RegisterScanCommands(CommandRegistry& r) {
   r.Register({"randomkey", 1, kCmdReadOnly, 0, 0, 0, &RandomKeyCmd});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -17,7 +17,7 @@
 
 // The replication commands with Redis 7.2's client-visible texts: the master side of the handshake (M6a D8,
 // D10: PSYNC, SYNC, REPLCONF; redis72-replication §6), and REPLICAOF / SLAVEOF / ROLE (D14, §1-§2).
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // REPLCONF ip-address, else the host part of the connection's "ip:port".
@@ -65,7 +65,7 @@ void Psync(ExecContext& ctx, const ArgList& argv) {
 
 void Sync(ExecContext& ctx, const ArgList& /*argv*/) {
   if (ctx.session.is_replica_link) return;
-  ctx.reply.Error(kErrSyncNotSupported);  // TidesKV streams no RDB (redis72-replication §6)
+  ctx.reply.Error(kErrSyncNotSupported);  // LarderKV streams no RDB (redis72-replication §6)
 }
 
 // Applies one option pair to the session; false after replying an error. *silent: ACK / GETACK, which
@@ -105,7 +105,7 @@ bool ApplyReplconf(ExecContext& ctx, std::string_view opt, const std::string& va
   return true;
 }
 
-// REPLCONF <option> <value> ... (replconfCommand, rp:1169): pairwise, +OK once at the end. TidesKV: with
+// REPLCONF <option> <value> ... (replconfCommand, rp:1169): pairwise, +OK once at the end. LarderKV: with
 // key-layout among the options the reply is this master's layout (+slotted or +slotless) instead, so the
 // replica learns it before PSYNC; a master that predates layouts answers -ERR (and is slotted).
 void Replconf(ExecContext& ctx, const ArgList& argv) {
@@ -198,10 +198,10 @@ void RegisterReplicationCommands(CommandRegistry& r) {
   r.Register({"replconf", -1, kCmdAdmin | kCmdNoScript | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
               &Replconf});
   r.Register({"replicaof", 3, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0,
-              &Replicaof});  // loading: TidesKV divergence (M6b D7)
+              &Replicaof});  // loading: LarderKV divergence (M6b D7)
   r.Register({"slaveof", 3, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0,
-              &Replicaof});  // loading: TidesKV divergence (M6b D7)
+              &Replicaof});  // loading: LarderKV divergence (M6b D7)
   r.Register({"role", 1, kCmdNoScript | kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Role});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

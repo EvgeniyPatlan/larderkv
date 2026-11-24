@@ -53,7 +53,7 @@ uc_cell() {
   mkdir -p "$(dirname "$OUT/$name")"
   settle "$OUT/$name.settle" || { echo "could not read the server's cgroup to wait for it to settle" >"$OUT/$name.status"; return 1; }
   if ((warm > 0)); then memtier "$name.warmup" "$@" --test-time="$warm" || true; fi
-  mc=tideskv-bench-memtier-$TS-${name//\//-}
+  mc=larderkv-bench-memtier-$TS-${name//\//-}
   stats_sampler "$mc" >"$OUT/$name.client.jsonl" & cpid=$!
   MEASURE_INFO=INFO MEMTIER_CNAME=$mc measure_memtier "$name" "$@" --test-time="$dur"
   stop_sampler "$cpid"
@@ -62,8 +62,8 @@ uc_cell() {
 }
 
 # DU_HEADER every INTERVAL seconds until the shell exits. Columns 2 and 3 are apparent sizes (du -sb); Kvrocks' archive/
-# WAL dir feeds column 3 (no such dir under TidesKV: 0). Columns 4 and 5 are the same two figures as allocated bytes
-# (du --block-size=1: what the filesystem really holds, since TidesKV's files are preallocated) and were appended last
+# WAL dir feeds column 3 (no such dir under LarderKV: 0). Columns 4 and 5 are the same two figures as allocated bytes
+# (du --block-size=1: what the filesystem really holds, since LarderKV's files are preallocated) and were appended last
 # so that older readers keep their column indexes.
 DU_HEADER="epoch_s,bytes,wal_archive_bytes,allocated_bytes,wal_archive_allocated_bytes"
 uc_du_sampler() {
@@ -221,26 +221,26 @@ print(" ".join(str(max(1, int(low * pct / 100 / conns))) for pct in (25, 50, 75)
 PY
 }
 
-# The TidesKV image's docker id (its tag is a content hash of the sources; the id also changes with a rebuild).
-uc_tideskv_image_id() { docker image inspect -f '{{.Id}}' "${TIDESKV_IMAGE:-}" 2>/dev/null || echo unknown; }
+# The LarderKV image's docker id (its tag is a content hash of the sources; the id also changes with a rebuild).
+uc_larderkv_image_id() { docker image inspect -f '{{.Id}}' "${LARDERKV_IMAGE:-}" 2>/dev/null || echo unknown; }
 
-# meta.json: the shared fields plus mode, reps, cases, cache_accounting, the fio statuses and the TidesKV image id.
+# meta.json: the shared fields plus mode, reps, cases, cache_accounting, the fio statuses and the LarderKV image id.
 uc_write_meta() {
   local common
   mapfile -t common < <(meta_common_fields)
   write_meta_kv "$OUT/meta.json" "${common[@]}" \
     "size=$UC_MODE" "mode=$UC_MODE" "#reps=$UC_REPS" "cases=$UC_CASES_RUN" "cache_accounting=$UC_CACHE_ACCOUNTING" \
     "fio_fsync_status=${FIO_FSYNC_STATUS:-not run}" "fio_append_status=${FIO_APPEND_STATUS:-not run}" \
-    "fio_status=${FIO_STATUS:-not run}" "tideskv_image_id=$(uc_tideskv_image_id)" "#warmup_s=$UC_WARMUP" \
+    "fio_status=${FIO_STATUS:-not run}" "larderkv_image_id=$(uc_larderkv_image_id)" "#warmup_s=$UC_WARMUP" \
     "#duration_s=$UC_DURATION" "#threads=$UC_THREADS" "#clients=$UC_CLIENTS"
 }
 
 # Fields a resumed run must share with the run directory's meta.json (ruling F4), as key=value lines for this run.
-UC_RESUME_KEYS="mode tideskv_image tideskv_image_id kvrocks_image memtier_image server_cpus server_mem client_cpus quiesce_max_s"
+UC_RESUME_KEYS="mode larderkv_image larderkv_image_id kvrocks_image memtier_image server_cpus server_mem client_cpus quiesce_max_s"
 uc_identity() {
   local k
   echo "mode=$UC_MODE"
-  echo "tideskv_image_id=$(uc_tideskv_image_id)"
+  echo "larderkv_image_id=$(uc_larderkv_image_id)"
   # an if, not `[[ ]] && echo`: a last non-matching line would fail the loop and, under errexit, the caller's subshell
   while IFS= read -r k; do
     k=${k#\#}  # meta_common_fields marks integer fields with a leading #
@@ -250,12 +250,12 @@ uc_identity() {
 
 # The images this run uses, stamped into each rep dir by _uc_run.
 uc_image_stamp() {
-  mapfile -t UC_IMAGE_STAMP < <(uc_identity | grep -e '^tideskv_image' -e '^kvrocks_image'; echo "memtier_image=$MEMTIER_IMAGE")
+  mapfile -t UC_IMAGE_STAMP < <(uc_identity | grep -e '^larderkv_image' -e '^kvrocks_image'; echo "memtier_image=$MEMTIER_IMAGE")
 }
 
 # Resuming into a run directory written with other images, mode or resources would mix their results: when
 # $OUT/meta.json exists and differs from this run in a UC_RESUME_KEYS field, print what differs and return 2. A field
-# the old meta.json does not have is not compared (tideskv_image_id is newer than the first runs).
+# the old meta.json does not have is not compared (larderkv_image_id is newer than the first runs).
 uc_check_resume() {
   [[ -e $OUT/meta.json ]] || return 0
   uc_identity | python3 -c '

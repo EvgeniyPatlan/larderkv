@@ -1,4 +1,4 @@
-// Package util starts tideskv-server for the compatibility suites ported from Apache Kvrocks.
+// Package util starts larderkv-server for the compatibility suites ported from Apache Kvrocks.
 package util
 
 import (
@@ -18,21 +18,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var binPath = flag.String("binPath", "", "path to the tideskv-server binary")
+var binPath = flag.String("binPath", "", "path to the larderkv-server binary")
 
 // KvrocksServerConfigs keeps the upstream type name so ported tests compile unchanged.
 type KvrocksServerConfigs = map[string]string
 
-// Config keys tideskv understands; anything else from an upstream test is ignored (logged).
+// Config keys larderkv understands; anything else from an upstream test is ignored (logged).
 var supportedConfigs = map[string]bool{
 	"requirepass": true, "maxclients": true, "workers": true,
 	"replica-announce-ip": true, "replica-announce-port": true, "masterauth": true, "repl-timeout": true,
 	"repl-backlog-size": true, "replica-serve-stale-data": true, "min-replicas-to-write": true,
 	"min-replicas-max-lag": true, "key-load-delay": true, "rdb-key-save-delay": true,
-	"bind": true, "cluster-enabled": true, // tideskv: cluster knobs added in M7a
+	"bind": true, "cluster-enabled": true, // larderkv: cluster knobs added in M7a
 	"migrate-type": true, "migrate-batch-size-kb": true, "migrate-batch-rate-limit-mb": true,
-	"migrate-sequence-gap": true, "migrate-delay-ms": true, // tideskv: migration knobs added in M7b
-} // tideskv: replication knobs added in M6b
+	"migrate-sequence-gap": true, "migrate-delay-ms": true, // larderkv: migration knobs added in M7b
+} // larderkv: replication knobs added in M6b
 
 type KvrocksServer struct {
 	t        testing.TB
@@ -40,11 +40,11 @@ type KvrocksServer struct {
 	addr     *net.TCPAddr
 	dir      string
 	log      *os.File
-	args     []string // tideskv: everything but --port, kept for Start/Restart
-	password string   // tideskv: requirepass, for the readiness probe
+	args     []string // larderkv: everything but --port, kept for Start/Restart
+	password string   // larderkv: requirepass, for the readiness probe
 }
 
-// child is one run of tideskv-server; err is valid once done is closed.
+// child is one run of larderkv-server; err is valid once done is closed.
 type child struct {
 	cmd  *exec.Cmd
 	done chan struct{}
@@ -53,7 +53,7 @@ type child struct {
 
 const (
 	spawnAttempts = 5
-	exitPortInUse = 3 // tideskv-server: the port is taken (as in tests/support/test_server.cc)
+	exitPortInUse = 3 // larderkv-server: the port is taken (as in tests/support/test_server.cc)
 	readyTimeout  = 10 * time.Second
 )
 
@@ -67,14 +67,14 @@ func freePort(t testing.TB) int {
 // pickPort chooses a fresh port for StartServer (a variable so the harness test can hand out a taken one).
 var pickPort = freePort
 
-// StartServer launches tideskv-server on a free port with a private data dir and waits until it answers.
+// StartServer launches larderkv-server on a free port with a private data dir and waits until it answers.
 func StartServer(t testing.TB, configs map[string]string) *KvrocksServer {
-	require.NotEmpty(t, *binPath, "pass -binPath=<tideskv-server>")
+	require.NotEmpty(t, *binPath, "pass -binPath=<larderkv-server>")
 	dir := t.TempDir()
 	args := []string{"--dir", dir, "--loglevel", "warning", "--workers", "4"}
 	for k, v := range configs {
 		if !supportedConfigs[k] {
-			t.Logf("tideskv: ignoring unsupported config %q", k)
+			t.Logf("larderkv: ignoring unsupported config %q", k)
 			continue
 		}
 		args = append(args, "--"+k, v)
@@ -108,7 +108,7 @@ func (s *KvrocksServer) start(freshPort bool) {
 			<-s.proc.done
 			out, _ := os.ReadFile(s.log.Name())
 			_ = s.log.Close()
-			require.FailNow(s.t, fmt.Sprintf("tideskv-server did not become ready on port %d (%v); log:\n%s",
+			require.FailNow(s.t, fmt.Sprintf("larderkv-server did not become ready on port %d (%v); log:\n%s",
 				s.addr.Port, s.proc.err, out))
 		}
 		_ = s.log.Close()
@@ -196,10 +196,10 @@ func (s *KvrocksServer) Close() {
 	}
 	select {
 	case <-s.proc.done:
-		require.NoError(s.t, s.proc.err, "tideskv-server exited with an error")
+		require.NoError(s.t, s.proc.err, "larderkv-server exited with an error")
 	case <-time.After(10 * time.Second):
 		_ = s.proc.cmd.Process.Kill()
-		require.Fail(s.t, "tideskv-server did not stop within 10s")
+		require.Fail(s.t, "larderkv-server did not stop within 10s")
 	}
 	_ = s.log.Close()
 }

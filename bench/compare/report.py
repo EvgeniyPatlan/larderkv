@@ -9,10 +9,10 @@ import os
 import re
 import sys
 
-SERVERS = ("tideskv", "kvrocks")
+SERVERS = ("larderkv", "kvrocks")
 LEVELS = ("relaxed", "strict")
 WORKLOADS = ("W1", "W2", "W3", "W4", "W5", "W6")
-NAMES = {"tideskv": "TidesKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB"}
+NAMES = {"larderkv": "LarderKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB"}
 BAD_INPUT = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, ZeroDivisionError)
 UNITS = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40,
          "kB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3}
@@ -283,12 +283,12 @@ def _w6_lines(meta, by, lv):
     return lines
 
 
-def header_lines(meta, title="# TidesKV vs Kvrocks"):
+def header_lines(meta, title="# LarderKV vs Kvrocks"):
     """Title, the run's identity line, the client line and the quiesce paragraph, as the W1-W6 report writes them."""
     m = lambda k: meta.get(k, "?")
     out = [title, "",
-           "TidesKV `%s`, `%s`, `%s`; size `%s`; warm-up %ss, timed %ss; server cpus `%s`, memory `%s`; host %s; %s." % (
-               m("tideskv_sha"), m("kvrocks_image"), m("memtier_image"), m("size"),
+           "LarderKV `%s`, `%s`, `%s`; size `%s`; warm-up %ss, timed %ss; server cpus `%s`, memory `%s`; host %s; %s." % (
+               m("larderkv_sha"), m("kvrocks_image"), m("memtier_image"), m("size"),
                m("warmup_s"), m("duration_s"), m("server_cpus"), m("server_mem"),
                m("host"), m("started_utc")),
            ""]
@@ -321,28 +321,28 @@ def render(meta, cells, disks, configs, run_dir=None):
     by = {(c["server"], c["level"], c["workload"]): c for c in cells}
     relaxed = meta.get("relaxed_mode", "none")
     out = header_lines(meta)
-    out += ["A ratio above 1 means TidesKV is ahead on throughput.", ""]
-    titles = {"relaxed": "Relaxed durability (TidesKV `sync-mode %s` vs Kvrocks `rocksdb.write_options.sync no`)" % relaxed,
-              "strict": "Strict durability (TidesKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)"}
+    out += ["A ratio above 1 means LarderKV is ahead on throughput.", ""]
+    titles = {"relaxed": "Relaxed durability (LarderKV `sync-mode %s` vs Kvrocks `rocksdb.write_options.sync no`)" % relaxed,
+              "strict": "Strict durability (LarderKV `sync-mode full` vs Kvrocks `rocksdb.write_options.sync yes`)"}
     for lv in LEVELS:
         out += ["## " + titles[lv], "",
-                "| W | TidesKV ops/s | Kvrocks ops/s | ratio | TidesKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms |",
+                "| W | LarderKV ops/s | Kvrocks ops/s | ratio | LarderKV p50/p99/p999 ms | Kvrocks p50/p99/p999 ms |",
                 "|---|---|---|---|---|---|"]
         notes = []
         for w in WORKLOADS:
-            t, k = by[("tideskv", lv, w)], by[("kvrocks", lv, w)]
+            t, k = by[("larderkv", lv, w)], by[("kvrocks", lv, w)]
             ratio = "–" if t["error"] is not None or k["error"] is not None or not k["ops"] else "%.2f" % (t["ops"] / k["ops"])
             out.append("| %s | %s | %s | %s | %s | %s |" % (w, _ops(t), _ops(k), ratio, _lat(t), _lat(k)))
             for c in (t, k):
                 if c["error"] is not None:
                     notes.append("- %s %s: %s" % (NAMES[c["server"]], w, c["error"]))
         out += [""]
-        out += ["| W | TidesKV CPU µs/op | Kvrocks CPU µs/op | TidesKV peak mem | Kvrocks peak mem "
-                "| TidesKV settle s | Kvrocks settle s | TidesKV disk B/op | Kvrocks disk B/op "
-                "| TidesKV compaction B/op |",
+        out += ["| W | LarderKV CPU µs/op | Kvrocks CPU µs/op | LarderKV peak mem | Kvrocks peak mem "
+                "| LarderKV settle s | Kvrocks settle s | LarderKV disk B/op | Kvrocks disk B/op "
+                "| LarderKV compaction B/op |",
                 "|---|---|---|---|---|---|---|---|---|---|"]
         for w in WORKLOADS:
-            t, k = by[("tideskv", lv, w)], by[("kvrocks", lv, w)]
+            t, k = by[("larderkv", lv, w)], by[("kvrocks", lv, w)]
             f = lambda c: "–" if c["cpu_us_per_op"] is None else "%.1f" % c["cpu_us_per_op"]
             g = lambda c: "–" if c["mem_peak_bytes"] is None else _gib(c["mem_peak_bytes"])
             h = lambda c: _fmt_settle(c["settle_s"], c["settle_capped"])

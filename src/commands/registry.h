@@ -10,7 +10,7 @@
 #include "resp/reply_builder.h"
 #include "server/session.h"
 
-namespace tideskv {
+namespace larderkv {
 
 class ServerServices;
 
@@ -106,4 +106,4 @@ CallFlags DeriveCallFlags(const Session& session, const CommandSpec& spec, uint3
 // command.
 void Dispatch(const CommandRegistry& registry, ExecContext& ctx, const ArgList& argv);
 
-}  // namespace tideskv
+}  // namespace larderkv

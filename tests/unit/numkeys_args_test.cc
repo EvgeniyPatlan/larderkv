@@ -4,7 +4,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Status Parse(const ArgList& argv, MultiPopArgs* out) { return ParseMultiPop(argv, 1, "LEFT", "RIGHT", out); }
@@ -38,4 +38,4 @@ TEST(NumkeysArgs, RedisErrorTexts) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

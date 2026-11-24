@@ -7,7 +7,7 @@
 #include "support/cluster_harness.h"
 #include "types/errors.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 const std::string kMovedFooToB = "MOVED 12182 127.0.0.1:7001";
@@ -250,4 +250,4 @@ TEST(ClusterRouting, ScriptCallsToAFencedSlotAnswerTryagain) {  // a fenced slot
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

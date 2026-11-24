@@ -6,13 +6,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(ListZsetPersistenceIT, ListsAndZsetsSurviveRestart) {
-  TempDir dir("tideskv-lz");
+  TempDir dir("larderkv-lz");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"RPUSH", "l", "a", "b", "c"}).integer, 3);
@@ -21,7 +21,7 @@ TEST(ListZsetPersistenceIT, ListsAndZsetsSurviveRestart) {
     EXPECT_EQ(c->Command({"PEXPIRE", "z", "100000"}).integer, 1);
     EXPECT_EQ(s.Terminate(), 0);
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   const RespValue l = c->Command({"LRANGE", "l", "0", "-1"});
@@ -34,9 +34,9 @@ TEST(ListZsetPersistenceIT, ListsAndZsetsSurviveRestart) {
 }
 
 TEST(ListZsetPersistenceIT, AcknowledgedPushesSurviveKill9WithSyncFull) {
-  TempDir dir("tideskv-lz9");
+  TempDir dir("larderkv-lz9");
   {
-    TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--sync-mode", "full"}, .dir = dir.str()});
+    TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--sync-mode", "full"}, .dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 200; ++i) ASSERT_EQ(c->Command({"RPUSH", "l", std::to_string(i)}).integer, i + 1);
@@ -44,7 +44,7 @@ TEST(ListZsetPersistenceIT, AcknowledgedPushesSurviveKill9WithSyncFull) {
       ASSERT_EQ(c->Command({"ZADD", "z", std::to_string(i), std::to_string(i)}).integer, 1);
     s.Kill9();
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"LLEN", "l"}).integer, 200);
@@ -53,4 +53,4 @@ TEST(ListZsetPersistenceIT, AcknowledgedPushesSurviveKill9WithSyncFull) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

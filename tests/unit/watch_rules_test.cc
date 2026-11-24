@@ -5,7 +5,7 @@
 #include "server/watch.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 struct Rule {
@@ -159,4 +159,4 @@ TEST(WatchCommand, BareWatchIsAnArityError) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

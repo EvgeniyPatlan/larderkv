@@ -4,7 +4,7 @@
 
 #include <memory>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(Status, DefaultIsOk) {
@@ -79,4 +79,4 @@ TEST(Status, TimedOut) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

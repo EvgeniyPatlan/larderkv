@@ -9,7 +9,7 @@
 #include "cluster/local_addrs.h"
 #include "cluster/nodes_parser.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 std::atomic<uint64_t> g_next_instance{1};
@@ -199,4 +199,4 @@ Status ClusterManager::Reset(bool keyspace_empty) {
   return Status::Ok();
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

@@ -11,7 +11,7 @@
 #include "types/errors.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -159,4 +159,4 @@ TEST_F(ZsetTypeTest, WrongType) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

@@ -1,6 +1,6 @@
 #ifndef SHA1_H
 #define SHA1_H
-#include <stdint.h> /* tideskv */
+#include <stdint.h> /* larderkv */
 /* ================ sha1.h ================ */
 /*
 SHA-1 in C

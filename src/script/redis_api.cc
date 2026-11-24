@@ -20,7 +20,7 @@
 // the number of results, or kRaise with the error value already pushed; the noexcept trampoline
 // calls lua_error only after every C++ object of XxxImpl is gone.
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr int kRaise = -1;
@@ -356,16 +356,16 @@ void SetCurrentRun(lua_State* L, ScriptRun* run) {
   lua_rawset(L, LUA_REGISTRYINDEX);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv
 
 // luaMaskCountHook (sl:1610-1628). No C++ object is alive at lua_error.
 extern "C" void ScriptCountHook(lua_State* L, lua_Debug* /*ar*/) noexcept {
-  tideskv::ScriptRun* run = tideskv::CurrentRun(L);
+  larderkv::ScriptRun* run = larderkv::CurrentRun(L);
   if (run == nullptr || (!run->killed && !run->host->ShouldKill())) return;  // sticky once killed
   run->killed = true;
   spdlog::info("Lua script killed by user with SCRIPT KILL.");
   // Fire on every line from now on, so the script cannot catch the error with pcall and loop.
   lua_sethook(L, ScriptCountHook, LUA_MASKLINE, 0);
-  tideskv::PushErrorTable(L, tideskv::kScriptErrKilled);
+  larderkv::PushErrorTable(L, larderkv::kScriptErrKilled);
   lua_error(L);
 }

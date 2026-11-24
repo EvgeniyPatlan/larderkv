@@ -10,11 +10,11 @@ extern "C" {
 #include <db.h>
 }
 
-TEST(Smoke, VersionIsSet) { EXPECT_EQ(tideskv::Version(), "0.1.0"); }
+TEST(Smoke, VersionIsSet) { EXPECT_EQ(larderkv::Version(), "0.1.0"); }
 
 // Proves TidesDB links and opens. (tests/ may touch TidesDB; src/ may not.)
 TEST(Smoke, TidesDbOpensAndCloses) {
-  tideskv::test::TempDir tmp("tideskv-smoke");
+  larderkv::test::TempDir tmp("larderkv-smoke");
   std::string path = (tmp.path() / "db").string();
   tidesdb_config_t cfg = tidesdb_default_config();
   cfg.db_path = path.data();

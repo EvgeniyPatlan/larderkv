@@ -9,14 +9,14 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 using namespace std::chrono_literals;
 
 struct BlockingOrderIT : ::testing::Test {
-  TestServer s{TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}}};
+  TestServer s{LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}}};
   std::unique_ptr<RespClient> Client() {
     auto c = s.Connect();
     EXPECT_NE(c, nullptr);
@@ -123,4 +123,4 @@ TEST_F(BlockingOrderIT, FifoAcrossClientsAndBlmoveCascade) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

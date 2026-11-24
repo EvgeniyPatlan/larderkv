@@ -9,7 +9,7 @@
 #include "script/sha1hex.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::string Lower(std::string_view s) {
@@ -217,4 +217,4 @@ void ScriptEngine::SetOnTimeout(std::function<void()> fn) {
   on_timeout_ = std::move(fn);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

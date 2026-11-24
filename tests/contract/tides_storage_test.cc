@@ -18,7 +18,7 @@ extern "C" {
 #include <db.h>
 }
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 StorageOptions OptionsFor(const TempDir& dir, const std::string& name = "db") {
@@ -219,7 +219,7 @@ TEST(TidesStorage, CheckpointReturnsPromptlyUnderSustainedCommits) {
   StorageOptions o = OptionsFor(dir);
   o.memtable_size = 64 * 1024;
   o.flush_threads = 1;
-  o.l0_stall_threshold = 64;  // TidesKV's own limit
+  o.l0_stall_threshold = 64;  // LarderKV's own limit
   auto s = MustOpen(o);
   ASSERT_NE(s, nullptr);
   std::atomic<bool> stop{false};
@@ -293,7 +293,7 @@ TEST(TidesStorageMaint, RequestedLz4IsAppliedOrFallsBackToNone) {
   TempDir dir;
   auto s = MustOpen(OptionsWith(dir, Compression::kLz4));
   ASSERT_NE(s, nullptr);
-#ifdef TIDESKV_TEST_COMPRESSION
+#ifdef LARDERKV_TEST_COMPRESSION
   EXPECT_EQ(s->compression(), Compression::kLz4);
 #else
   EXPECT_EQ(s->compression(), Compression::kNone);  // build has no LZ4: warn + fall back, never fail
@@ -344,11 +344,11 @@ TEST(TidesStorageMaint, ReopenWithSameCompressionKeepsData) {
 }
 
 // TidesDB 10.1.1's default dividing_level_offset (1) can rewrite an over-capacity level into itself
-// forever, compacting with no writes at all; TidesKV sets 0 on every family, existing ones included.
+// forever, compacting with no writes at all; LarderKV sets 0 on every family, existing ones included.
 TEST(TidesStorageMaint, EveryFamilyUsesDividingLevelOffsetZero) {
   TempDir dir;
   StorageOptions o = OptionsFor(dir);
-  {  // a family created by an older TidesKV, with TidesDB's default offset
+  {  // a family created by an older LarderKV, with TidesDB's default offset
     tidesdb_config_t cfg = tidesdb_default_config();
     cfg.db_path = o.path.data();
     tidesdb_t* db = nullptr;
@@ -687,4 +687,4 @@ TEST(TidesStorage, BatchWriteCostIsLinear) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

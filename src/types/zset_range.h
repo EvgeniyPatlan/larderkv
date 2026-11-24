@@ -7,7 +7,7 @@
 
 // ZRANGEBYSCORE/ZCOUNT/... score ranges (zslParseRange) and ZRANGEBYLEX/... lex ranges
 // (zslParseLexRange), with Redis 7.2.5's comparison rules (redis72-zset.md §0.5-0.6).
-namespace tideskv {
+namespace larderkv {
 
 struct ScoreRange {
   double min = 0, max = 0;
@@ -36,4 +36,4 @@ bool LexAboveMin(std::string_view member, const LexRange& r);
 bool LexBelowMax(std::string_view member, const LexRange& r);
 bool LexRangeEmpty(const LexRange& r);
 
-}  // namespace tideskv
+}  // namespace larderkv

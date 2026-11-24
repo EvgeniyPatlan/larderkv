@@ -3,12 +3,12 @@
 #include "support/it_helpers.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 // A replica of a port nobody listens on: its link never comes up.
 TEST(StaleReplicaIT, ServeStaleDataNoRefusesUntilSwitchedBack) {
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto c = r.Connect();
   ASSERT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
   ASSERT_EQ(c->Command({"REPLICAOF", "127.0.0.1", "1"}).str, "OK");
@@ -25,4 +25,4 @@ TEST(StaleReplicaIT, ServeStaleDataNoRefusesUntilSwitchedBack) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

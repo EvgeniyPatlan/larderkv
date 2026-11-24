@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/integration/replication/replication_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/integration/replication/replication_test.go; changes are marked "larderkv:".
 
 package replication
 
@@ -31,7 +31,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestClusterReplication(t *testing.T) {
@@ -45,7 +45,7 @@ func TestClusterReplication(t *testing.T) {
 	masterNodeID := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx00"
 	require.NoError(t, masterClient.Do(ctx, "clusterx", "SETNODEID", masterNodeID).Err())
 
-	// tideskv: no namespaces; #2214 is the boot-role case, M7a D19 (upstream also sets "repl-namespace-enabled")
+	// larderkv: no namespaces; #2214 is the boot-role case, M7a D19 (upstream also sets "repl-namespace-enabled")
 	replicaSrv := util.StartServer(t, map[string]string{"cluster-enabled": "yes"})
 	defer func() { replicaSrv.Close() }()
 	replicaClient := replicaSrv.NewClient()
@@ -117,7 +117,7 @@ func TestReplicationWithHostname(t *testing.T) {
 }
 
 func TestReplicationTransferCommandsRequireAdminPermission(t *testing.T) {
-	t.Skip("tideskv: no namespaces/ACL")
+	t.Skip("larderkv: no namespaces/ACL")
 }
 
 func TestReplicationLoading(t *testing.T) {
@@ -132,11 +132,11 @@ func TestReplicationLoading(t *testing.T) {
 	defer srvB.Close()
 	rdbB := srvB.NewClient()
 	defer func() { require.NoError(t, rdbB.Close()) }()
-	util.Populate(t, rdbB, "b", 5000, 10) // tideskv: something to load slowly
+	util.Populate(t, rdbB, "b", 5000, 10) // larderkv: something to load slowly
 
 	t.Run("Set instance A as slave of B", func(t *testing.T) {
 		ctx := context.Background()
-		// tideskv: Redis's hidden key-load-delay (µs per key) replaces fullsync-recv-file-delay
+		// larderkv: Redis's hidden key-load-delay (µs per key) replaces fullsync-recv-file-delay
 		require.NoError(t, rdbA.ConfigSet(ctx, "key-load-delay", "400").Err())
 		util.SlaveOf(t, rdbA, srvB)
 		require.Eventually(t, func() bool {
@@ -168,7 +168,7 @@ func TestReplicationBasics(t *testing.T) {
 		redis.Z{Score: 2, Member: "b"},
 		redis.Z{Score: 3, Member: "c"},
 	).Err())
-	// tideskv: the cuckoo-filter (cf.*) commands are Kvrocks-only and removed
+	// larderkv: the cuckoo-filter (cf.*) commands are Kvrocks-only and removed
 
 	slave := util.StartServer(t, map[string]string{})
 	defer slave.Close()
@@ -210,7 +210,7 @@ func TestReplicationBasics(t *testing.T) {
 	t.Run("FLUSHALL should be replicated", func(t *testing.T) {
 		require.NoError(t, masterClient.FlushAll(ctx).Err())
 		time.Sleep(100 * time.Millisecond)
-		// tideskv: no DBSIZE SCAN (Kvrocks-only)
+		// larderkv: no DBSIZE SCAN (Kvrocks-only)
 		require.Eventually(t, func() bool {
 			masterDBSize, err := masterClient.Do(ctx, "dbsize").Result()
 			require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestReplicationBasics(t *testing.T) {
 		require.EqualValues(t, 3, len(vals))
 		// The order of vals in master is: role, offset, slaves
 		require.EqualValues(t, "master", vals[0])
-		masterOffset, ok := vals[1].(int64) // tideskv: Redis 7.2 ROLE offset is an integer (Kvrocks: string)
+		masterOffset, ok := vals[1].(int64) // larderkv: Redis 7.2 ROLE offset is an integer (Kvrocks: string)
 		require.True(t, ok)
 		require.Greater(t, masterOffset, int64(0))
 		slaves, ok := vals[2].([]interface{})
@@ -240,7 +240,7 @@ func TestReplicationBasics(t *testing.T) {
 	})
 
 	t.Run("ROLE in slave reports slave in connected state", func(t *testing.T) {
-		vals, err := slaveClient.Do(ctx, "role").Slice() // tideskv: master_port and offset are integers in Redis 7.2
+		vals, err := slaveClient.Do(ctx, "role").Slice() // larderkv: master_port and offset are integers in Redis 7.2
 		require.NoError(t, err)
 		require.EqualValues(t, 5, len(vals))
 		// The order of vals in slave is: role, master_host, master_port, slave_state, offset
@@ -284,11 +284,11 @@ func TestReplicationWithMultiSlaves(t *testing.T) {
 }
 
 func TestReplicationWithLimitSpeed(t *testing.T) {
-	t.Skip("tideskv: no per-file transfer: full sync is a snapshot stream, M6b D1")
+	t.Skip("larderkv: no per-file transfer: full sync is a snapshot stream, M6b D1")
 }
 
 func TestReplicationShareCheckpoint(t *testing.T) {
-	t.Skip("tideskv: no checkpoint: each replica gets its own snapshot, M6b D1")
+	t.Skip("larderkv: no checkpoint: each replica gets its own snapshot, M6b D1")
 }
 
 func TestReplicationContinueRunning(t *testing.T) {
@@ -321,7 +321,7 @@ func TestReplicationContinueRunning(t *testing.T) {
 }
 
 func TestReplicationChangePassword(t *testing.T) {
-	t.Skip("tideskv: CLIENT KILL TYPE slave is not implemented")
+	t.Skip("larderkv: CLIENT KILL TYPE slave is not implemented")
 }
 
 func TestReplicationAnnounceIP(t *testing.T) {
@@ -371,12 +371,12 @@ func TestReplicationAnnounceIP(t *testing.T) {
 }
 
 func TestShouldNotReplicate(t *testing.T) {
-	t.Skip("tideskv: Kvrocks-only checks; Redis 7.2 has no such errors")
+	t.Skip("larderkv: Kvrocks-only checks; Redis 7.2 has no such errors")
 }
 
 func TestFullSyncReplication(t *testing.T) {
 	t.Parallel()
-	// tideskv: the backlog keeps only the newest batch, so the replica must full-sync
+	// larderkv: the backlog keeps only the newest batch, so the replica must full-sync
 	master := util.StartServer(t, map[string]string{"repl-backlog-size": "1"})
 	defer master.Close()
 	masterClient := master.NewClient()
@@ -390,7 +390,7 @@ func TestFullSyncReplication(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("Full sync replication should work correctly", func(t *testing.T) {
-		// tideskv: the replica writes as a standalone node first, so it presents its own replid and is
+		// larderkv: the replica writes as a standalone node first, so it presents its own replid and is
 		// full-synced deterministically instead of racing the backlog trimmer (preflight PF1/PF19)
 		require.NoError(t, slaveClient.Set(ctx, "standalone", "1", 0).Err())
 
@@ -419,11 +419,11 @@ func TestFullSyncReplication(t *testing.T) {
 }
 
 func TestSlaveLostMaster(t *testing.T) {
-	t.Skip("tideskv: needs util.SimpleTCPProxy and Kvrocks's replication-*-timeout-ms knobs; a SETNODES repoint is covered by Cluster.PlannedFailoverByTopologyPushConvergesAndClientsFollowMoved")
+	t.Skip("larderkv: needs util.SimpleTCPProxy and Kvrocks's replication-*-timeout-ms knobs; a SETNODES repoint is covered by Cluster.PlannedFailoverByTopologyPushConvergesAndClientsFollowMoved")
 }
 
 func TestReplicationGroupSyncConfig(t *testing.T) {
-	t.Skip("tideskv: RocksDB-specific")
+	t.Skip("larderkv: RocksDB-specific")
 }
 
 func TestReplicationWatermark(t *testing.T) {
@@ -470,9 +470,9 @@ func TestReplicationWatermark(t *testing.T) {
 }
 
 func TestReplicationSlowConsumerConfig(t *testing.T) {
-	t.Skip("tideskv: no slow-consumer knobs: senders keep no output buffer, M6b D15")
+	t.Skip("larderkv: no slow-consumer knobs: senders keep no output buffer, M6b D15")
 }
 
 func TestReplicationExponentialBackoff(t *testing.T) {
-	t.Skip("tideskv: CLIENT KILL TYPE slave is not implemented")
+	t.Skip("larderkv: CLIENT KILL TYPE slave is not implemented")
 }

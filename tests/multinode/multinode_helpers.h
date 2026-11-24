@@ -16,7 +16,7 @@
 #include "support/test_server.h"
 
 // Shared by the multi-node suites (M6a Task 15): node roles and links, seeds, and the convergence check.
-namespace tideskv::test::multinode {
+namespace larderkv::test::multinode {
 
 using namespace std::chrono_literals;
 
@@ -54,12 +54,12 @@ inline bool WaitConnected(const TestServer& replica, std::chrono::milliseconds t
   return c != nullptr && WaitFor([&] { return LinkState(*c) == "connected"; }, timeout);
 }
 
-// TIDESKV_MULTINODE_SEED reproduces a run; otherwise a fresh seed, printed so a failure can be replayed.
+// LARDERKV_MULTINODE_SEED reproduces a run; otherwise a fresh seed, printed so a failure can be replayed.
 inline uint32_t Seed() {
-  const char* env = std::getenv("TIDESKV_MULTINODE_SEED");
+  const char* env = std::getenv("LARDERKV_MULTINODE_SEED");
   const uint32_t seed =
       env != nullptr ? static_cast<uint32_t>(std::strtoul(env, nullptr, 10)) : std::random_device{}();
-  std::printf("[ multinode ] seed %u (rerun with TIDESKV_MULTINODE_SEED=%u)\n", seed, seed);
+  std::printf("[ multinode ] seed %u (rerun with LARDERKV_MULTINODE_SEED=%u)\n", seed, seed);
   return seed;
 }
 
@@ -141,4 +141,4 @@ inline void ExpectConverged(const TestServer& master, const std::vector<const Te
   ADD_FAILURE() << "replicas did not catch up within " << timeout.count() << " ms: " << report;
 }
 
-}  // namespace tideskv::test::multinode
+}  // namespace larderkv::test::multinode

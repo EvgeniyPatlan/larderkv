@@ -32,7 +32,7 @@
 #include "support/snapshot_frames.h"
 #include "types/errors.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -829,4 +829,4 @@ TEST(ReplicationManagerFullSync, AFailedAbortIsRefusedUntilTheRestartedClientDis
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

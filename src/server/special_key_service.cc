@@ -10,7 +10,7 @@
 
 #include "encoding/meta_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kPollInterval = std::chrono::milliseconds(100);
@@ -194,4 +194,4 @@ void SpecialKeyService::Run() {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

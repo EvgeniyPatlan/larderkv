@@ -10,7 +10,7 @@
 #include "encoding/object_codec.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::Metadata;
@@ -184,4 +184,4 @@ Status MoveObject(WriteTxn& txn, uint8_t db, std::string_view src, std::string_v
   return PutExpireEntry(txn, db, dst, obj.meta);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

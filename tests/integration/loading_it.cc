@@ -7,7 +7,7 @@
 #include "support/it_helpers.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -16,8 +16,8 @@ constexpr const char* kLoadingText = "LOADING Redis is loading the dataset in me
 
 // key-load-delay (D14) stretches the load so that clients meet it.
 TEST(LoadingIT, AReplicaLoadingAFullSyncAnswersLoadingThenServesTheData) {
-  TestServer master(TIDESKV_SERVER_BIN);
-  TestServer replica(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN);
   auto m = master.Connect();
   ASSERT_TRUE(FillKeys(*m, 5000));
   auto r = replica.Connect();
@@ -38,8 +38,8 @@ TEST(LoadingIT, AReplicaLoadingAFullSyncAnswersLoadingThenServesTheData) {
 
 // PF15/S11: a clean watching client is invalidated by the load (EXEC nil); a fresh one can WATCH during it.
 TEST(LoadingIT, WatchAcrossAFullSyncFailsExecAndWatchIsServedDuringTheLoad) {
-  TestServer master(TIDESKV_SERVER_BIN);
-  TestServer replica(TIDESKV_SERVER_BIN);
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN);
   auto m = master.Connect();
   ASSERT_TRUE(FillKeys(*m, 3000));
   auto r = replica.Connect();
@@ -59,4 +59,4 @@ TEST(LoadingIT, WatchAcrossAFullSyncFailsExecAndWatchIsServedDuringTheLoad) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -11,7 +11,7 @@
 
 // What erasing a slot range of db 0 writes (M7b D9), as replog ops; migrate::SlotEraser commits them through
 // Engine::WriteInternal. Pure: no Engine here (types/ never includes exec/, Writer's note 3).
-namespace tideskv {
+namespace larderkv {
 
 struct ExpireDeletes {
   std::vector<encoding::ReplOp> ops;  // DEL of the expire entry of each walked meta with a TTL
@@ -29,4 +29,4 @@ Result<ExpireDeletes> CollectExpireDeletes(ReadView& view, uint16_t first, uint1
 // (cleanups, IMPORT erases, FLUSHSLOTS) do not invalidate WATCH, as Kvrocks ClearKeysOfSlotRange does not.
 std::vector<encoding::ReplOp> SlotRangeDeletes(uint16_t first, uint16_t last);
 
-}  // namespace tideskv
+}  // namespace larderkv

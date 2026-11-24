@@ -18,7 +18,7 @@
 // L5 for M7b (D25): a slot migration under load, driven as kvrocks-controller drives it, and the node kill,
 // failover and push race that can interrupt one. Shard 0 = {0 master, 1 replica}, shard 1 = {2 master,
 // 3 replica}; 1000-1999 moves from shard 0 to shard 1.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -27,7 +27,7 @@ struct Nodes {
   explicit Nodes(int n) {
     for (int i = 0; i < n; ++i) {
       servers.push_back(std::make_unique<TestServer>(
-          TIDESKV_SERVER_BIN, TestServer::Options{.extra_args = {"--cluster-enabled", "yes"}}));
+          LARDERKV_SERVER_BIN, TestServer::Options{.extra_args = {"--cluster-enabled", "yes"}}));
       ptrs.push_back(servers.back().get());
     }
   }
@@ -282,4 +282,4 @@ TEST(Migration, TheControllerRaceKeepsRoutingAndCleansUp) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -7,7 +7,7 @@
 #include <optional>
 #include <utility>
 
-namespace tideskv::test::multinode {
+namespace larderkv::test::multinode {
 namespace {
 
 using namespace std::chrono_literals;
@@ -175,4 +175,4 @@ void ExpectAllAcked(const std::vector<uint16_t>& seeds, const std::vector<uint64
   }
 }
 
-}  // namespace tideskv::test::multinode
+}  // namespace larderkv::test::multinode

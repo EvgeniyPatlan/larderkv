@@ -17,15 +17,15 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/integration/slotmigrate/slotmigrate_test.go;
-// changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/integration/slotmigrate/slotmigrate_test.go;
+// changes are marked "larderkv:".
 
 package slotmigrate
 
 import (
 	"context"
 	"fmt"
-	"slices" // tideskv: Go 1.22's standard library; was golang.org/x/exp/slices
+	"slices" // larderkv: Go 1.22's standard library; was golang.org/x/exp/slices
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +33,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 type SlotMigrationState string
@@ -549,7 +549,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 	migrateAllTypes := func(t *testing.T, sync bool) {
 		testSlot += 1
 		keys := make(map[string]string, 0)
-		// tideskv: no bitmap, sortint, stream or json types (spec §12 v1.x backlog)
+		// larderkv: no bitmap, sortint, stream or json types (spec §12 v1.x backlog)
 		for _, typ := range []string{"string", "expired_string", "list", "hash", "set", "zset"} {
 			keys[typ] = fmt.Sprintf("%s_{%s}", typ, util.SlotTable[testSlot])
 			require.NoError(t, rdb0.Del(ctx, keys[typ]).Err())
@@ -632,7 +632,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 			fmt.Sprintf("{%s}_key5", hashtag),
 			fmt.Sprintf("{%s}_key6", hashtag),
 			fmt.Sprintf("{%s}_key7", hashtag),
-			// tideskv: no bitmap or sortint type (_key8 and _key9 held them)
+			// larderkv: no bitmap or sortint type (_key8 and _key9 held them)
 		}
 		for _, key := range keys {
 			require.NoError(t, rdb0.Del(ctx, key).Err())
@@ -662,7 +662,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 		require.NoError(t, rdb0.DecrBy(ctx, keys[1], 1).Err())
 		require.NoError(t, rdb0.Set(ctx, keys[2], "val", 0).Err())
 		require.NoError(t, rdb0.Del(ctx, keys[2]).Err())
-		require.NoError(t, rdb0.Set(ctx, keys[3], "bit", 0).Err()) // tideskv: no SETBIT; a string with a TTL instead
+		require.NoError(t, rdb0.Set(ctx, keys[3], "bit", 0).Err()) // larderkv: no SETBIT; a string with a TTL instead
 		require.NoError(t, rdb0.Expire(ctx, keys[3], 10000*time.Second).Err())
 		// verify expireat binlog could be parsed
 		testSlot += 1
@@ -704,18 +704,18 @@ func TestSlotMigrateDataType(t *testing.T) {
 		require.NoError(t, rdb0.LInsert(ctx, keys[7], "before", "item2", "item6").Err())
 		require.NoError(t, rdb0.LRem(ctx, keys[7], 1, "item7").Err())
 		require.NoError(t, rdb0.LTrim(ctx, keys[7], 1, -1).Err())
-		// tideskv: the "6. type bitmap" and "7. type sortint" writes are dropped (no such types)
+		// larderkv: the "6. type bitmap" and "7. type sortint" writes are dropped (no such types)
 		// check data in source server
 		require.EqualValues(t, cnt, rdb0.LLen(ctx, keys[0]).Val())
 		strv := rdb0.Get(ctx, keys[1]).Val()
 		strt := rdb0.TTL(ctx, keys[1]).Val()
-		bv := rdb0.Get(ctx, keys[3]).Val() // tideskv: GET instead of GETBIT
+		bv := rdb0.Get(ctx, keys[3]).Val() // larderkv: GET instead of GETBIT
 		bt := rdb0.TTL(ctx, keys[3]).Val()
 		hv := rdb0.HGetAll(ctx, keys[4]).Val()
 		sv := rdb0.SMembers(ctx, keys[5]).Val()
 		zv := rdb0.ZRangeWithScores(ctx, keys[6], 0, -1).Val()
 		lv := rdb0.LRange(ctx, keys[7], 0, -1).Val()
-		// tideskv: no SIRANGE (no sortint type)
+		// larderkv: no SIRANGE (no sortint type)
 		waitForMigrateStateInDuration(t, rdb0, migratingSlot, SlotMigrationStateSuccess, time.Minute)
 		waitForImportState(t, rdb1, migratingSlot, SlotImportStateSuccess)
 		// check if the data is consistent
@@ -724,7 +724,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 		require.EqualValues(t, strv, rdb1.Get(ctx, keys[1]).Val())
 		require.Less(t, rdb1.TTL(ctx, keys[1]).Val()-strt, 100*time.Second)
 		require.Empty(t, rdb1.Get(ctx, keys[2]).Val())
-		require.EqualValues(t, bv, rdb1.Get(ctx, keys[3]).Val()) // tideskv: GET instead of GETBIT
+		require.EqualValues(t, bv, rdb1.Get(ctx, keys[3]).Val()) // larderkv: GET instead of GETBIT
 		require.Less(t, rdb1.TTL(ctx, keys[3]).Val()-bt, 100*time.Second)
 		require.ErrorContains(t, rdb1.Exists(ctx, util.SlotTable[slotWithExpiringKey]).Err(), "MOVED")
 		// 2. type hash
@@ -737,7 +737,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 		require.EqualValues(t, 3, rdb1.ZScore(ctx, keys[6], "m1").Val())
 		// 5. type list
 		require.EqualValues(t, lv, rdb1.LRange(ctx, keys[7], 0, -1).Val())
-		// tideskv: the "6. type bitmap" and "7. type sortint" checks are dropped (no such types)
+		// larderkv: the "6. type bitmap" and "7. type sortint" checks are dropped (no such types)
 
 		// not migrate if the key doesn't belong to slot
 		require.Equal(t, "non-migrating-value", rdb0.Get(ctx, util.SlotTable[nonMigratingSlot]).Val())
@@ -754,15 +754,15 @@ func TestSlotMigrateDataType(t *testing.T) {
 	})
 
 	t.Run("MIGRATE - increment sync stream from WAL", func(t *testing.T) {
-		t.Skip("tideskv: no stream type (spec §12 v1.x backlog)")
+		t.Skip("larderkv: no stream type (spec §12 v1.x backlog)")
 	})
 
 	t.Run("MIGRATE - Migrating empty stream", func(t *testing.T) {
-		t.Skip("tideskv: no stream type (spec §12 v1.x backlog)")
+		t.Skip("larderkv: no stream type (spec §12 v1.x backlog)")
 	})
 
 	t.Run("MIGRATE - Migrating stream with deleted entries", func(t *testing.T) {
-		t.Skip("tideskv: no stream type (spec §12 v1.x backlog)")
+		t.Skip("larderkv: no stream type (spec §12 v1.x backlog)")
 	})
 
 	t.Run("MIGRATE - Migrate incremental data via parsing and filtering data in WAL", func(t *testing.T) {
@@ -816,7 +816,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 			require.NoError(t, rdb0.LPush(ctx, util.SlotTable[testSlot], value).Err())
 		}
 		require.Equal(t, "OK", rdb0.Do(ctx, "clusterx", "migrate", testSlot, id1).Val())
-		// tideskv: CLUSTER NODES carries no [slot->-id] migration marker (M7b D16, M7a D12)
+		// larderkv: CLUSTER NODES carries no [slot->-id] migration marker (M7b D16, M7a D12)
 		// should not finish 1.5s
 		time.Sleep(1500 * time.Millisecond)
 		requireMigrateState(t, rdb0, testSlot, SlotMigrationStateStarted)
@@ -922,7 +922,7 @@ func TestSlotMigrateDataType(t *testing.T) {
 	})
 
 	t.Run("MIGRATE - XTRIM via parsing WAL logs", func(t *testing.T) {
-		t.Skip("tideskv: no stream type (spec §12 v1.x backlog)")
+		t.Skip("larderkv: no stream type (spec §12 v1.x backlog)")
 	})
 }
 
@@ -938,10 +938,10 @@ func TestSlotMigrateDestNotSupportApplyBatch(t *testing.T) {
 	defer srv0.Close()
 	rdb0 := srv0.NewClient()
 	defer func() { require.NoError(t, rdb0.Close()) }()
-	require.Equal(t, "PONG", rdb0.Ping(ctx).Val()) // tideskv: the deprecated name is accepted and ignored (D17)
+	require.Equal(t, "PONG", rdb0.Ping(ctx).Val()) // larderkv: the deprecated name is accepted and ignored (D17)
 
 	t.Run("MIGRATE - Fail to migrate slot when the destination does not support APPLYBATCH", func(t *testing.T) {
-		t.Skip("tideskv: no APPLYBATCH; sources and targets speak CLUSTER IMPORTDATA (M7b D3)")
+		t.Skip("larderkv: no APPLYBATCH; sources and targets speak CLUSTER IMPORTDATA (M7b D3)")
 	})
 }
 

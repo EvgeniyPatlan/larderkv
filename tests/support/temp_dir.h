@@ -3,12 +3,12 @@
 #include <random>
 #include <string>
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Creates a unique empty directory; removes it recursively on destruction.
 class TempDir {
  public:
-  explicit TempDir(const std::string& tag = "tideskv") {
+  explicit TempDir(const std::string& tag = "larderkv") {
     std::random_device rd;
     path_ =
         std::filesystem::temp_directory_path() / (tag + "-" + std::to_string(rd()) + std::to_string(rd()));
@@ -28,4 +28,4 @@ class TempDir {
   std::filesystem::path path_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

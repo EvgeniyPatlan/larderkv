@@ -20,7 +20,7 @@
 #include "support/fake_server_services.h"
 #include "types/object_store.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Expected RESP2 reply bytes.
 inline const std::string kOk = "+OK\r\n";
@@ -192,4 +192,4 @@ struct SecondClient {
   ReadyKeys ready;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

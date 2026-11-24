@@ -6,7 +6,7 @@ extern "C" {
 #include <db.h>
 }
 
-namespace tideskv {
+namespace larderkv {
 
 Status FromTdb(int rc, std::string_view context) {
   if (rc == TDB_SUCCESS) return Status::Ok();
@@ -37,4 +37,4 @@ Status FromTdb(int rc, std::string_view context) {
   }
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/util/client.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/util/client.go; changes are marked "larderkv:".
 
 package util
 
@@ -36,7 +36,7 @@ func WaitForSync(t testing.TB, slave *redis.Client) {
 	require.Eventually(t, func() bool {
 		r := FindInfoEntry(slave, "master_link_status")
 		return r == "up"
-	}, 30*time.Second, 100*time.Millisecond) // tideskv: 30s (5s upstream): a full sync may run first
+	}, 30*time.Second, 100*time.Millisecond) // larderkv: 30s (5s upstream): a full sync may run first
 }
 
 func WaitForOffsetSync(t testing.TB, master, slave *redis.Client, waitFor time.Duration) {

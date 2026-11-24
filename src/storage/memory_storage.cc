@@ -7,7 +7,7 @@
 
 #include "storage/validation.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Table = InMemoryStorage::Table;
@@ -273,4 +273,4 @@ Result<std::unique_ptr<ReadView>> InMemoryStorage::BeginSnapshot() {
   return std::unique_ptr<ReadView>(std::make_unique<MemoryReadView>(*this, Current()));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

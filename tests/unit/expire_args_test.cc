@@ -6,7 +6,7 @@
 
 #include "commands/reply_util.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr int64_t kNow = 1'700'000'000'000;
@@ -106,4 +106,4 @@ TEST(ExtendedArgs, GetExAcceptsPersistButNotSetOptions) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

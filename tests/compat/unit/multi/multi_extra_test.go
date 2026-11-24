@@ -1,4 +1,4 @@
-// TidesKV-authored (not ported): Redis 7.2 transaction semantics the Kvrocks suite does not cover.
+// LarderKV-authored (not ported): Redis 7.2 transaction semantics the Kvrocks suite does not cover.
 package multi
 
 import (
@@ -9,7 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util"
+	"larderkv.local/compat/util"
 )
 
 func TestMultiExtra(t *testing.T) {

@@ -4,7 +4,7 @@
 
 #include "script/lua_api.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct Lua {
@@ -65,4 +65,4 @@ TEST(LuaVendor, BytecodeIsRejected) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

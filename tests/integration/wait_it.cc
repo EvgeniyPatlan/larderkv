@@ -8,7 +8,7 @@
 #include "support/repl_pair.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -134,4 +134,4 @@ TEST_F(WaitIT, RefusedOnAReplica) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

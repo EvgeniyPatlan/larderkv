@@ -17,7 +17,7 @@
 // Replication between the two key layouts (slotless key layout design, decision 1): a replica adopts its
 // master's layout on the full resynchronisation, except a cluster replica, which refuses a slotless master
 // before PSYNC.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -39,7 +39,7 @@ std::string FormatVersionOf(const std::string& dir) {
   return v.ok() ? *v : "<" + v.status().ToString() + ">";
 }
 
-// A data dir an older TidesKV left: format 1, the string `key` = `value` in db 0 with its slot.
+// A data dir an older LarderKV left: format 1, the string `key` = `value` in db 0 with its slot.
 void SeedSlottedDir(const TempDir& dir, const std::string& key, const std::string& value) {
   auto s = OpenStore(dir.str());
   ASSERT_NE(s, nullptr);
@@ -71,10 +71,10 @@ void Follow(RespClient& replica, const TestServer& master) {
 }
 
 TEST(KeyLayoutReplicationIT, ASlotlessReplicaAdoptsASlottedMaster) {
-  TempDir master_dir("tideskv-kl-master");
+  TempDir master_dir("larderkv-kl-master");
   SeedSlottedDir(master_dir, "legacy", "old value");
-  TestServer m(TIDESKV_SERVER_BIN, {.dir = master_dir.str()});
-  TestServer r(TIDESKV_SERVER_BIN);  // a fresh dir: slotless
+  TestServer m(LARDERKV_SERVER_BIN, {.dir = master_dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN);  // a fresh dir: slotless
   auto mc = m.Connect();
   auto rc = r.Connect();
   WriteData(*mc);
@@ -97,10 +97,10 @@ TEST(KeyLayoutReplicationIT, ASlotlessReplicaAdoptsASlottedMaster) {
 }
 
 TEST(KeyLayoutReplicationIT, ASlottedReplicaAdoptsASlotlessMaster) {
-  TestServer m(TIDESKV_SERVER_BIN);  // a fresh dir: slotless
-  TempDir replica_dir("tideskv-kl-replica");
+  TestServer m(LARDERKV_SERVER_BIN);  // a fresh dir: slotless
+  TempDir replica_dir("larderkv-kl-replica");
   SeedSlottedDir(replica_dir, "stale", "replaced by the full sync");
-  TestServer r(TIDESKV_SERVER_BIN, {.dir = replica_dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN, {.dir = replica_dir.str()});
   auto mc = m.Connect();
   auto rc = r.Connect();
   ASSERT_EQ(rc->Command({"GET", "stale"}).str, "replaced by the full sync");
@@ -115,10 +115,10 @@ TEST(KeyLayoutReplicationIT, ASlottedReplicaAdoptsASlotlessMaster) {
 }
 
 TEST(KeyLayoutReplicationIT, AClusterReplicaRefusesASlotlessMasterBeforePsync) {
-  TestServer m(TIDESKV_SERVER_BIN);  // standalone, slotless
+  TestServer m(LARDERKV_SERVER_BIN);  // standalone, slotless
   auto mc = m.Connect();
   WriteData(*mc);
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
   auto rc = r.Connect();
   const std::string id_a(40, 'a');
   const std::string id_b(40, 'b');
@@ -140,8 +140,8 @@ TEST(KeyLayoutReplicationIT, AClusterReplicaRefusesASlotlessMasterBeforePsync) {
 }
 
 TEST(KeyLayoutReplicationIT, SameLayoutReplicasContinueAfterARestart) {  // the layout never forces a resync
-  TestServer m(TIDESKV_SERVER_BIN);
-  TestServer r(TIDESKV_SERVER_BIN);
+  TestServer m(LARDERKV_SERVER_BIN);
+  TestServer r(LARDERKV_SERVER_BIN);
   auto mc = m.Connect();
   auto rc = r.Connect();
   WriteData(*mc);
@@ -159,4 +159,4 @@ TEST(KeyLayoutReplicationIT, SameLayoutReplicasContinueAfterARestart) {  // the 
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

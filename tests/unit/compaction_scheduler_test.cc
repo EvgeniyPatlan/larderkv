@@ -13,7 +13,7 @@
 #include "encoding/key_layout.h"
 #include "encoding/object_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct Call {
@@ -484,4 +484,4 @@ TEST(CompactionScheduler, StopDropsJobsThatHaveNotStarted) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

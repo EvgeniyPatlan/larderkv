@@ -14,7 +14,7 @@
 #include "types/string_type.h"
 
 // Engine boilerplate shared by the data-command handlers. All helpers act on the session's db.
-namespace tideskv {
+namespace larderkv {
 
 // Reads the string at `key`: *out is nullopt when the key is missing or expired; a
 // non-string key gives UserError(WRONGTYPE). The caller replies.
@@ -75,4 +75,4 @@ bool RunSnapshot(ExecContext& ctx, Fn&& fn) {
   return false;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

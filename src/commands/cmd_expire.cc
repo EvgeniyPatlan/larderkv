@@ -10,7 +10,7 @@
 #include "types/errors.h"
 #include "types/keyspace.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Redis 7.2 parseExtendedExpireArgumentsOrReply.
@@ -96,4 +96,4 @@ void RegisterExpireCommands(CommandRegistry& r) {
   r.Register({"persist", 2, kCmdWrite | kCmdFast, 1, 1, 1, &Persist});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

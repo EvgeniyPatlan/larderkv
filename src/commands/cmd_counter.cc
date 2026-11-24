@@ -14,7 +14,7 @@
 #include "types/object_store.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void IncrGeneric(ExecContext& ctx, const std::string& key, int64_t delta) {
@@ -71,4 +71,4 @@ void RegisterCounterCommands(CommandRegistry& r) {
   r.Register({"incrbyfloat", 3, kCmdWrite | kCmdFast, 1, 1, 1, &IncrByFloat});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

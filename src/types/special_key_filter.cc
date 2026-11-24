@@ -6,7 +6,7 @@
 
 #include "encoding/meta_codec.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 uint64_t Splitmix64(uint64_t x) {
@@ -148,4 +148,4 @@ Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter&
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

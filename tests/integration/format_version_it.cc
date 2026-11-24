@@ -9,7 +9,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 std::unique_ptr<TidesStorage> OpenStore(const TempDir& dir) {
@@ -40,17 +40,17 @@ void PutAll(const TempDir& dir, const std::vector<std::tuple<ColumnFamily, std::
 std::vector<std::string> Cluster() { return {"--cluster-enabled", "yes"}; }
 
 TEST(FormatVersionIT, UnknownFormatVersionRefusesToStart) {  // Review Focus #5
-  TempDir dir("tideskv-fmt");
+  TempDir dir("larderkv-fmt");
   PutAll(dir, {{ColumnFamily::kSys, "format_version", "99"}});
-  TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str(), .wait_ready = false});
+  TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str(), .wait_ready = false});
   EXPECT_EQ(server.Wait(), 2);
   EXPECT_NE(server.Stderr().find("format version 99"), std::string::npos) << server.Stderr();
 }
 
 TEST(FormatVersionIT, FreshDirStartsAndRestarts) {
-  TempDir dir("tideskv-fmt");
+  TempDir dir("larderkv-fmt");
   for (int i = 0; i < 2; ++i) {
-    TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = server.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"PING"}).str, "PONG");
@@ -59,9 +59,9 @@ TEST(FormatVersionIT, FreshDirStartsAndRestarts) {
 }
 
 TEST(FormatVersionIT, AFreshDirTakesTheLayoutOfTheClusterMode) {
-  TempDir standalone("tideskv-fmt");
+  TempDir standalone("larderkv-fmt");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.dir = standalone.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.dir = standalone.str()});
     auto c = server.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
@@ -73,17 +73,17 @@ TEST(FormatVersionIT, AFreshDirTakesTheLayoutOfTheClusterMode) {
     auto view = s->BeginRead();
     EXPECT_TRUE((*view)->Get(ColumnFamily::kMeta, std::string("\0k", 2)).ok());
   }
-  TempDir cluster("tideskv-fmt");
+  TempDir cluster("larderkv-fmt");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.extra_args = Cluster(), .dir = cluster.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.extra_args = Cluster(), .dir = cluster.str()});
     EXPECT_EQ(server.Terminate(), 0);
   }
   EXPECT_EQ(FormatVersionOf(cluster), "1");
 }
 
-// A dir an older TidesKV wrote (format 1, every key with its slot) keeps working in standalone mode.
+// A dir an older LarderKV wrote (format 1, every key with its slot) keeps working in standalone mode.
 TEST(FormatVersionIT, ALegacySlottedDirIsServedAsBefore) {
-  TempDir dir("tideskv-fmt");
+  TempDir dir("larderkv-fmt");
   encoding::Metadata m;
   m.type = encoding::ValueType::kString;
   std::string slotted_key(1, '\0');
@@ -92,7 +92,7 @@ TEST(FormatVersionIT, ALegacySlottedDirIsServedAsBefore) {
   slotted_key += "legacy";
   PutAll(dir, {{ColumnFamily::kSys, "format_version", "1"},
                {ColumnFamily::kMeta, slotted_key, encoding::EncodeMetadata(m, "old value")}});
-  TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+  TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = server.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"GET", "legacy"}).str, "old value");
@@ -104,15 +104,15 @@ TEST(FormatVersionIT, ALegacySlottedDirIsServedAsBefore) {
 }
 
 TEST(FormatVersionIT, ASlotlessDirWithKeysRefusesClusterMode) {
-  TempDir dir("tideskv-fmt");
+  TempDir dir("larderkv-fmt");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = server.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
     EXPECT_EQ(server.Terminate(), 0);
   }
-  TestServer server(TIDESKV_SERVER_BIN, {.extra_args = Cluster(), .dir = dir.str(), .wait_ready = false});
+  TestServer server(LARDERKV_SERVER_BIN, {.extra_args = Cluster(), .dir = dir.str(), .wait_ready = false});
   EXPECT_EQ(server.Wait(), 2);
   EXPECT_NE(
       server.Stderr().find("this data directory uses the standalone key layout (format 2); cluster mode "
@@ -123,9 +123,9 @@ TEST(FormatVersionIT, ASlotlessDirWithKeysRefusesClusterMode) {
 }
 
 TEST(FormatVersionIT, AnEmptiedDirSwitchesLayoutAtBoot) {
-  TempDir dir("tideskv-fmt");
+  TempDir dir("larderkv-fmt");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     auto c = server.Connect();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
@@ -134,18 +134,18 @@ TEST(FormatVersionIT, AnEmptiedDirSwitchesLayoutAtBoot) {
   }
   ASSERT_EQ(FormatVersionOf(dir), "2");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.extra_args = Cluster(), .dir = dir.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.extra_args = Cluster(), .dir = dir.str()});
     EXPECT_NE(server.Stderr().find("it now uses the slotted key layout (format 1)"), std::string::npos)
         << server.Stderr();
     EXPECT_EQ(server.Terminate(), 0);
   }
   EXPECT_EQ(FormatVersionOf(dir), "1");
   {
-    TestServer server(TIDESKV_SERVER_BIN, {.dir = dir.str()});
+    TestServer server(LARDERKV_SERVER_BIN, {.dir = dir.str()});
     EXPECT_EQ(server.Terminate(), 0);
   }
   EXPECT_EQ(FormatVersionOf(dir), "2");
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -8,7 +8,7 @@
 
 #include "encoding/replog_codec.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 // Reads headers for the binary searches; remembers whether any read failed.
@@ -231,4 +231,4 @@ void BacklogTrimmer::MaybeCompact() {
   compactions_.fetch_add(1, std::memory_order_relaxed);
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

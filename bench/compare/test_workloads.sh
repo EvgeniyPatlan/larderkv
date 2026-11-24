@@ -153,7 +153,7 @@ OUT=$T/out; mkdir -p "$OUT"; TS="test"; SERVER_CONTAINER="none"
 MT_CALLS=0 MT_FAIL_AT=2
 # shellcheck disable=SC2317
 memtier() { MT_CALLS=$((MT_CALLS + 1)); ((MT_CALLS != MT_FAIL_AT)); }
-wl_sizes quick; CUR=tideskv LOAD_NAME=hashes LOAD_N=1
+wl_sizes quick; CUR=larderkv LOAD_NAME=hashes LOAD_N=1
 rc=0; wl_load hashes _load_cb || rc=$?
 check load-fail-rc "$((rc != 0))" 1
 check load-fail-stops "$MT_CALLS" 2
@@ -202,7 +202,7 @@ check quiesce-sample-fail "$((rc != 0))" 1
 # I5: --out is made absolute, and a non-empty data dir is refused
 (cd "$T" && resolve_out rel/run) >"$T/ro" 2>/dev/null
 check out-absolute "$(cat "$T/ro")" "$T/rel/run"
-mkdir -p "$T/used/data/tideskv"
+mkdir -p "$T/used/data/larderkv"
 rc=0; resolve_out "$T/used" >/dev/null 2>&1 || rc=$?
 check out-nonempty-refused "$((rc != 0))" 1
 mkdir -p "$T/empty/data"
@@ -219,7 +219,7 @@ check evict-host-rc "$(evict_cache "$T/d1" && echo 0)" 0
 check evict-host-no-docker "${#DOCKER_CALLS[@]}" 0
 chmod 000 "$T/d1/f2"
 evict_cache "$T/d1"
-check evict-container "$(has "${DOCKER_CALLS[0]:-}" "tideskv-bench-evict-test")" yes
+check evict-container "$(has "${DOCKER_CALLS[0]:-}" "larderkv-bench-evict-test")" yes
 check evict-container-nocache "$(has "${DOCKER_CALLS[0]:-}" "iflag=nocache count=0")" yes
 check evict-container-no-net "$(has "${DOCKER_CALLS[0]:-}" "--network none")" yes
 chmod 644 "$T/d1/f2"
@@ -232,7 +232,7 @@ check ulimit-in-start "$(grep -c -- '--ulimit "nofile=$SERVER_NOFILE:$SERVER_NOF
 check stop-sync "$(declare -f stop_server | grep -c '^ *sync;\?$')" 1
 
 # M2: meta.json records the client side, the W6 target and the quiesce settings
-TIDESKV_IMAGE=t WARMUP=10 DURATION=30 SIZE=quick DIRTY=0 RELAXED=none QUIESCE_MAX=60
+LARDERKV_IMAGE=t WARMUP=10 DURATION=30 SIZE=quick DIRTY=0 RELAXED=none QUIESCE_MAX=60
 wl_sizes quick
 write_meta
 meta() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print(v)' "$OUT/meta.json" "$1"; }
@@ -252,14 +252,14 @@ unset -f docker sync memtier
 
 # W7 (--large): config variants, parity, phase order, disk budget
 RELAXED=none BLOCK_CACHE_MB=2048 SERVER_WORKERS=4
-conf=$(write_server_conf tideskv relaxed)
-check conf-tideskv-default "$(diff <(sed 's/SYNC_MODE/none/' "$HERE/tideskv.conf") "$conf" && echo same)" same
+conf=$(write_server_conf larderkv relaxed)
+check conf-larderkv-default "$(diff <(sed 's/SYNC_MODE/none/' "$HERE/larderkv.conf") "$conf" && echo same)" same
 conf=$(write_server_conf kvrocks strict)
 check conf-kvrocks-default "$(diff <(sed 's/SYNC_YESNO/yes/' "$HERE/kvrocks.conf") "$conf" && echo same)" same
 check parity-default "$(_parity_expect kvrocks relaxed | head -2 | xargs)" "workers 4 rocksdb.block_cache_size 2048"
 BLOCK_CACHE_MB=1024 SERVER_WORKERS=16
-conf=$(write_server_conf tideskv relaxed)
-check conf-tideskv-large "$(grep -E '^(workers|block-cache-size) ' "$conf" | xargs)" "workers 16 block-cache-size 1gb"
+conf=$(write_server_conf larderkv relaxed)
+check conf-larderkv-large "$(grep -E '^(workers|block-cache-size) ' "$conf" | xargs)" "workers 16 block-cache-size 1gb"
 conf=$(write_server_conf kvrocks-blob relaxed)
 check conf-blob-path "$conf" "$OUT/kvrocks-blob/kvrocks-relaxed.conf"
 check conf-blob-cache "$(grep -c '^rocksdb.block_cache_size 1024$' "$conf")" 1
@@ -268,7 +268,7 @@ check conf-blob-files "$(grep -c '^rocksdb.enable_blob_files yes$' "$conf")" 1
 check conf-blob-min "$(grep -c '^rocksdb.min_blob_size 4096$' "$conf")" 1
 conf=$(write_server_conf kvrocks relaxed)
 check conf-kvrocks-no-blob "$(grep -c blob "$conf")" 0
-check parity-tideskv-large "$(_parity_expect tideskv relaxed | head -2 | xargs)" "workers 16 block-cache-size 1073741824"
+check parity-larderkv-large "$(_parity_expect larderkv relaxed | head -2 | xargs)" "workers 16 block-cache-size 1073741824"
 check parity-blob "$(_parity_expect kvrocks-blob relaxed | tail -2 | xargs)" \
   "rocksdb.enable_blob_files yes rocksdb.min_blob_size 4096"
 check parity-kvrocks-no-blob "$(_parity_expect kvrocks relaxed | grep -c blob)" 0
@@ -278,7 +278,7 @@ UC_EXTRA_CONF=("compaction-checker-cron * * * * *")
 conf=$(write_server_conf kvrocks-cron relaxed)
 check conf-cron-extra "$(grep -c '^compaction-checker-cron \* \* \* \* \*$' "$conf")" 1
 check parity-cron-extra "$(_parity_expect kvrocks-cron relaxed | tail -1)" "compaction-checker-cron * * * * *"
-check conf-tideskv-no-extra "$(grep -c compaction-checker "$(write_server_conf tideskv relaxed)")" 0
+check conf-larderkv-no-extra "$(grep -c compaction-checker "$(write_server_conf larderkv relaxed)")" 0
 UC_EXTRA_CONF=("rocksdb.enable_blob_files yes" "rocksdb.min_blob_size 4096")
 conf=$(write_server_conf kvrocks-blob relaxed)
 check conf-blob-not-doubled "$(grep -c '^rocksdb.enable_blob_files yes$' "$conf")" 1
@@ -297,11 +297,11 @@ for s in kvrocks kvrocks-blob; do
   check "parity-$s-wal" "$(_parity_expect "$s" relaxed | tail -2 | xargs)" "rocksdb.wal_ttl_seconds 0 rocksdb.wal_size_limit_mb 0"
 done
 check parity-blob-large "$(_parity_expect kvrocks-blob relaxed | grep -c blob)" 2
-check conf-tideskv-no-wal "$(grep -c wal_ "$(write_server_conf tideskv relaxed)")" 0
+check conf-larderkv-no-wal "$(grep -c wal_ "$(write_server_conf larderkv relaxed)")" 0
 # --large: no compression on any server (memtier's random data compresses ~3x under lz4), read back by parity
 COMPRESSION=no
-check conf-tideskv-compression-off "$(grep -c '^compression no$' "$(write_server_conf tideskv relaxed)")" 1
-check parity-tideskv-compression-off "$(_parity_expect tideskv relaxed | grep -c '^compression no$')" 1
+check conf-larderkv-compression-off "$(grep -c '^compression no$' "$(write_server_conf larderkv relaxed)")" 1
+check parity-larderkv-compression-off "$(_parity_expect larderkv relaxed | grep -c '^compression no$')" 1
 for s in kvrocks kvrocks-blob; do
   check "conf-$s-compression-off" "$(grep -c '^rocksdb.compression no$' "$(write_server_conf "$s" relaxed)")" 1
   check "parity-$s-compression-off" "$(_parity_expect "$s" relaxed | grep -c '^rocksdb.compression no$')" 1
@@ -341,7 +341,7 @@ check load-all-calls-check "$(declare -f load_all | grep -c '^ *load_check || re
 check load-check-default "$(declare -f load_check | grep -c 'verify=${1:-wl_verify_cmds}')" 1
 # a W7 memtier container carries $TS so bench_cleanup's name filter finds it
 # shellcheck disable=SC2016  # the literal text of run.sh
-check w7-memtier-name "$(declare -f run_w7_phase | grep -c 'mc="tideskv-bench-memtier-$TS-w7-')" 1
+check w7-memtier-name "$(declare -f run_w7_phase | grep -c 'mc="larderkv-bench-memtier-$TS-w7-')" 1
 check fio-pinned "$([[ $FIO_IMAGE == *@sha256:* ]] && echo yes)" yes
 # a failed page-cache drop is detected (the container's find fails with the dd) and recorded
 check evict-plus "$(grep -c "sh '{}' +" "$HERE/lib.sh")" 1

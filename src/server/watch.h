@@ -11,7 +11,7 @@
 
 #include "exec/write_observer.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // One connection's WATCH state (M5a plan G2). keys() belongs to the connection's thread;
 // the dirty flag (Redis CLIENT_DIRTY_CAS) is set from any writer's thread.
@@ -70,4 +70,4 @@ class WatchRegistry final : public WriteObserver {
   std::atomic<size_t> entries_{0};  // seq_cst: see Idle() and Watch()
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -7,7 +7,7 @@
 #include "types/collection.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kSet = encoding::ValueType::kSet;
@@ -133,4 +133,4 @@ Result<int64_t> SetInterCard(ReadView& view, uint8_t db, const std::vector<std::
   return static_cast<int64_t>(inter->size());
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

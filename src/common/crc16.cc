@@ -2,7 +2,7 @@
 
 #include <array>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr std::array<uint16_t, 256> MakeTable() {
@@ -40,4 +40,4 @@ uint16_t KeySlot(std::string_view key) {
   return static_cast<uint16_t>(Crc16(key) % kSlotCount);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

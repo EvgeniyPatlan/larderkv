@@ -18,7 +18,7 @@
 #include "support/snapshot_frames.h"
 #include "types/format_version.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -245,4 +245,4 @@ TEST(LoaderLayout, AFullSyncAdoptsTheMastersKeyLayout) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

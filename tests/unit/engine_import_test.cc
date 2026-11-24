@@ -11,7 +11,7 @@
 #include "support/replica_stack.h"
 #include "types/errors.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using encoding::ReplOp;
@@ -79,4 +79,4 @@ TEST(EngineImport, InternalWritesAreRefusedWhileLoadingAndInsideABatch) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

@@ -4,7 +4,7 @@
 
 #include <limits>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(ParseInt64, AcceptsStrictDecimal) {
@@ -74,4 +74,4 @@ TEST(StringUtil, ConstantTimeEquals) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

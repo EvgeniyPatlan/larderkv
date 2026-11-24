@@ -1,5 +1,5 @@
-# ThreadSanitizer suppressions for the tideskv-server children of the test harness (TestServer, R17).
-# Only third-party races judged benign belong here, each with its analysis; a TidesKV race is fixed.
+# ThreadSanitizer suppressions for the larderkv-server children of the test harness (TestServer, R17).
+# Only third-party races judged benign belong here, each with its analysis; a LarderKV race is fixed.
 #
 # TidesDB 10.1.0 src/txn/registry.c (tidesdb_txn_registry_remove) and src/txn/txn.c:107
 # (tdb_txn_registry_shard). Leaving the live-transaction registry swaps the shard's last entry into the

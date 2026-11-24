@@ -16,7 +16,7 @@
 // What travels from a migrating source to its target (M7b D2, D3): which replog ops belong to the
 // migrating slot range, the target's lazy oid remap, the expire entries a meta implies, and the chunks
 // CLUSTER IMPORTDATA carries (PUT/DEL replog-v1 batches whose cum_bytes is their own size).
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 enum class OpClass : uint8_t {
   kInRange,  // a meta/subkey/zscore/expire op of db 0 inside the range: shipped
@@ -64,4 +64,4 @@ Status CheckImportOp(const encoding::ReplOp& op, cluster::SlotRange range);
 std::vector<std::string> EncodeChunks(const std::vector<encoding::ReplOp>& ops, size_t max_bytes);
 Result<std::vector<encoding::ReplOp>> DecodeChunk(std::string_view chunk);  // CRC and structure checked
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

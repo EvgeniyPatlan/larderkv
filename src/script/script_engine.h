@@ -16,7 +16,7 @@
 #include "script/lua_sandbox.h"
 #include "script/shebang.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // How a script reaches commands (implemented by ScriptBridge in the commands layer).
 class ScriptCaller {
@@ -87,4 +87,4 @@ class ScriptEngine {
   std::function<void()> on_timeout_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

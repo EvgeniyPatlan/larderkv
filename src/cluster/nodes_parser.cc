@@ -8,7 +8,7 @@
 #include "cluster/cluster_errors.h"
 #include "common/string_util.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 Status Err(std::string_view text) { return Status::UserError(std::string(text)); }
@@ -98,7 +98,7 @@ Status ParseLine(std::string_view line, ParsedNodes& out) {
   const bool duplicate = std::any_of(out.nodes.begin(), out.nodes.end(),
                                      [&](const ClusterNode& seen) { return seen.id == n.id; });
   if (duplicate || out.nodes.size() >= static_cast<size_t>(std::numeric_limits<int16_t>::max())) {
-    return Err(kErrInvalidNodesInfo);  // D4: TidesKV refuses a repeated id (Kvrocks keeps the first)
+    return Err(kErrInvalidNodesInfo);  // D4: LarderKV refuses a repeated id (Kvrocks keeps the first)
   }
   const auto index = static_cast<int16_t>(out.nodes.size());
   for (size_t i = 5; i < f.size(); ++i) {
@@ -188,4 +188,4 @@ Result<std::vector<SlotRange>> ParseSlotRanges(std::string_view text) {
   return out;
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

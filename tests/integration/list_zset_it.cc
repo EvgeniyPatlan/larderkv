@@ -7,11 +7,11 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(ListZsetIT, Resp3ShapesFromARealClient) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"HELLO", "3"}).type, RespValue::Type::kMap);
@@ -24,7 +24,7 @@ TEST(ListZsetIT, Resp3ShapesFromARealClient) {
 }
 
 TEST(ListZsetIT, LargeListAcrossManyFlushes) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--memtable-size", "1mb"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--memtable-size", "1mb"}});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 20000; ++i)
@@ -37,7 +37,7 @@ TEST(ListZsetIT, LargeListAcrossManyFlushes) {
 }
 
 TEST(ListZsetIT, ExpiredListsAndZsetsAreReaped) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"RPUSH", "l", "a"}).integer, 1);
@@ -49,7 +49,7 @@ TEST(ListZsetIT, ExpiredListsAndZsetsAreReaped) {
 }
 
 TEST(ListZsetIT, RenameAcrossSlotsKeepsElements) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"RPUSH", "a", "1", "2", "3"}).integer, 3);
@@ -61,4 +61,4 @@ TEST(ListZsetIT, RenameAcrossSlotsKeepsElements) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

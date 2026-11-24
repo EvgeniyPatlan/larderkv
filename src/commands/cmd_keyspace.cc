@@ -16,7 +16,7 @@
 #include "repl/replication.h"
 #include "types/keyspace.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 std::vector<std::string_view> KeysFrom(const ArgList& argv, size_t first) {
@@ -140,4 +140,4 @@ void RegisterKeyspaceCommands(CommandRegistry& r) {
   r.Register({"renamenx", 3, kCmdWrite | kCmdFast, 1, 2, 1, &RenameNx});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

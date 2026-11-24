@@ -20,7 +20,7 @@
 #include "support/replica_stack.h"
 #include "types/special_key_filter.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::FakeClock;
@@ -357,4 +357,4 @@ TEST_F(SpecialKeyServiceTest, StopIsIdempotentAndStartedServiceStopsOnDestructio
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

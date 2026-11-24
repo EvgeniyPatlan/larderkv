@@ -3,7 +3,7 @@
 #include "commands/server_services.h"
 #include "server/watch.h"
 
-namespace tideskv {
+namespace larderkv {
 
 ConnectionState ConnectionState::Capture(const Session& s) {
   return ConnectionState{s.db, s.protocol, s.authenticated, s.name};
@@ -26,4 +26,4 @@ void DiscardTransaction(ExecContext& ctx) {
   UnwatchClient(ctx);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

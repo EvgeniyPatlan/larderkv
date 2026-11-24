@@ -15,7 +15,7 @@
 
 // L5 for M7a: topologies pushed as kvrocks-controller pushes them, a MOVED-following load, failovers by
 // topology push (planned, and with CLIENT PAUSE like the controller main's manual failover), restarts.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace multinode;
@@ -24,7 +24,7 @@ struct Nodes {
   explicit Nodes(int n) {
     for (int i = 0; i < n; ++i) {
       servers.push_back(std::make_unique<TestServer>(
-          TIDESKV_SERVER_BIN, TestServer::Options{.extra_args = {"--cluster-enabled", "yes"}}));
+          LARDERKV_SERVER_BIN, TestServer::Options{.extra_args = {"--cluster-enabled", "yes"}}));
       ptrs.push_back(servers.back().get());
     }
   }
@@ -168,4 +168,4 @@ TEST(Cluster, RestartReloadsTheTopologyAndAKill9KeepsAnAcknowledgedPush) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

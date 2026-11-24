@@ -22,7 +22,7 @@
 // on, as `BATCH <seq> <payload>` frames, and reads `REPLCONF ACK <seq>` frames back. After a FULLRESYNC
 // (M6b D2, D4) it first streams a snapshot: `LOAD <chunk>` frames, then `LOADEND <S> <replog[S]> <ops>`,
 // with the batches following from S+1.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 inline constexpr std::string_view kPingFrame = "*1\r\n$4\r\nPING\r\n";
 std::string BatchFrame(uint64_t seq, std::string_view payload);  // D9
@@ -105,4 +105,4 @@ class ReplSender {
   std::thread thread_;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

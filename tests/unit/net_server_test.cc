@@ -16,7 +16,7 @@
 #include "server/connection_block_handler.h"
 #include "support/resp_client.h"
 
-namespace tideskv::net {
+namespace larderkv::net {
 namespace {
 
 using test::RespClient;
@@ -545,4 +545,4 @@ TEST(NetServerTakeover, HandoffWithAReadInFlightLosesNoBytes) {
 }
 
 }  // namespace
-}  // namespace tideskv::net
+}  // namespace larderkv::net

@@ -4,7 +4,7 @@
 #include "encoding/key_layout.h"
 #include "encoding/score_codec.h"
 
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 namespace {
 
 bool DecodePrefix(std::string_view* in, uint8_t* db, uint16_t* slot, uint64_t* oid) {
@@ -83,4 +83,4 @@ bool RewriteObjectOid(std::string* key, uint64_t oid) {
   return true;
 }
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

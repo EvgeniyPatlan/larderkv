@@ -6,7 +6,7 @@
 #include "encoding/key_codec.h"
 #include "encoding/key_layout.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -180,4 +180,4 @@ Status ScanElements(ReadView& view, std::string_view prefix, const ScanPosition&
   return Status::Ok();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

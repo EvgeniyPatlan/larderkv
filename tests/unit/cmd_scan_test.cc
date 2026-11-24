@@ -10,7 +10,7 @@
 #include "types/cursor_store.h"
 #include "types/scan.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::CommandHarness;
@@ -336,4 +336,4 @@ TEST_F(SlotlessRandomKey, TheCommandWalksTheWholeDb) {  // the saved cursor adva
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

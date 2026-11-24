@@ -12,19 +12,19 @@
 
 // Slot migration against real servers (M7b D25): two masters, A (0-8191) and B (8192-16383), driven as
 // kvrocks-controller drives them. Node ids are 40 x 'a' and 40 x 'b'.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define TIDESKV_IT_SANITIZED 1
+#define LARDERKV_IT_SANITIZED 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define TIDESKV_IT_SANITIZED 1
+#define LARDERKV_IT_SANITIZED 1
 #endif
 #endif
-#ifdef TIDESKV_IT_SANITIZED
+#ifdef LARDERKV_IT_SANITIZED
 constexpr auto kEraseBudget =
     1000ms;  // sanitizers slow the worker; the gocase's 100 ms runs in release (Task 15)
 #else
@@ -59,8 +59,8 @@ struct Pair {
     return "MOVED " + std::to_string(slot) + " 127.0.0.1:" + std::to_string(b.port());
   }
 
-  TestServer a{TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}}};
-  TestServer b{TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}}};
+  TestServer a{LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}}};
+  TestServer b{LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}}};
   std::unique_ptr<RespClient> ac;
   std::unique_ptr<RespClient> bc;
 };
@@ -197,4 +197,4 @@ TEST(MigrationIT, FlushslotsResetAndFlushFollowKvrocks) {  // D10, D13, D20
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

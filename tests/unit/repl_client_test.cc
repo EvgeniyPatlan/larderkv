@@ -33,7 +33,7 @@
 #include "support/resp_client.h"
 #include "support/snapshot_frames.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 using namespace std::chrono_literals;
@@ -848,4 +848,4 @@ TEST(ReplicaLinkStateNames, MatchRole) {
 }
 
 }  // namespace
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

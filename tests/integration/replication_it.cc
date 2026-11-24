@@ -17,7 +17,7 @@
 
 // Two real servers (M6a Task 12): a replica follows a master through REPLICAOF, serves reads, refuses
 // writes, survives a restart with a partial resync, and is promoted with REPLICAOF NO ONE.
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
@@ -92,9 +92,9 @@ void MixedWrites(RespClient& c, int n) {
 struct ReplicationIT : ::testing::Test {
   // For a replica that restarts on its own dir. Declared first so that it outlives `replica` (a TempDir in
   // the test body would delete the running replica's files before the fixture stops it).
-  TempDir replica_dir{"tideskv-it-replica"};
-  TestServer master{TIDESKV_SERVER_BIN};
-  std::unique_ptr<TestServer> replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN);
+  TempDir replica_dir{"larderkv-it-replica"};
+  TestServer master{LARDERKV_SERVER_BIN};
+  std::unique_ptr<TestServer> replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN);
 
   void Follow(TestServer& r) {
     auto c = Client(r);
@@ -142,7 +142,7 @@ TEST_F(ReplicationIT, ReplicaRefusesPsync) {
   auto r = Client(*replica);
   const RespValue psync = r->Command({"PSYNC", "?", "-1"});
   EXPECT_EQ(psync.type, Type::kError);
-  EXPECT_EQ(psync.str, "ERR PSYNC refused: this node is a replica and TidesKV has no chained replication");
+  EXPECT_EQ(psync.str, "ERR PSYNC refused: this node is a replica and LarderKV has no chained replication");
   EXPECT_EQ(r->Command({"PING"}).str, "PONG");
 }
 
@@ -228,7 +228,7 @@ TEST_F(ReplicationIT, PromotionKeepsDataAndAcceptsWrites) {
 TEST_F(ReplicationIT, ReplicaRestartResumesWithPartialSync) {
   TestServer::Options o;
   o.dir = replica_dir.str();
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   Follow(*replica);
   auto m = Client(master);
   {
@@ -241,7 +241,7 @@ TEST_F(ReplicationIT, ReplicaRestartResumesWithPartialSync) {
   MixedWrites(*m, 100);
   // CF11: the flag takes "host port" as one argument.
   o.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())};
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   auto r = Client(*replica);
   ASSERT_TRUE(Synced(*m, *r));
   EXPECT_EQ(Digest(*r), Digest(*m));
@@ -271,7 +271,7 @@ TEST_F(ReplicationIT, ReplicaWithForeignDataIsFullySyncedAndLosesItsOwnKeys) {
 TEST_F(ReplicationIT, TrimmedBacklogForcesFullResyncForAFarBehindReplica) {
   TestServer::Options o;
   o.dir = replica_dir.str();
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   Follow(*replica);
   auto m = Client(master);
   {
@@ -293,7 +293,7 @@ TEST_F(ReplicationIT, TrimmedBacklogForcesFullResyncForAFarBehindReplica) {
                 InfoField(*m, "replication", "repl_backlog_histlen") - 1,
             RoleOffset(*m));
   o.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())};
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   auto r = Client(*replica);
   EXPECT_TRUE(WaitFor([&] { return InfoField(*m, "stats", "sync_full") > full_before; }, 10s));
   ASSERT_TRUE(Synced(*m, *r, 30s)) << replica->Stderr();
@@ -347,7 +347,7 @@ TEST_F(ReplicationIT, ReplicaAheadOfARestartedMasterGetsFullResync) {
   namespace fs = std::filesystem;
   TestServer::Options o;
   o.dir = replica_dir.str();
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   Follow(*replica);
   auto m = Client(master);
   auto r = Client(*replica);
@@ -355,7 +355,7 @@ TEST_F(ReplicationIT, ReplicaAheadOfARestartedMasterGetsFullResync) {
   ASSERT_TRUE(Synced(*m, *r));
   m.reset();
   ASSERT_EQ(master.Terminate(), 0);
-  TempDir backup("tideskv-it-backup");
+  TempDir backup("larderkv-it-backup");
   fs::copy(master.dir(), backup.path(), fs::copy_options::recursive);  // the master as of now
   master.Restart();
   m = Client(master);
@@ -374,7 +374,7 @@ TEST_F(ReplicationIT, ReplicaAheadOfARestartedMasterGetsFullResync) {
     ASSERT_EQ(m->Command({"SET", "other" + std::to_string(i), "v"}).str, "OK");
   }
   o.extra_args = {"--replicaof", "127.0.0.1 " + std::to_string(master.port())};
-  replica = std::make_unique<TestServer>(TIDESKV_SERVER_BIN, o);
+  replica = std::make_unique<TestServer>(LARDERKV_SERVER_BIN, o);
   EXPECT_TRUE(WaitFor([&] { return InfoField(*m, "stats", "sync_full") >= 1; }, 10s));
   EXPECT_EQ(InfoField(*m, "stats", "sync_partial_ok"), 0);
   r = Client(*replica);
@@ -428,4 +428,4 @@ TEST_F(ReplicationIT, InfoAndRoleDuringAFullSync) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

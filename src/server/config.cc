@@ -19,7 +19,7 @@
 #include "common/string_util.h"
 #include "server/config_options.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Status Bounded(std::string_view v, int64_t lo, int64_t hi, int64_t* out) {
@@ -369,7 +369,7 @@ Status Config::ApplyArgs(const std::vector<std::string>& args) {
 Status Config::ApplyEnv(const std::function<const char*(const char*)>& getenv_fn,
                         std::vector<std::string>* ignored) {
   static constexpr std::pair<const char*, std::string_view> kVars[] = {
-      {"TIDESKV_REQUIREPASS", "requirepass"}};
+      {"LARDERKV_REQUIREPASS", "requirepass"}};
   for (const auto& [var, option] : kVars) {
     const char* value = getenv_fn(var);
     if (value == nullptr) continue;
@@ -503,4 +503,4 @@ ConfigValues Config::Snapshot() const {
   return values_;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

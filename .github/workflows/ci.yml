@@ -29,13 +29,13 @@ jobs:
         with:
           path: build/${{ matrix.preset }}/_deps
           key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/Dependencies.cmake') }}
-      - run: cmake --preset ${{ matrix.preset }} -DTIDESKV_WERROR=ON
+      - run: cmake --preset ${{ matrix.preset }} -DLARDERKV_WERROR=ON
       - run: cmake --build --preset ${{ matrix.preset }} -j
       # Runs every label, including multinode (replication) and crash (kill -9 durability); the crash
       # suite is shortened here and runs its full default rounds in the nightly crash job.
       - run: ctest --preset ${{ matrix.preset }} -j 4
         env:
-          TIDESKV_CRASH_ROUNDS: "8"
+          LARDERKV_CRASH_ROUNDS: "8"
 
   coverage:
     runs-on: ubuntu-24.04
@@ -46,7 +46,7 @@ jobs:
           sudo apt-get install -y ninja-build clang-18 llvm-18 libclang-rt-18-dev liblz4-dev libzstd-dev
       - run: scripts/coverage.sh
         env:
-          TIDESKV_CMAKE_ARGS: -DTIDESKV_WERROR=ON
+          LARDERKV_CMAKE_ARGS: -DLARDERKV_WERROR=ON
 
   format:
     runs-on: ubuntu-24.04
@@ -63,7 +63,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build clang-18 llvm-18 libclang-rt-18-dev liblz4-dev libzstd-dev
-      - run: cmake --preset fuzz -DTIDESKV_WERROR=ON && cmake --build --preset fuzz -j --target resp_parser_fuzz
+      - run: cmake --preset fuzz -DLARDERKV_WERROR=ON && cmake --build --preset fuzz -j --target resp_parser_fuzz
       - run: mkdir -p corpus && build/fuzz/tests/resp_parser_fuzz corpus -max_total_time=1800 -max_len=65536
 
   crash:
@@ -75,7 +75,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build clang-18 llvm-18 libclang-rt-18-dev liblz4-dev libzstd-dev
-      - run: cmake --preset release -DTIDESKV_WERROR=ON && cmake --build --preset release -j
+      - run: cmake --preset release -DLARDERKV_WERROR=ON && cmake --build --preset release -j
       - run: ctest --preset release -L crash --output-on-failure
 
   compat:
@@ -93,13 +93,13 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build clang-18 llvm-18 liblz4-dev libzstd-dev
-      - run: cmake --preset release -DTIDESKV_WERROR=ON && cmake --build --preset release -j --target tideskv-server
-      - run: scripts/compat.sh build/release/src/tideskv-server --diff
+      - run: cmake --preset release -DLARDERKV_WERROR=ON && cmake --build --preset release -j --target larderkv-server
+      - run: scripts/compat.sh build/release/src/larderkv-server --diff
         env:
-          TIDESKV_DIFF_SEEDS: "1-20"
-      - run: scripts/compat.sh build/release/src/tideskv-server --kvrocks
+          LARDERKV_DIFF_SEEDS: "1-20"
+      - run: scripts/compat.sh build/release/src/larderkv-server --kvrocks
         env:
-          TIDESKV_DIFF_SEEDS: "1-5"
+          LARDERKV_DIFF_SEEDS: "1-5"
 
   tidy:
     runs-on: ubuntu-24.04

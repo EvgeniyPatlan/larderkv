@@ -23,7 +23,7 @@
 #include "types/format_version.h"
 #include "types/slot_keys.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 SyncMode ToSyncMode(const std::string& s) {
@@ -63,8 +63,8 @@ Status OpenKeyLayout(Storage& storage, bool cluster_enabled) {
 
 Status SetupLogging(const ConfigValues& v) {
   try {
-    auto logger = v.logfile.empty() ? spdlog::stderr_color_mt("tideskv")
-                                    : spdlog::basic_logger_mt("tideskv", v.logfile, /*truncate=*/false);
+    auto logger = v.logfile.empty() ? spdlog::stderr_color_mt("larderkv")
+                                    : spdlog::basic_logger_mt("larderkv", v.logfile, /*truncate=*/false);
     logger->set_level(ToLevel(v.loglevel));
     logger->flush_on(spdlog::level::warn);
     spdlog::set_default_logger(logger);
@@ -532,4 +532,4 @@ void App::FillReplStats(ServerStats& s, const ConfigValues& v) const {
   r.sync_partial_err = c.sync_partial_err;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

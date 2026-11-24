@@ -8,7 +8,7 @@
 #include "types/errors.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Strings = std::vector<std::string>;
@@ -208,4 +208,4 @@ TEST_F(ListTypeTest, WrongType) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

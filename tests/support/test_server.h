@@ -11,9 +11,9 @@
 #include "support/resp_client.h"
 #include "support/temp_dir.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
-// Runs the real tideskv-server binary as a child process.
+// Runs the real larderkv-server binary as a child process.
 class TestServer {
  public:
   struct Options {
@@ -24,7 +24,7 @@ class TestServer {
     uint16_t port = 0;                                     // 0 = a free port
     bool wait_ready = true;                                // wait until the server answers
     std::vector<std::pair<std::string, std::string>> env;  // overrides the child's environment
-    std::string config_file;                               // passed first (tideskv-server <file>); "" = none
+    std::string config_file;                               // passed first (larderkv-server <file>); "" = none
   };
 
   // Two overloads rather than a defaulted Options: GCC cannot default-construct a
@@ -66,7 +66,7 @@ class TestServer {
   void SpawnUntilReady();
   static uint16_t FreePort();
 
-  TempDir log_dir_{"tideskv-it-log"};
+  TempDir log_dir_{"larderkv-it-log"};
   std::string binary_;
   Options options_;
   size_t log_start_ = 0;  // Stderr() offset where the latest run's log begins
@@ -79,4 +79,4 @@ class TestServer {
   bool paused_ = false;           // SIGSTOP sent and not yet followed by SIGCONT
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

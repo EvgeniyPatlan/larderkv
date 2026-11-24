@@ -12,7 +12,7 @@
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Fields = std::vector<std::pair<std::string, std::string>>;
@@ -28,7 +28,7 @@ std::string Section(const std::string& title, const Fields& fields) {
   return out;
 }
 
-// loading, async_loading, the TidesKV fields, then (only while loading) the progress fields
+// loading, async_loading, the LarderKV fields, then (only while loading) the progress fields
 // (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
 Fields PersistenceFields(const ServerStats& s) {
   Fields f = {{"loading", s.loading ? "1" : "0"},
@@ -70,14 +70,14 @@ Fields PersistenceFields(const ServerStats& s) {
 std::string RenderSection(const std::string& name, const ServerStats& s) {
   if (name == "server") {
     return Section("Server", {{"redis_version", std::string(kRedisCompatVersion)},
-                              {"tideskv_version", s.version},
+                              {"larderkv_version", s.version},
                               {"redis_mode", s.cluster_enabled ? "cluster" : "standalone"},
                               {"arch_bits", "64"},
                               {"process_id", std::to_string(s.pid)},
                               {"tcp_port", std::to_string(s.tcp_port)},
                               {"uptime_in_seconds", std::to_string(s.uptime_seconds)},
                               {"uptime_in_days", std::to_string(s.uptime_seconds / 86400)},
-                              {"mem_allocator", TIDESKV_ALLOCATOR_NAME},
+                              {"mem_allocator", LARDERKV_ALLOCATOR_NAME},
                               {"workers", std::to_string(s.workers)}});
   }
   if (name == "clients") {
@@ -278,4 +278,4 @@ void RegisterServerCommands(CommandRegistry& r) {
               &Shutdown});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

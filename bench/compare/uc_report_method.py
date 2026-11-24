@@ -1,13 +1,13 @@
 """Methodology section of the use-case suite report, generated from the run's own values (stdlib only)."""
 
-NAMES = {"tideskv": "TidesKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB", "kvrocks-cron": "Kvrocks+cron"}
+NAMES = {"larderkv": "LarderKV", "kvrocks": "Kvrocks", "kvrocks-blob": "Kvrocks+BlobDB", "kvrocks-cron": "Kvrocks+cron"}
 
 NOT_COVERED = (
     "Replication, failover and slot migration under load (needs a multi-node harness).",
     "Memory sweeps from 1x to 10x RAM, relaxed-mode pipeline and connection sweeps, scans after deletes.",
     "Power-loss simulation: U7 kills the server process, it does not cut power or crash the OS.",
     "MULTI/Lua atomicity across a crash.",
-    "Kvrocks features TidesKV does not have are listed in F1 and F2, not benchmarked.",
+    "Kvrocks features LarderKV does not have are listed in F1 and F2, not benchmarked.",
     "Any change to either server's code or any tuning beyond the settings listed above.",
 )
 
@@ -34,13 +34,13 @@ def _setting_lines(summary):
 
 
 def _shared(summary):
-    """The parity settings as TidesKV and Kvrocks were configured in this run (the first case that has them)."""
+    """The parity settings as LarderKV and Kvrocks were configured in this run (the first case that has them)."""
     for case in summary["cases"].values():
         cfg = case["setup"]["config"]
-        t = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in cfg.get("tideskv", []) if " " in l}
+        t = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in cfg.get("larderkv", []) if " " in l}
         k = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in cfg.get("kvrocks", []) if " " in l}
         if t and k:
-            return ("Workers %s; block cache %s MB (TidesKV %s bytes); memtable %s MB (TidesKV %s bytes); compression %s." % (
+            return ("Workers %s; block cache %s MB (LarderKV %s bytes); memtable %s MB (LarderKV %s bytes); compression %s." % (
                 k.get("workers", "?"), k.get("rocksdb.block_cache_size", "?"), t.get("block-cache-size", "?"),
                 k.get("rocksdb.write_buffer_size", "?"), t.get("memtable-size", "?"), k.get("rocksdb.compression", "?")))
     return "Same workers, block cache, memtable and compression on both sides."
@@ -73,7 +73,7 @@ def _fio_lines(fio, has_u6=True):
 
 
 def _observed_text(summary):
-    """'U1 TidesKV 1.33, Kvrocks 1.05; U5 v1k TidesKV ...' from every case's observed on-disk / logical ratios."""
+    """'U1 LarderKV 1.33, Kvrocks 1.05; U5 v1k LarderKV ...' from every case's observed on-disk / logical ratios."""
     parts = []
     for case, cs in summary["cases"].items():
         obs = cs.get("observed") or {}
@@ -89,13 +89,13 @@ def methodology(summary):
     reps = meta.get("reps", "?")
     lines = ["## Methodology", ""]
     lines += [
-        "1. **Repetitions.** Every timed cell ran %s time(s), servers interleaved per repetition (TidesKV, then each "
+        "1. **Repetitions.** Every timed cell ran %s time(s), servers interleaved per repetition (LarderKV, then each "
         "Kvrocks configuration, then again). The tables give the median and the min-max range.%s" % (
             reps, " This is a quick run: one repetition, so no verdicts are drawn." if quick else ""),
-        "2. **Verdict rule.** The ratio is oriented so that above 1 means TidesKV is better (ops/s: TidesKV over Kvrocks; "
-        "latency, bytes, recovery time: Kvrocks over TidesKV). A result is a tie when the ratio is inside the larger of "
+        "2. **Verdict rule.** The ratio is oriented so that above 1 means LarderKV is better (ops/s: LarderKV over Kvrocks; "
+        "latency, bytes, recovery time: Kvrocks over LarderKV). A result is a tie when the ratio is inside the larger of "
         "the two sides' relative spread (max-min over median) or 5%. Verdicts are per metric, against the Kvrocks "
-        "configuration that is best for that metric, so TidesKV is never compared with a weaker Kvrocks setting. A case "
+        "configuration that is best for that metric, so LarderKV is never compared with a weaker Kvrocks setting. A case "
         "row says \"mixed\" when its metrics disagree; there is no weighting. A metric with an error on either side "
         "(a failed repetition, error replies) gets no verdict.",
         "3. **Open-loop latency.** For U1 and U3 the closed-loop run finds each server's maximum, then both run at 25%, "
@@ -108,16 +108,16 @@ def methodology(summary):
         "read back from the running server before any cell is measured (a mismatch fails the cell)." % (
             meta.get("server_cpus", "?"), meta.get("server_cores", "?"), meta.get("server_mem", "?"),
             meta.get("server_nofile", "?"), meta.get("client_cpus", "?"), _shared(summary)),
-        "5. **Durability.** U1-U5 and U8 run relaxed (TidesKV `sync-mode none`, Kvrocks `write_options.sync no`); "
+        "5. **Durability.** U1-U5 and U8 run relaxed (LarderKV `sync-mode none`, Kvrocks `write_options.sync no`); "
         "relaxed is not power-loss safe on either side. U6 and U7 run strict (fsync before every acknowledged write on "
-        "both sides). TidesKV's interval mode is not compared with Kvrocks `sync yes`. Strict mode is configured and read "
+        "both sides). LarderKV's interval mode is not compared with Kvrocks `sync yes`. Strict mode is configured and read "
         "back, but per-ack fsync is not observed by the suite (neither server reports an fsync count).",
         "6. **Data.** LZ4 is on for both servers. Loads and U3's aging write values that compress to about half "
         "(random bytes followed by a copy of them, as RocksDB's db_bench does), the same bytes on both servers "
         "(`uc_loader.py`). memtier's own values are not used for any footprint: they are one buffer with one byte "
         "changed per request, so a block of them compresses to ~15%% while a single value does not compress at all, "
         "which favours a block compressor (Kvrocks) and penalises a per-value one. The timed phases still write "
-        "memtier values, so the keys they overwrite change payload; U8's load speed is a memtier load. TidesKV does "
+        "memtier values, so the keys they overwrite change payload; U8's load speed is a memtier load. LarderKV does "
         "not compress values of 1 KiB and up; Kvrocks compresses only its bottom level by default, and the share of "
         "its SST bytes left uncompressed is recorded next to each of its disk figures. %s Disk figures are allocated bytes (`du --block-size=1`) after the server went "
         "quiet, excluding Kvrocks' WAL archive (default `wal_ttl_seconds 10800`), which is reported on its own line; "
@@ -139,8 +139,8 @@ def methodology(summary):
         "9. **Baselines and host.** Host: %s. Loopback networking inside one Docker network." % meta.get("host", "?")]
     lines += ["   " + x for x in _fio_lines(summary.get("fio") or {}, "U6" in summary["cases"])]
     lines += ["10. **Raw data.** memtier JSON, INFO before and after each cell, configs as read back, the du series and "
-              "the commit and image digests are in the run directory (TidesKV %s; %s; %s)." % (
-                  meta.get("tideskv_sha", "?"), meta.get("kvrocks_image", "?"), meta.get("memtier_image", "?")), ""]
+              "the commit and image digests are in the run directory (LarderKV %s; %s; %s)." % (
+                  meta.get("larderkv_sha", "?"), meta.get("kvrocks_image", "?"), meta.get("memtier_image", "?")), ""]
     lines += ["### Settings on each side", "",
               "Both servers get the shared parity configuration plus the case's documented choice. Every setting that "
               "was written, as read back:", ""]

@@ -16,7 +16,7 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 // Cluster mode against a real server (M7a). Node ids are any 40 bytes (the controller uses [A-Za-z0-9]).
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
@@ -50,21 +50,21 @@ bool SameSequence(RespClient& a, RespClient& b) {
 }
 
 TEST(ClusterIT, InfoAndHelloReportClusterMode) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--cluster-enabled", "yes"}});
   auto c = s.Connect();
   EXPECT_EQ(InfoField(*c, "cluster", "cluster_enabled"), 1);
   EXPECT_EQ(InfoString(*c, "server", "redis_mode"), "cluster");
   const RespValue got = c->Command({"CONFIG", "GET", "cluster-enabled"});
   ASSERT_EQ(got.elements.size(), 2u);
   EXPECT_EQ(got.elements[1].str, "yes");
-  TestServer plain(TIDESKV_SERVER_BIN);
+  TestServer plain(LARDERKV_SERVER_BIN);
   auto p = plain.Connect();
   EXPECT_EQ(InfoField(*p, "cluster", "cluster_enabled"), 0);
   EXPECT_EQ(InfoString(*p, "server", "redis_mode"), "standalone");
 }
 
 TEST(ClusterIT, StartupRefusesKeysOutsideDb0) {  // D19
-  TempDir dir("tideskv-cluster-db");
+  TempDir dir("larderkv-cluster-db");
   {  // a slotted dir (a standalone one is slotless, which cluster mode refuses first) with a key in db 3
     StorageOptions o;
     o.path = (dir.path() / "db").string();
@@ -80,29 +80,29 @@ TEST(ClusterIT, StartupRefusesKeysOutsideDb0) {  // D19
     ASSERT_TRUE((*txn)->Put(ColumnFamily::kMeta, key, encoding::EncodeMetadata(m, "v")).ok());
     ASSERT_TRUE((*txn)->Commit().ok());
   }
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs(), .dir = dir.str(), .wait_ready = false});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs(), .dir = dir.str(), .wait_ready = false});
   EXPECT_EQ(s.Wait(), 2);
   EXPECT_NE(s.Stderr().find("databases 1-15 hold keys"), std::string::npos) << s.Stderr();
 }
 
 TEST(ClusterIT, StartupRefusesReplicaofWithClusterEnabled) {  // D19
   TestServer s(
-      TIDESKV_SERVER_BIN,
+      LARDERKV_SERVER_BIN,
       {.extra_args = {"--cluster-enabled", "yes", "--replicaof", "127.0.0.1 6379"}, .wait_ready = false});
   EXPECT_EQ(s.Wait(), 2);
   EXPECT_NE(s.Stderr().find("the cluster controller assigns roles"), std::string::npos) << s.Stderr();
 }
 
 TEST(ClusterIT, ClusterxIsRefusedOutsideClusterModeAndReplicaofInside) {
-  TestServer plain(TIDESKV_SERVER_BIN);
+  TestServer plain(LARDERKV_SERVER_BIN);
   EXPECT_EQ(plain.Connect()->Command({"CLUSTERX", "VERSION"}).str, "ERR Cluster mode is not enabled");
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   EXPECT_EQ(s.Connect()->Command({"REPLICAOF", "127.0.0.1", "1"}).str,
             "ERR REPLICAOF not allowed in cluster mode.");
 }
 
 TEST(ClusterIT, TheTopologySurvivesARestartAndAKill9) {  // D20
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   Push(s, 'a', MasterLine('a', s, "0-16383"), 3);
   s.Restart();
   auto c = s.Connect();
@@ -116,8 +116,8 @@ TEST(ClusterIT, TheTopologySurvivesARestartAndAKill9) {  // D20
 }
 
 TEST(ClusterIT, SetnodesMakesAReplicaAndRemovingItFromTheTopologyStopsReplicating) {  // D10
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   const std::string nodes = MasterLine('a', m, "0-16383") + SlaveLine('b', r, 'a');
   Push(m, 'a', nodes, 1);
   Push(r, 'b', nodes, 1);
@@ -137,11 +137,11 @@ TEST(ClusterIT, SetnodesMakesAReplicaAndRemovingItFromTheTopologyStopsReplicatin
 // D19: the controller assigns roles, so CONFIG REWRITE on a cluster replica must not persist replicaof
 // (a replicaof line with cluster-enabled yes refuses to start).
 TEST(ClusterIT, ConfigRewriteOnAClusterReplicaWritesNoReplicaof) {
-  TempDir conf_dir("tideskv-cluster-conf");
-  const std::string conf = (conf_dir.path() / "tideskv.conf").string();
+  TempDir conf_dir("larderkv-cluster-conf");
+  const std::string conf = (conf_dir.path() / "larderkv.conf").string();
   std::ofstream(conf) << "cluster-enabled yes\n";
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
-  TestServer r(TIDESKV_SERVER_BIN, {.config_file = conf});
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer r(LARDERKV_SERVER_BIN, {.config_file = conf});
   const std::string nodes = MasterLine('a', m, "0-16383") + SlaveLine('b', r, 'a');
   Push(m, 'a', nodes, 1);
   Push(r, 'b', nodes, 1);
@@ -163,8 +163,8 @@ TEST(ClusterIT, ConfigRewriteOnAClusterReplicaWritesNoReplicaof) {
 // Review Focus #3, D19: a cluster replica boots as a replica (no replid rotation) even while its master is
 // unreachable, takes no write, and partial-syncs once the master is back.
 TEST(ClusterIT, AReplicaBootsAsAReplicaAndPartialSyncs) {
-  TestServer m(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
-  TestServer r(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer m(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   const std::string nodes = MasterLine('a', m, "0-16383") + SlaveLine('b', r, 'a');
   Push(m, 'a', nodes, 1);
   Push(r, 'b', nodes, 1);
@@ -191,9 +191,9 @@ TEST(ClusterIT, AReplicaBootsAsAReplicaAndPartialSyncs) {
 }
 
 TEST(ClusterIT, RoutingAcrossTwoMastersAndAReadonlyReplica) {  // D13
-  TestServer a(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
-  TestServer b(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
-  TestServer c(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer a(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer b(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer c(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   const std::string nodes =
       MasterLine('a', a, "0-8191") + MasterLine('b', b, "8192-16383") + SlaveLine('c', c, 'a');
   Push(a, 'a', nodes, 1);
@@ -214,7 +214,7 @@ TEST(ClusterIT, RoutingAcrossTwoMastersAndAReadonlyReplica) {  // D13
 }
 
 TEST(ClusterIT, SlotsDroppedFromTheTopologyAreNotServed) {  // D3: Kvrocks keeps a stale owner
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = ClusterArgs()});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = ClusterArgs()});
   Push(s, 'a', MasterLine('a', s, "0-16383"), 1);
   auto c = s.Connect();
   ASSERT_EQ(c->Command({"SET", "foo", "1"}).str, "OK");
@@ -223,4 +223,4 @@ TEST(ClusterIT, SlotsDroppedFromTheTopologyAreNotServed) {  // D3: Kvrocks keeps
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

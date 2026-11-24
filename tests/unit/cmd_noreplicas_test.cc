@@ -4,7 +4,7 @@
 #include "script/sha1hex.h"
 #include "support/command_harness.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 constexpr std::string_view kNoReplicas = "NOREPLICAS Not enough good replicas to write.";
@@ -55,4 +55,4 @@ TEST(NoReplicas, InfoShowsGoodSlavesOnlyWhenEnabled) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

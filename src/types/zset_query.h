@@ -12,7 +12,7 @@
 
 // ZRANGE-family queries, ranks and stores (redis72-zset.md §2-3). Rank and index operations iterate:
 // O(start + count) and O(rank) (M4 plan F2).
-namespace tideskv {
+namespace larderkv {
 
 enum class RangeBy : uint8_t { kRank, kScore, kLex };
 
@@ -45,4 +45,4 @@ Result<std::optional<RankResult>> ZsetRank(ReadView& view, uint8_t db, std::stri
 Status StoreZset(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::string_view dst,
                  const std::vector<ScoreMember>& items, int64_t now_ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

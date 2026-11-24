@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/zset/zset_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/type/zset/zset_test.go; changes are marked "larderkv:".
 
 package zset
 
@@ -25,7 +25,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"slices" // tideskv: was golang.org/x/exp/slices
+	"slices" // larderkv: was golang.org/x/exp/slices
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +35,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func createZset(rdb *redis.Client, ctx context.Context, key string, items []redis.Z) {
@@ -228,7 +228,7 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 
 	t.Run("ZLEXCOUNT - invalid range will raise error", func(t *testing.T) {
 		rdb.Del(ctx, "myzet")
-		// tideskv: Redis 7.2 semantics, "+ -" is an empty range (0) and bad specifiers give the generic lex range error
+		// larderkv: Redis 7.2 semantics, "+ -" is an empty range (0) and bad specifiers give the generic lex range error
 		require.EqualValues(t, 0, rdb.ZLexCount(ctx, "myzet", "+", "-").Val())
 		require.ErrorContains(t, rdb.ZLexCount(ctx, "myzet", "x", "[y").Err(), "min or max not valid string range item")
 		require.ErrorContains(t, rdb.ZLexCount(ctx, "myzet", "[x", "y").Err(), "min or max not valid string range item")
@@ -236,8 +236,8 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 
 	t.Run("ZPOP - the num of arguments is not 2 or 3", func(t *testing.T) {
 		rdb.Del(ctx, "myzet")
-		require.ErrorContains(t, rdb.Do(ctx, "zpopmin", "myzet", "1", "1").Err(), "syntax error") // tideskv: Redis 7.2 text (t_zset.c zpopMinMaxCommand: argc > 3 is a syntax error)
-		require.ErrorContains(t, rdb.Do(ctx, "zpopmax", "myzet", "1", "1").Err(), "syntax error") // tideskv: Redis 7.2 text (t_zset.c zpopMinMaxCommand: argc > 3 is a syntax error)
+		require.ErrorContains(t, rdb.Do(ctx, "zpopmin", "myzet", "1", "1").Err(), "syntax error") // larderkv: Redis 7.2 text (t_zset.c zpopMinMaxCommand: argc > 3 is a syntax error)
+		require.ErrorContains(t, rdb.Do(ctx, "zpopmax", "myzet", "1", "1").Err(), "syntax error") // larderkv: Redis 7.2 text (t_zset.c zpopMinMaxCommand: argc > 3 is a syntax error)
 	})
 
 	t.Run("ZUNIONSTORE - invalid numkeys will raise error", func(t *testing.T) {
@@ -250,14 +250,14 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 	t.Run("ZUNIONSTORE - invalid weights will raise error", func(t *testing.T) {
 		rdb.Del(ctx, "out")
 		rdb.Del(ctx, "myzet")
-		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "weights", "one").Err(), "weight value is not a float")   // tideskv: Redis 7.2 text
-		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "weights", "3.3.3").Err(), "weight value is not a float") // tideskv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "weights", "one").Err(), "weight value is not a float")   // larderkv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "weights", "3.3.3").Err(), "weight value is not a float") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("ZUNIONSTORE - invalid aggregate will raise error", func(t *testing.T) {
 		rdb.Del(ctx, "out")
 		rdb.Del(ctx, "myzet")
-		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "aggregate", "xxx").Err(), "syntax error") // tideskv: Redis 7.2 text
+		require.ErrorContains(t, rdb.Do(ctx, "zunionstore", "out", "1", "myzet", "aggregate", "xxx").Err(), "syntax error") // larderkv: Redis 7.2 text
 	})
 
 	t.Run(fmt.Sprintf("ZCARD basics - %s", encoding), func(t *testing.T) {
@@ -407,11 +407,11 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 		rdb.Del(ctx, "zsetb")
 
 		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 1, "zseta").Err(), ".*wrong number of arguments.*")
-		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", "wrong_numkeys", "zseta", "zsetb").Err(), ".*numkeys should be greater than 0.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", "wrong_numkeys", "zseta", "zsetb").Err(), ".*numkeys should be greater than 0.*") // larderkv: Redis 7.2 text
 		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 2, "zseta", "min").Err(), ".*syntax error.*")
 		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 2, "zseta", "zsetb", "min", "min").Err(), ".*syntax error.*")
 		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 1, "zseta", "min", "max").Err(), ".*syntax error.*")
-		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 1, "zseta", "min", "count", "wrong_count").Err(), ".*count should be greater than 0.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 1, "zseta", "min", "count", "wrong_count").Err(), ".*count should be greater than 0.*") // larderkv: Redis 7.2 text
 		util.ErrorRegexp(t, rdb.Do(ctx, "zmpop", 1, "zseta", "min", "count", 1, "count", 10).Err(), ".*syntax error.*")
 	})
 
@@ -455,12 +455,12 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 		rdb.Del(ctx, "zsetb")
 
 		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 1, "zseta").Err(), ".*wrong number of arguments.*")
-		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", "wrong_timeout", 1, "zseta", "min").Err(), ".*timeout is not a float or out of range.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, "wrong_numkeys", "zseta", "min").Err(), ".*numkeys should be greater than 0.*")     // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", "wrong_timeout", 1, "zseta", "min").Err(), ".*timeout is not a float or out of range.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, "wrong_numkeys", "zseta", "min").Err(), ".*numkeys should be greater than 0.*")     // larderkv: Redis 7.2 text
 		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 2, "zseta", "min").Err(), ".*syntax error.*")
 		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 1, "zseta", "min", "max").Err(), ".*syntax error.*")
 		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 2, "zseta", "zsetb", "min", "min").Err(), ".*syntax error.*")
-		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 1, "zseta", "min", "count", "wrong_count").Err(), ".*count should be greater than 0.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 1, "zseta", "min", "count", "wrong_count").Err(), ".*count should be greater than 0.*") // larderkv: Redis 7.2 text
 		util.ErrorRegexp(t, rdb.Do(ctx, "bzmpop", 0.1, 1, "zseta", "min", "count", 1, "count", 10).Err(), ".*syntax error.*")
 	})
 
@@ -875,13 +875,13 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 	})
 
 	t.Run("ZRANGEBYSCORE with non-value min or max", func(t *testing.T) {
-		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "str", Max: "1"}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "1", Max: "str"}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "1", Max: "NaN"}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "str", Max: "1"}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "1", Max: "str"}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByScore(ctx, "fooz", &redis.ZRangeBy{Min: "1", Max: "NaN"}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
 		// .. in zrange extension syntax
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "str", Stop: "1", ByScore: true}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "1", Stop: "str", ByScore: true}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "1", Stop: "NaN", ByScore: true}).Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "str", Stop: "1", ByScore: true}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "1", Stop: "str", ByScore: true}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "1", Stop: "NaN", ByScore: true}).Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("ZRANGEBYSCORE for min/max score with multi member", func(t *testing.T) {
@@ -986,17 +986,17 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 	})
 
 	t.Run("ZRANGEBYLEX with invalid lex range specifiers", func(t *testing.T) {
-		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "foo", Max: "bar"}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "[foo", Max: "bar"}).Err(), ".*min or max not valid string range item.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "foo", Max: "[bar"}).Err(), ".*min or max not valid string range item.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "+x", Max: "[bar"}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "-x", Max: "[bar"}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "foo", Max: "bar"}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "[foo", Max: "bar"}).Err(), ".*min or max not valid string range item.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "foo", Max: "[bar"}).Err(), ".*min or max not valid string range item.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "+x", Max: "[bar"}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeByLex(ctx, "fooz", &redis.ZRangeBy{Min: "-x", Max: "[bar"}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
 		// .. in zrange extension syntax
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "foo", Stop: "bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "[foo", Stop: "bar", ByLex: true}).Err(), ".*min or max not valid string range item.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "foo", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "+x", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "-x", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "foo", Stop: "bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "[foo", Stop: "bar", ByLex: true}).Err(), ".*min or max not valid string range item.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "foo", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "+x", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: "fooz", Start: "-x", Stop: "[bar", ByLex: true}).Err(), ".*min or max not valid string range item.*")  // larderkv: Redis 7.2 text
 	})
 
 	t.Run("ZREMRANGEBYSCORE basics", func(t *testing.T) {
@@ -1057,9 +1057,9 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 	})
 
 	t.Run("ZREMRANGEBYSCORE with non-value min or max", func(t *testing.T) {
-		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "str", "1").Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "1", "str").Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
-		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "1", "NaN").Err(), ".*min or max is not a float.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "str", "1").Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "1", "str").Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.ZRemRangeByScore(ctx, "fooz", "1", "NaN").Err(), ".*min or max is not a float.*") // larderkv: Redis 7.2 text
 	})
 
 	t.Run("ZREMRANGEBYRANK basics", func(t *testing.T) {
@@ -1496,7 +1496,7 @@ func basicTests(t *testing.T, rdb *redis.Client, ctx context.Context, enabledRES
 			util.ErrorRegexp(t, cmd(ctx, "zsetinf3", &redis.ZStore{
 				Keys:    []string{"zsetinf1", "zsetinf2"},
 				Weights: []float64{math.NaN(), math.NaN()}},
-			).Err(), ".*weight value is not a float.*") // tideskv: Redis 7.2 text
+			).Err(), ".*weight value is not a float.*") // larderkv: Redis 7.2 text
 		})
 	}
 
@@ -1940,7 +1940,7 @@ func stressTests(t *testing.T, rdb *redis.Client, ctx context.Context, encoding 
 	})
 }
 
-// tideskv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no TidesKV equivalent,
+// larderkv: the Kvrocks config matrix (txn-context-enabled, resp3-enabled) has no LarderKV equivalent,
 // so the suite runs once with default configs; go-redis already speaks RESP3 by default.
 func TestZSet(t *testing.T) {
 	testZSet(t, util.KvrocksServerConfigs{})
@@ -1953,7 +1953,7 @@ var testZSet = func(t *testing.T, configs util.KvrocksServerConfigs) {
 	rdb := srv.NewClient()
 	defer func() { require.NoError(t, rdb.Close()) }()
 
-	basicTests(t, rdb, ctx, "yes", "skiplist", srv) // tideskv: go-redis v9 negotiates RESP3 (HELLO 3)
+	basicTests(t, rdb, ctx, "yes", "skiplist", srv) // larderkv: go-redis v9 negotiates RESP3 (HELLO 3)
 
 	t.Run("ZUNIONSTORE regression, should not create NaN in scores", func(t *testing.T) {
 		rdb.ZAdd(ctx, "z", redis.Z{Score: math.Inf(-1), Member: "neginf"})

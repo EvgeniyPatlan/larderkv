@@ -7,7 +7,7 @@
 #include "cluster/topology.h"
 #include "common/status.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 
 struct ParsedNodes {
   std::vector<ClusterNode> nodes;         // in string order
@@ -23,4 +23,4 @@ std::string SerializeNodes(const Topology& t);
 // space-separated "N" or "a-b" (a <= b).
 Result<std::vector<SlotRange>> ParseSlotRanges(std::string_view text);
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

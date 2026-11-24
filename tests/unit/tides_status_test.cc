@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 TEST(FromTdb, MapsEngineCodes) {
@@ -29,4 +29,4 @@ TEST(FromTdb, MessageNamesOperationAndCode) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

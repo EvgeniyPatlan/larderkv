@@ -6,7 +6,7 @@
 #include "common/coding.h"
 #include "exec/repl_log.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 namespace {
 
 constexpr char kHex[] = "0123456789abcdef";
@@ -173,4 +173,4 @@ PsyncDecision DecidePsync(const ReplIdentity& me, const LogBounds& log, const Ps
   return PsyncDecision::kFullResync;
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

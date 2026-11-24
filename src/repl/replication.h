@@ -10,7 +10,7 @@
 #include "repl/repl_state.h"
 #include "server/session.h"
 
-namespace tideskv {
+namespace larderkv {
 
 class BlockedClient;  // server/blocking.h
 
@@ -79,7 +79,7 @@ struct ReplconfOptions {
   std::optional<std::string> ip_address;
   std::vector<std::string> capa;  // every capa value, recognised or not
   bool getack = false;
-  bool key_layout = false;  // key-layout was among the options (TidesKV)
+  bool key_layout = false;  // key-layout was among the options (LarderKV)
 };
 
 // What command handlers ask of replication (M6a). Implemented by repl::ReplicationManager and
@@ -126,4 +126,4 @@ class Replication {
   virtual void AddWaiter(std::shared_ptr<BlockedClient> client, uint64_t seq, int64_t numreplicas) = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

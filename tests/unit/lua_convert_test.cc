@@ -11,7 +11,7 @@
 #include "resp/reply_parser.h"
 #include "script/lua_api.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct Bare {
@@ -179,4 +179,4 @@ TEST(ArgsToArgv, ConvertsLikeRedis) {  // sl:792-865
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

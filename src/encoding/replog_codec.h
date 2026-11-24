@@ -14,7 +14,7 @@
 //   trailer: [crc32c u32 BE] over header + ops
 // cum_bytes is the replication stream size through the end of this record. The decoder rejects
 // non-minimal varints, so every decodable record has exactly one encoding.
-namespace tideskv::encoding {
+namespace larderkv::encoding {
 
 enum class ReplOpType : uint8_t { kPut = 1, kDelete = 2, kDeletePrefix = 3, kDeleteRange = 4 };
 
@@ -54,4 +54,4 @@ Result<ReplogBatch> DecodeReplogBatch(std::string_view encoded);  // Corruption 
 // Header-only peek (no op decoding, no CRC): the trimmer reads only these.
 bool PeekReplogHeader(std::string_view encoded, int64_t* timestamp_ms, uint64_t* cum_bytes);
 
-}  // namespace tideskv::encoding
+}  // namespace larderkv::encoding

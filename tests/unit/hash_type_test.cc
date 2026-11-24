@@ -9,7 +9,7 @@
 #include "types/object_store.h"
 #include "types/oid_allocator.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct HashTypeTest : ::testing::Test {
@@ -120,4 +120,4 @@ TEST_F(HashTypeTest, GetAllParts) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

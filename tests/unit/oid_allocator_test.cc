@@ -10,7 +10,7 @@
 #include "common/coding.h"
 #include "storage/memory_storage.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 uint64_t StoredHwm(InMemoryStorage& s) {
@@ -140,4 +140,4 @@ TEST(OidAllocator, InjectedCommitWritesTheLeaseInsteadOfItsOwnTxn) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

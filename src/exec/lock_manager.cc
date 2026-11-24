@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace tideskv {
+namespace larderkv {
 
 size_t LockManager::StripeOf(uint8_t db, std::string_view key) {
   uint64_t h = 1469598103934665603ULL;  // FNV-1a
@@ -30,4 +30,4 @@ LockManager::Guard::~Guard() {
   for (auto it = stripes_.rbegin(); it != stripes_.rend(); ++it) owner_->mutexes_[*it].unlock();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

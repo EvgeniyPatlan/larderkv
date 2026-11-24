@@ -7,7 +7,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -81,4 +81,4 @@ TEST(LexRange, EmptyRanges) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

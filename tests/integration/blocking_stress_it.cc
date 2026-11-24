@@ -12,7 +12,7 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
@@ -21,7 +21,7 @@ using Type = RespValue::Type;
 // until they pop "STOP"; 8 pushers RPUSH 500 distinct values each. Every value must be popped exactly
 // once, and a PING afterwards must answer PONG (a double reply would be read in its place).
 TEST(BlockingStressIT, EveryPushedValueIsPoppedExactlyOnce) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   constexpr int kWaiters = 16, kPushers = 8, kPerPusher = 500;
   std::mutex mu;
   std::multiset<std::string> popped;
@@ -68,7 +68,7 @@ TEST(BlockingStressIT, EveryPushedValueIsPoppedExactlyOnce) {
 
 // Waiters with 10 ms timeouts race the pushers: a timed-out waiter must never consume a value.
 TEST(BlockingStressIT, TimeoutsNeverLoseValues) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   std::atomic<bool> stop{false};
   std::atomic<int64_t> got{0};
   std::atomic<int> errors{0};
@@ -102,7 +102,7 @@ TEST(BlockingStressIT, TimeoutsNeverLoseValues) {
 }
 
 TEST(BlockingStressIT, ZsetWaitersGetDistinctMembers) {
-  TestServer s(TIDESKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "4"}});
   constexpr int kWaiters = 8;
   std::atomic<int> errors{0};
   std::mutex mu;
@@ -129,4 +129,4 @@ TEST(BlockingStressIT, ZsetWaitersGetDistinctMembers) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

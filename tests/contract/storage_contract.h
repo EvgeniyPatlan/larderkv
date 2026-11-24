@@ -7,7 +7,7 @@
 
 #include "storage/storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 class StorageHarness {
  public:
@@ -34,4 +34,4 @@ class StorageContractTest : public ::testing::TestWithParam<ContractParam> {
   std::unique_ptr<StorageHarness> harness_;
 };
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

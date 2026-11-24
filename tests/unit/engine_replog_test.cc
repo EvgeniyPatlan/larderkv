@@ -17,7 +17,7 @@
 #include "types/oid_allocator.h"
 #include "types/string_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ReplOp;
@@ -235,4 +235,4 @@ TEST(EngineReplog, WithoutAReplLogNothingIsLogged) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

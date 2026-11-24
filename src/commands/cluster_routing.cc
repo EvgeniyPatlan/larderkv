@@ -14,7 +14,7 @@
 #include "server/blocking.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 static_assert(cluster::kErrTryAgainFenced == kErrTryAgain, "the TRYAGAIN text lives in two headers");
@@ -88,4 +88,4 @@ std::optional<std::string> BlockedRedirect(const cluster::Topology& t, const Blo
   return BlockedRedirect(t, kNone, c);
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

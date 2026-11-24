@@ -9,7 +9,7 @@
 #include "exec/write_observer.h"
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Forwards everything to `inner` and remembers the successful DeletePrefix/DeleteRange calls, the
 // write count and the meta keys written, honouring savepoint rollbacks, so Engine can report them.
@@ -63,4 +63,4 @@ class RecordingTxn final : public WriteTxn {
   std::vector<Mark> savepoints_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

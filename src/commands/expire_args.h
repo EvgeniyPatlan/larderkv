@@ -8,7 +8,7 @@
 #include "types/string_type.h"
 
 // Expire arithmetic and SET/GETEX option parsing, matching Redis 7.2 exactly.
-namespace tideskv {
+namespace larderkv {
 
 enum class ExpireUnit : uint8_t { kSeconds, kMillis, kUnixSeconds, kUnixMillis };
 
@@ -35,4 +35,4 @@ struct ExtendedArgs {
 // Parses argv[first..] like Redis 7.2 parseExtendedStringArgumentsOrReply.
 Result<ExtendedArgs> ParseExtendedArgs(const ArgList& argv, size_t first, ExtendedArgsKind kind);
 
-}  // namespace tideskv
+}  // namespace larderkv

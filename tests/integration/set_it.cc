@@ -4,13 +4,13 @@
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 using Type = RespValue::Type;
 
 TEST(SetIT, AlgebraAndResp3Sets) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   std::vector<std::string> a = {"SADD", "a"}, b = {"SADD", "b"};
@@ -31,4 +31,4 @@ TEST(SetIT, AlgebraAndResp3Sets) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

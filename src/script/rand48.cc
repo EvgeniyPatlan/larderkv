@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr uint64_t kMask48 = (uint64_t{1} << 48) - 1;
@@ -24,4 +24,4 @@ void RedisSrand48(int32_t seed) {
 
 void RedisRand48ResetForTests() { g_state = kInitialState; }
 
-}  // namespace tideskv
+}  // namespace larderkv

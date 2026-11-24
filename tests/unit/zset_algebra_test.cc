@@ -4,7 +4,7 @@
 
 #include <limits>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -58,4 +58,4 @@ TEST(ZsetAlgebra, ResultOrderIsScoreThenMemberBytes) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

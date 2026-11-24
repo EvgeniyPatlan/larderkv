@@ -4,7 +4,7 @@
 #include "support/resp_client.h"
 
 // Shared by the integration tests that need a real full sync (M6b PF1).
-namespace tideskv::test {
+namespace larderkv::test {
 
 // An empty replica of a master with an untrimmed log gets +CONTINUE (D18), so the full sync would not
 // happen. A key written as a standalone node gives the replica its own replid, which the master does not
@@ -21,4 +21,4 @@ inline bool FillKeys(RespClient& node, int count, const std::string& prefix = "k
   return true;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

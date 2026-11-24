@@ -3,7 +3,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using test::Arr;
@@ -130,4 +130,4 @@ TEST_F(ListCmds, BinaryElements) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

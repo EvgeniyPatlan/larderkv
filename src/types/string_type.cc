@@ -9,7 +9,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Condition = SetOptions::Condition;
@@ -204,4 +204,4 @@ Result<std::string> StringIncrByFloat(WriteTxn& txn, uint8_t db, std::string_vie
   return text;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

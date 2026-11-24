@@ -12,7 +12,7 @@
 #include "types/scan_position.h"
 
 // Keyspace iteration (SCAN/KEYS/RANDOMKEY) over the db's contiguous meta range (D1).
-namespace tideskv {
+namespace larderkv {
 
 struct ScanFilter {
   std::optional<std::string_view> pattern;  // nullopt = everything; Redis: set unless exactly "*"
@@ -58,4 +58,4 @@ struct ElementPage {
 Status ScanElements(ReadView& view, std::string_view prefix, const ScanPosition& position, size_t count,
                     std::optional<std::string_view> pattern, bool with_values, ElementPage* out);
 
-}  // namespace tideskv
+}  // namespace larderkv

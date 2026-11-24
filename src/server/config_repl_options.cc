@@ -5,7 +5,7 @@
 #include "common/string_util.h"
 #include "server/config_options.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 Status OutOfRange(int64_t lo, int64_t hi) {
@@ -186,4 +186,4 @@ const std::vector<Option>& ReplOptions() {
   return kOptions;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

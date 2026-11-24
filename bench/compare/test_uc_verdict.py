@@ -13,7 +13,7 @@ class VerdictTest(unittest.TestCase):
         t = uv.summarize([110.0, 108.0, 112.0], [])
         k = uv.summarize([100.0, 99.0, 101.0], [])
         v = uv.verdict(t, k, higher_is_better=True, quick=False)
-        self.assertEqual(v.label, "TidesKV better")
+        self.assertEqual(v.label, "LarderKV better")
         self.assertAlmostEqual(v.ratio, 1.10)
 
     def test_inside_spread_is_tie(self):
@@ -27,7 +27,7 @@ class VerdictTest(unittest.TestCase):
         t = uv.summarize([1.0, 1.0, 1.0], [])
         k = uv.summarize([2.0, 2.0, 2.0], [])
         v = uv.verdict(t, k, higher_is_better=False, quick=False)
-        self.assertEqual(v.label, "TidesKV better")
+        self.assertEqual(v.label, "LarderKV better")
         self.assertAlmostEqual(v.ratio, 2.0)
 
     def test_errors_block_verdict(self):
@@ -46,19 +46,19 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(uv.ratio(z, z, higher_is_better=False), 1.0)
         five = uv.summarize([5.0, 5.0, 5.0], [])
         v = uv.verdict(z, five, higher_is_better=False, quick=False)
-        self.assertEqual(v.label, "TidesKV better")
+        self.assertEqual(v.label, "LarderKV better")
         self.assertEqual(v.ratio, float("inf"))
 
     def test_zero_side_higher_is_better_direction(self):
         z = uv.summarize([0.0, 0.0, 0.0], [])
         five = uv.summarize([5.0, 5.0, 5.0], [])
-        # TidesKV at 0 ops/s loses to Kvrocks at 5 ops/s.
+        # LarderKV at 0 ops/s loses to Kvrocks at 5 ops/s.
         v = uv.verdict(z, five, higher_is_better=True, quick=False)
         self.assertEqual(v.label, "Kvrocks better")
         self.assertEqual(v.ratio, 0.0)
-        # TidesKV at 5 ops/s beats Kvrocks at 0 ops/s.
+        # LarderKV at 5 ops/s beats Kvrocks at 0 ops/s.
         v = uv.verdict(five, z, higher_is_better=True, quick=False)
-        self.assertEqual(v.label, "TidesKV better")
+        self.assertEqual(v.label, "LarderKV better")
         self.assertEqual(v.ratio, float("inf"))
 
     def test_zero_median_with_spread_is_tie(self):
@@ -80,7 +80,7 @@ class VerdictTest(unittest.TestCase):
         z = uv.summarize([0.0, 0.0, 0.0], [])
         five = uv.summarize([5.0, 5.0, 5.0], [])
         v = uv.verdict(z, five, higher_is_better=False, quick=False)
-        self.assertEqual(v.label, "TidesKV better")
+        self.assertEqual(v.label, "LarderKV better")
         self.assertEqual(v.ratio, float("inf"))
 
     def test_band_edge_is_tie(self):
@@ -146,11 +146,11 @@ class VerdictTest(unittest.TestCase):
             uv.best_kvrocks(configs, higher_is_better=True)
 
     def test_mixed(self):
-        win = uv.Verdict("TidesKV better", 1.2, 0.05, "")
+        win = uv.Verdict("LarderKV better", 1.2, 0.05, "")
         loss = uv.Verdict("Kvrocks better", 0.8, 0.05, "")
         tie = uv.Verdict("tie", 1.0, 0.05, "")
         self.assertEqual(uv.case_label([win, loss, tie]), "mixed")
-        self.assertEqual(uv.case_label([win, tie]), "TidesKV better")
+        self.assertEqual(uv.case_label([win, tie]), "LarderKV better")
         self.assertEqual(uv.case_label([tie, win]), "tie")
 
     def test_case_label_empty_is_no_verdict(self):

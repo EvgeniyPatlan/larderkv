@@ -7,7 +7,7 @@ extern "C" {
 #include <sha1.h>
 }
 
-namespace tideskv {
+namespace larderkv {
 
 Sha1Digest Sha1(std::string_view data) {
   SHA1_CTX ctx;
@@ -23,4 +23,4 @@ Sha1Digest Sha1(std::string_view data) {
   return digest;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

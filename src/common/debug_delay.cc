@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <thread>
 
-namespace tideskv {
+namespace larderkv {
 
 void DebugDelay(int usec) {
   if (usec == 0) return;
@@ -17,4 +17,4 @@ void DebugDelay(int usec) {
   if (++calls % every == 0) std::this_thread::sleep_for(std::chrono::microseconds(1));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

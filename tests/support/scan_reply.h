@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // Parses "*2\r\n$<n>\r\n<cursor>\r\n*<m>\r\n($<k>\r\n<key>\r\n)*" (binary-safe).
 struct ScanReply {
@@ -29,4 +29,4 @@ inline ScanReply ParseScan(const std::string& raw) {
   return r;
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

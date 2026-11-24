@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace tideskv {
+namespace larderkv {
 
 // Striped key locks (spec §5.3, invariant I1). A command locks every key it writes;
 // stripes are locked in ascending order with duplicates removed, so two commands can
@@ -41,4 +41,4 @@ class LockManager {
   std::array<std::mutex, kStripes> mutexes_;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

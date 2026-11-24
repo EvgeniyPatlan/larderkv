@@ -2,7 +2,7 @@
 
 #include "cluster/cluster_errors.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 std::string Endpoint(const ClusterNode& n) {
@@ -125,4 +125,4 @@ std::vector<Shard> Shards(const Topology& t) {
   return out;
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

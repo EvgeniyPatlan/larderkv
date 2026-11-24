@@ -5,7 +5,7 @@
 #include "common/string_util.h"
 #include "encoding/key_layout.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 
 // What a fake master answers to a replica's handshake command before PSYNC: +PONG to PING, its key layout to
 // REPLCONF key-layout (the process's, unless `layout` names another), +OK to the rest.
@@ -19,4 +19,4 @@ inline std::string FakeMasterReply(const std::vector<std::string>& cmd, const ch
   return "+OK\r\n";
 }
 
-}  // namespace tideskv::test
+}  // namespace larderkv::test

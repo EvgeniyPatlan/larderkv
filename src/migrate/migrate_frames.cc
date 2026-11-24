@@ -9,7 +9,7 @@
 #include "encoding/object_codec.h"
 #include "types/object_store.h"
 
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 namespace {
 
 using encoding::ReplOp;
@@ -195,4 +195,4 @@ Result<std::vector<ReplOp>> DecodeChunk(std::string_view chunk) {
   return std::move(batch->ops);
 }
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

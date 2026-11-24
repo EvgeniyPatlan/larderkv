@@ -13,7 +13,7 @@
 #include "common/string_util.h"
 #include "types/zset_pop.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 void RemoveRange(ExecContext& ctx, const ArgList& argv, const RangeSpec& spec) {
@@ -119,4 +119,4 @@ void RegisterZsetPopCommands(CommandRegistry& r) {
   r.Register({"zrandmember", -2, kCmdReadOnly, 1, 1, 1, &ZRandMember});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

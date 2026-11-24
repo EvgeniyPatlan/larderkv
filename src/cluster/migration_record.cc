@@ -4,7 +4,7 @@
 
 #include "common/coding.h"
 
-namespace tideskv::cluster {
+namespace larderkv::cluster {
 namespace {
 
 void PutRange(std::string* out, SlotRange r) {
@@ -180,4 +180,4 @@ SlotStates StatesFromRecord(const MigrationRecord& r) {
   return s;
 }
 
-}  // namespace tideskv::cluster
+}  // namespace larderkv::cluster

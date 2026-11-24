@@ -9,7 +9,7 @@
 #include "repl/replication.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // WAIT numreplicas timeout (waitCommand, replication.c:3537; M6b D9): the number of online replicas that
@@ -40,4 +40,4 @@ void Wait(ExecContext& ctx, const ArgList& argv) {
 
 void RegisterWaitCommand(CommandRegistry& r) { r.Register({"wait", 3, 0, 0, 0, 0, &Wait}); }
 
-}  // namespace tideskv
+}  // namespace larderkv

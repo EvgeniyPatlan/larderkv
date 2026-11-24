@@ -19,8 +19,8 @@ from uc_metrics import metrics_for
 from uc_report_text import headline, CASES, F1_NOT_RUN, F2_NOT_RUN, NAMES, render  # noqa: F401  (render is re-exported)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SERVERS = {"U2": ("tideskv", "kvrocks", "kvrocks-cron"), "U5": ("tideskv", "kvrocks", "kvrocks-blob")}
-DEFAULT_SERVERS = ("tideskv", "kvrocks")
+SERVERS = {"U2": ("larderkv", "kvrocks", "kvrocks-cron"), "U5": ("larderkv", "kvrocks", "kvrocks-blob")}
+DEFAULT_SERVERS = ("larderkv", "kvrocks")
 STRICT_CASES = ("U6", "U7")
 LATENCY_UNIT = "ms"
 
@@ -109,16 +109,16 @@ def _censored(v, t, k, cap, best):
     if t_cap and k_cap:
         return uc_verdict.Verdict(uc_verdict.LABEL_NO_VERDICT, v.ratio, v.band, "both capped")
     if t_cap or k_cap:
-        win = uc_verdict.LABEL_KVROCKS if t_cap else uc_verdict.LABEL_TIDESKV
+        win = uc_verdict.LABEL_KVROCKS if t_cap else uc_verdict.LABEL_LARDERKV
         if v.label != win:
-            who = "TidesKV" if t_cap else NAMES.get(best, best)
+            who = "LarderKV" if t_cap else NAMES.get(best, best)
             return uc_verdict.Verdict(uc_verdict.LABEL_NO_VERDICT, v.ratio, v.band,
                                       "%s capped at %g s and the other side not below it by more than the band" % (who, cap))
     return v
 
 
 def _decide(metric, sums, flags, quick, floor=None, cap=None):
-    t = sums.get("tideskv")
+    t = sums.get("larderkv")
     ks = {n: s for n, s in sums.items() if n.startswith("kvrocks") and s is not None}
     if metric.info or t is None or not ks:
         return None, None, None
@@ -225,7 +225,7 @@ def _setup(case, run_dir, case_dir, servers, rep1, headline_phase):
                 pass
     if headline_phase:
         try:
-            cfg = json.loads(uc_cells.read_text(os.path.join(case_dir, "tideskv", "rep%d" % rep1, headline_phase + ".json")))
+            cfg = json.loads(uc_cells.read_text(os.path.join(case_dir, "larderkv", "rep%d" % rep1, headline_phase + ".json")))
             out["workload"] = {k: cfg["configuration"].get(k) for k in (
                 "ratio", "data_size", "key_pattern", "key_maximum", "threads", "clients", "pipeline", "test_time",
                 "rate_limit", "expiry_range")}
@@ -345,7 +345,7 @@ def _extras(case, case_dir, servers, reps):
                             res = {"missing": uc_cells.fio_status(os.path.join(rep_dir, "fio"), name)}
                         out.setdefault("fio" if name == "fsync" else "fio_append", {}).setdefault(s, {})[r] = res
                 elif case == "U3":
-                    kind = "tideskv" if s == "tideskv" else "kvrocks"
+                    kind = "larderkv" if s == "larderkv" else "kvrocks"
                     out.setdefault("debt", {}).setdefault(s, {})[r] = uc_cells.debt_values(rep_dir, "closed", kind)
             except (OSError, ValueError, KeyError, IndexError, TypeError, CellError, NotRun):
                 continue

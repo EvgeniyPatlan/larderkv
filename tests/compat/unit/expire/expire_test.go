@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/unit/expire/expire_test.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/unit/expire/expire_test.go; changes are marked "larderkv:".
 
 package expire
 
@@ -27,7 +27,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"tideskv.local/compat/util" // tideskv: was github.com/apache/kvrocks/tests/gocase/util
+	"larderkv.local/compat/util" // larderkv: was github.com/apache/kvrocks/tests/gocase/util
 )
 
 func TestExpire(t *testing.T) {
@@ -242,10 +242,10 @@ func TestExpire(t *testing.T) {
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key1", 1500, "a").Err())
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key2", 1500, "a").Err())
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key3", 1500, "a").Err())
-		// tideskv: DBSIZE is exact; no "scan" mode
+		// larderkv: DBSIZE is exact; no "scan" mode
 		require.EqualValues(t, 3, rdb.DBSize(ctx).Val())
 		time.Sleep(2000 * time.Millisecond)
-		// tideskv: DBSIZE is exact; no "scan" mode
+		// larderkv: DBSIZE is exact; no "scan" mode
 		require.EqualValues(t, 0, rdb.DBSize(ctx).Val())
 	})
 
@@ -264,7 +264,7 @@ func TestExpire(t *testing.T) {
 
 	t.Run("EXPIRE with empty string as TTL should report an error", func(t *testing.T) {
 		require.NoError(t, rdb.Set(ctx, "foo", "bar", 0).Err())
-		util.ErrorRegexp(t, rdb.Do(ctx, "expire", "foo", "").Err(), ".*value is not an integer or out of range.*") // tideskv: Redis 7.2 text
+		util.ErrorRegexp(t, rdb.Do(ctx, "expire", "foo", "").Err(), ".*value is not an integer or out of range.*") // larderkv: Redis 7.2 text
 	})
 
 }

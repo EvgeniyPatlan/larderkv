@@ -11,7 +11,7 @@
 #include "repl/full_sync_frames.h"
 #include "types/format_version.h"
 
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 FullSyncLoader::FullSyncLoader(Engine& engine, std::string master_replid, uint64_t seq, Hooks hooks,
                                std::optional<encoding::KeyLayout> adopt)
@@ -103,4 +103,4 @@ Status FullSyncLoader::End(const std::vector<std::string>& args, bool* done) {
   return Status::Ok();
 }
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

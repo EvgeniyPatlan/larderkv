@@ -16,7 +16,7 @@
 
 // Full sync as a logical snapshot stream (M6b D3, D4): the master walks a storage snapshot and sends its
 // keyspace as PUT-only replog-v1 batches ("chunks"); the replica decodes and loads them.
-namespace tideskv::repl {
+namespace larderkv::repl {
 
 inline constexpr size_t kLoadChunkBytes = size_t{4} << 20;  // D4
 inline constexpr size_t kLoadChunkOps = 65536;
@@ -72,4 +72,4 @@ class SnapshotChunker {
   uint64_t ops_ = 0;
 };
 
-}  // namespace tideskv::repl
+}  // namespace larderkv::repl

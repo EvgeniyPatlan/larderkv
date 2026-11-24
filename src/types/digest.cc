@@ -18,7 +18,7 @@
 #include "types/slot_keys.h"
 #include "types/zset_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ValueType;
@@ -223,4 +223,4 @@ std::string DigestHex(const Digest20& d) {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

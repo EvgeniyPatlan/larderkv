@@ -16,12 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Ported to TidesKV from apache/kvrocks v2.17.0 tests/gocase/util/random.go, util/assertions.go and util/client.go; changes are marked "tideskv:".
+// Ported to LarderKV from apache/kvrocks v2.17.0 tests/gocase/util/random.go, util/assertions.go and util/client.go; changes are marked "larderkv:".
 
 package util
 
 import (
-	"cmp" // tideskv: standard cmp.Ordered replaces golang.org/x/exp/constraints
+	"cmp" // larderkv: standard cmp.Ordered replaces golang.org/x/exp/constraints
 	"context"
 	"fmt"
 	"math/rand"
@@ -169,13 +169,13 @@ func ErrorRegexp(t testing.TB, err error, rx interface{}, msgAndArgs ...interfac
 }
 
 // BetweenValues asserts start <= d <= end
-func BetweenValues[T cmp.Ordered](t testing.TB, d, start, end T, msgAndArgs ...interface{}) { // tideskv: cmp.Ordered
+func BetweenValues[T cmp.Ordered](t testing.TB, d, start, end T, msgAndArgs ...interface{}) { // larderkv: cmp.Ordered
 	require.GreaterOrEqual(t, d, start, msgAndArgs...)
 	require.LessOrEqual(t, d, end, msgAndArgs...)
 }
 
 // BetweenValuesEx asserts start < d < end
-func BetweenValuesEx[T cmp.Ordered](t testing.TB, d, start, end T, msgAndArgs ...interface{}) { // tideskv: cmp.Ordered
+func BetweenValuesEx[T cmp.Ordered](t testing.TB, d, start, end T, msgAndArgs ...interface{}) { // larderkv: cmp.Ordered
 	require.Greater(t, d, start, msgAndArgs...)
 	require.Less(t, d, end, msgAndArgs...)
 }
@@ -190,7 +190,7 @@ func RetryEventually(t testing.TB, condition func() bool, maxAttempts int, msgAn
 	require.Fail(t, "Condition never satisfied", msgAndArgs...)
 }
 
-// tideskv: ported for the BZMPOP test (Kvrocks tests/gocase/util/client.go)
+// larderkv: ported for the BZMPOP test (Kvrocks tests/gocase/util/client.go)
 func FindInfoEntry(rdb *redis.Client, key string, section ...string) string {
 	r := rdb.Info(context.Background(), section...)
 	p := regexp.MustCompile(fmt.Sprintf("%s:(.+)", key))

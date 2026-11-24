@@ -9,7 +9,7 @@
 #include "types/lcs.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 struct LcsArgs {
@@ -88,4 +88,4 @@ void Lcs(ExecContext& ctx, const ArgList& argv) {
 
 void RegisterLcsCommand(CommandRegistry& r) { r.Register({"lcs", -3, kCmdReadOnly, 1, 2, 1, &Lcs}); }
 
-}  // namespace tideskv
+}  // namespace larderkv

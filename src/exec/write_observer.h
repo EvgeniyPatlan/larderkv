@@ -7,7 +7,7 @@
 
 #include "storage/storage.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // A user key of one database.
 struct DbKey {
@@ -38,4 +38,4 @@ class WriteObserver {
   virtual void OnDatasetReplaced() {}
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -4,7 +4,7 @@
 
 #include "common/status.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // Redis 7.2 getTimeoutFromObjectOrReply(UNIT_SECONDS) (redis72-list.md §0.3): seconds as a long double,
 // times 1000, rounded up. *timeout_ms is relative; 0 means block forever. now_ms is only used for the
@@ -15,4 +15,4 @@ Status ParseBlockTimeout(std::string_view arg, int64_t now_ms, int64_t* timeout_
 // UserError with Redis's text (not an integer / negative / the absolute deadline would overflow).
 Status ParseMsTimeout(std::string_view arg, int64_t now_ms, int64_t* ms);
 
-}  // namespace tideskv
+}  // namespace larderkv

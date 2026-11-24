@@ -20,7 +20,7 @@ HERE_UC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=workloads.sh
 source "$HERE_UC/workloads.sh"
 
-# The relaxed level (U1-U5, U8): TidesKV sync-mode none, which lib.sh reads from RELAXED (run.sh's --relaxed-mode)
+# The relaxed level (U1-U5, U8): LarderKV sync-mode none, which lib.sh reads from RELAXED (run.sh's --relaxed-mode)
 RELAXED=none
 UC_THREADS=4
 UC_CLIENTS=50
@@ -77,12 +77,12 @@ UC_CACHE_LINES=()
 
 # Background-debt INFO fields (spec §4 U3) the report reads from each cell's .info0/.info1 (full INFO), as found in a
 # live INFO dump on 2026-11-12. Kvrocks 2.17 prints per-column-family fields as name[cf] (estimate_pending_compaction_
-# bytes[default], ...; the report sums them); is_compacting is yes only while a manual COMPACT runs. TidesKV has no
+# bytes[default], ...; the report sums them); is_compacting is yes only while a manual COMPACT runs. LarderKV has no
 # compaction or flush queue length and no vlog-garbage field: its debt shows as the memtable queue, write throttling
 # and stall time, and the background compaction counters.
 UC_DEBT_FIELDS_kvrocks=(estimate_pending_compaction_bytes compaction_pending num_running_compactions
                         memtable_flush_pending num_running_flushes is_compacting)
-UC_DEBT_FIELDS_tideskv=(storage_memtable_queue_bytes storage_writes_throttled storage_writes_blocked
+UC_DEBT_FIELDS_larderkv=(storage_memtable_queue_bytes storage_writes_throttled storage_writes_blocked
                         storage_write_stall_us background_compactions background_compaction_failures)
 
 # Extra "key value" config lines of SERVER, one per line (the runner reads them into UC_EXTRA_CONF; lib.sh appends
@@ -90,7 +90,7 @@ UC_DEBT_FIELDS_tideskv=(storage_memtable_queue_bytes storage_writes_throttled st
 # write_server_conf adds itself, are not doubled). Needs KVROCKS_BLOB_CONF from lib.sh.
 uc_conf_lines() {
   case $1 in
-    tideskv) ;;
+    larderkv) ;;
     kvrocks) ((${#UC_CACHE_LINES[@]})) && printf '%s\n' "${UC_CACHE_LINES[@]}" ;;
     kvrocks-cron)
       echo "compaction-checker-cron * * * * *"
@@ -107,9 +107,9 @@ uc_cases() { echo "U1 U2 U3 U4 U5 U6 U7 U8 F1"; }
 
 uc_servers() {
   case $1 in
-    U2) echo "tideskv kvrocks kvrocks-cron" ;;
-    U5) echo "tideskv kvrocks kvrocks-blob" ;;
-    U1|U3|U4|U6|U7|U8|F1) echo "tideskv kvrocks" ;;
+    U2) echo "larderkv kvrocks kvrocks-cron" ;;
+    U5) echo "larderkv kvrocks kvrocks-blob" ;;
+    U1|U3|U4|U6|U7|U8|F1) echo "larderkv kvrocks" ;;
     *) echo "uc_servers: unknown case $1" >&2; return 2 ;;
   esac
 }
@@ -162,14 +162,14 @@ _uc_logical() {
 # Bytes free a case needs (ruling F1-crit, replacing R6's "LZ4 compresses ~3x", which the quick run contradicts). Only
 # one server's data is on disk at a time (each pass starts from an emptied data dir), so the need is the larger of the
 # two servers' needs, not their sum:
-#   TidesKV: logical x 1.4 + UC_SLACK
+#   LarderKV: logical x 1.4 + UC_SLACK
 #   Kvrocks: logical x 1.6 + UC_WAL_ALLOWANCE + UC_SLACK
-#   logical x 1.4/1.1         the data on disk after the load, taken as if nothing compressed: TidesKV does not
+#   logical x 1.4/1.1         the data on disk after the load, taken as if nothing compressed: LarderKV does not
 #                             compress values of 1 KiB and up, and Kvrocks leaves the levels above the bottom one
 #                             uncompressed, so a load can end mostly uncompressed (uc_loader.py's values compress to
 #                             about half only where a server compresses them). The quick run build/bench/uc-quick
 #                             (memtier payload; du-after-load: allocated bytes excluding the WAL archive, over keys x
-#                             (value + 12)) had U1 TidesKV at 1.33x and Kvrocks at 1.05x; U5 1/4/16 KiB TidesKV
+#                             (value + 12)) had U1 LarderKV at 1.33x and Kvrocks at 1.05x; U5 1/4/16 KiB LarderKV
 #                             1.48/1.25/1.00x, Kvrocks 1.41/1.43/1.56x at 0.5 GiB per size, where fixed per-file
 #                             overheads weigh more than at full size.
 #   Kvrocks + logical / 2     the transient extra space of its full COMPACT (U8; U1 keeps

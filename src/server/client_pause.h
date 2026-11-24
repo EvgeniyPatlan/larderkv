@@ -11,7 +11,7 @@
 
 #include "server/session.h"
 
-namespace tideskv {
+namespace larderkv {
 
 // CLIENT PAUSE / UNPAUSE (Redis 7.2 networking.c pauseClientsByClient, server.c:4146; M7a D21). Covered
 // commands are postponed, never refused: Dispatch asks Admit(), which parks the call's link (the session
@@ -78,4 +78,4 @@ class ClientPause {
   std::thread timer_;                              // last: starts after every other member exists
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

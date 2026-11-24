@@ -7,7 +7,7 @@
 #include "types/oid_allocator.h"
 #include "types/zset_type.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using Members = std::vector<std::string>;
@@ -163,4 +163,4 @@ TEST_F(ZsetQueryTest, RangeStoreReplacesDstAndDeletesItWhenEmpty) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

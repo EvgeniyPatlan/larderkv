@@ -2,7 +2,7 @@
 
 #include <chrono>
 
-namespace tideskv {
+namespace larderkv {
 
 int64_t SystemClock::NowMs() const {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -10,4 +10,4 @@ int64_t SystemClock::NowMs() const {
       .count();
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

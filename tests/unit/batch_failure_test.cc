@@ -9,7 +9,7 @@
 #include "support/fake_clock.h"
 #include "support/faulty_storage.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 struct FaultyBatch : ::testing::Test {
@@ -158,4 +158,4 @@ TEST(FaultyExec, FailedCommitRestoresTheConnectionAndAppliesNothing) {
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

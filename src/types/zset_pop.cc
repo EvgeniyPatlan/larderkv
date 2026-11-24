@@ -4,7 +4,7 @@
 
 #include "types/collection.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kZSet = encoding::ValueType::kZSet;
@@ -101,4 +101,4 @@ Result<std::optional<std::string>> ZsetRandomMember(ReadView& view, uint8_t db, 
   return std::optional<std::string>(std::move(picked->front().member));
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

@@ -3,14 +3,14 @@
 #include "support/it_helpers.h"
 #include "support/test_server.h"
 
-namespace tideskv::test {
+namespace larderkv::test {
 namespace {
 
 TEST(AllocatorIT, InfoReportsAllocator) {
-  TestServer s(TIDESKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN);
   auto c = s.Connect();
-  EXPECT_EQ(InfoString(*c, "server", "mem_allocator"), TIDESKV_EXPECTED_ALLOCATOR);
+  EXPECT_EQ(InfoString(*c, "server", "mem_allocator"), LARDERKV_EXPECTED_ALLOCATOR);
 }
 
 }  // namespace
-}  // namespace tideskv::test
+}  // namespace larderkv::test

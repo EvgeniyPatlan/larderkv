@@ -1,6 +1,6 @@
-# TidesKV vs Kvrocks comparison benchmark
+# LarderKV vs Kvrocks comparison benchmark
 
-`run.sh` benchmarks TidesKV and Kvrocks 2.17.0 under identical Docker limits and writes
+`run.sh` benchmarks LarderKV and Kvrocks 2.17.0 under identical Docker limits and writes
 `build/bench/<UTC timestamp>/report.md`.
 
 ```bash
@@ -16,8 +16,8 @@ bench/compare/run.sh --cases --smoke   # start both servers at both levels, run 
 ```
 
 Options:
-- `--relaxed-mode interval`: TidesKV's relaxed level uses `sync-mode interval` instead of `none`.
-- `--dirty`: build TidesKV from the working tree instead of HEAD.
+- `--relaxed-mode interval`: LarderKV's relaxed level uses `sync-mode interval` instead of `none`.
+- `--dirty`: build LarderKV from the working tree instead of HEAD.
 - `--out DIR`: write the run somewhere other than `build/bench/`. The run refuses a `DIR/data` that is not empty.
 - `--no-w7-sweep`: with `--large` (an error without it), skip the R32 pass at workers 16.
 - `--cases`: run C1-C8 (below) instead of W1-W7. `--large --cases` is an error.
@@ -28,14 +28,14 @@ Environment:
 - `WARMUP` and `DURATION` are in seconds (defaults 60 and 180, quick 10 and 30, medium as full).
 - `THREADS` and `CLIENTS` are memtier's settings (defaults 4 and 50).
 - `QUIESCE_MAX` caps each wait for the server to go quiet, in seconds (default 600, quick 60).
-- `TIDESKV_EXTRA_CONF` (experiments) appends config lines, separated by `;`, to the TidesKV conf, for example
-  `TIDESKV_EXTRA_CONF='btree-block-size 16kb;l0-stall-threshold 32'`. The lines come last, so they win. A value that
+- `LARDERKV_EXTRA_CONF` (experiments) appends config lines, separated by `;`, to the LarderKV conf, for example
+  `LARDERKV_EXTRA_CONF='btree-block-size 16kb;l0-stall-threshold 32'`. The lines come last, so they win. A value that
   changes a key the parity check reads back makes `run.sh`'s parity check fail and its cells show `ERR`; use it with
   `profile.sh` or accept that the run is not a comparison.
-- `ALLOCATOR` (`profile.sh` only; `mimalloc`, the default, or `system`) sets `TIDESKV_ALLOCATOR` for the profiling
+- `ALLOCATOR` (`profile.sh` only; `mimalloc`, the default, or `system`) sets `LARDERKV_ALLOCATOR` for the profiling
   server image. A value other than `mimalloc` is added to the image tag, so each allocator gets its own image.
 
-The TidesKV image is tagged by the content of `src`, `cmake`, `CMakeLists.txt`, `CMakePresets.json`,
+The LarderKV image is tagged by the content of `src`, `cmake`, `CMakeLists.txt`, `CMakePresets.json`,
 `third_party` and the Dockerfile, and is built only when that tag is missing. A commit that changes
 only bench scripts reuses the image.
 
@@ -57,7 +57,7 @@ only bench scripts reuses the image.
 
 Every workload runs at two durability levels:
 
-| Level | TidesKV | Kvrocks |
+| Level | LarderKV | Kvrocks |
 |---|---|---|
 | relaxed | `sync-mode none` | `rocksdb.write_options.sync no` |
 | strict | `sync-mode full` | `rocksdb.write_options.sync yes` |
@@ -72,7 +72,7 @@ Every workload runs at two durability levels:
 - The report's Fairness section shows the values read back from each running server. The run fails if any differs from the plan.
 - The data is loaded once per server at the relaxed level. The workloads run W1..W6 at relaxed, then again after a restart at strict. W5 and W6 remove data, so the strict pass sees what the relaxed pass left. Both servers go through the same sequence.
 - Every memtier client uses its own seed (`--distinct-client-seed --randomize`) and random data, so no workload replays identical keys or values.
-- No host ports are published. All containers are named `tideskv-bench-*` and are removed on exit, including Ctrl-C.
+- No host ports are published. All containers are named `larderkv-bench-*` and are removed on exit, including Ctrl-C.
 
 ## W7: large values on a miss-heavy cache (`--large`)
 
@@ -80,7 +80,7 @@ W7 follows the Percona post "Evaluating Kvrocks, part 2": 256 KiB values, a work
 block cache, uniform reads, 10% writes. It runs instead of W1-W6 and replaces their report.
 
 - Data: 131,072 strings `L:<n>` of 262,144 random bytes (32 GiB logical), loaded once per server with SET.
-- Servers, one after another: `tideskv` (defaults; its value log already separates values over 1 KiB),
+- Servers, one after another: `larderkv` (defaults; its value log already separates values over 1 KiB),
   `kvrocks`, and `kvrocks-blob` (`rocksdb.enable_blob_files yes`, `rocksdb.min_blob_size 4096`). Each server's
   data is deleted before the next one loads, so only one server's data is on disk at a time. Free disk must be
   2x logical + 8 GiB + the fio file (80 GiB at full size).
@@ -137,7 +137,7 @@ durability levels and the same report layout. Spec: `notes/superpowers/specs/202
 | C7 batch | `MGET` of 20 keys / `MSET` of 10 pairs 9:1 | 1M keys, 100 B | 10M keys |
 | C8 mixed tenant | C1, C2 and C5 mixes at once (2 threads x 16 clients each) plus a `SCAN` sweeper at 5/s | C1+C2+C5 data | C1+C2+C5 data |
 
-C8 is the headline row and comes first in the report. Out of scope, because TidesKV lacks them: bitmaps, streams,
+C8 is the headline row and comes first in the report. Out of scope, because LarderKV lacks them: bitmaps, streams,
 geo and HyperLogLog.
 
 Modes:
@@ -154,7 +154,7 @@ Rules:
   random keys. There is no Go load driver.
 - **Repeats and medians.** Medium runs 3 repeats, quick 1. The report shows the median run by ops/s (an even count
   takes the upper-middle run). A cell is `ERR` if any repeat failed.
-- **Ratio** is TidesKV ops/s divided by Kvrocks ops/s; above 1 means TidesKV is ahead. A ratio within 0.95-1.05
+- **Ratio** is LarderKV ops/s divided by Kvrocks ops/s; above 1 means LarderKV is ahead. A ratio within 0.95-1.05
   inclusive shows as `≈`.
 - **Fixed-rate pass.** C1-C7 also run at 10,000 ops/s in total, split per connection; the report shows achieved
   ops/s, p99 and CPU µs/op. C8 has no fixed-rate pass.
@@ -171,19 +171,19 @@ Rules:
 Run only the diff against Kvrocks, without the benchmark:
 
 ```bash
-scripts/compat.sh build/tideskv-server --kvrocks         # starts apache/kvrocks:2.17.0 on 127.0.0.1:${TIDESKV_KVROCKS_PORT:-16666}
-scripts/compat.sh build/tideskv-server --diff --kvrocks  # the whole suite against Redis and Kvrocks
+scripts/compat.sh build/larderkv-server --kvrocks         # starts apache/kvrocks:2.17.0 on 127.0.0.1:${LARDERKV_KVROCKS_PORT:-16666}
+scripts/compat.sh build/larderkv-server --diff --kvrocks  # the whole suite against Redis and Kvrocks
 ```
 
-`--kvrocks` alone runs only `go test ./diff -run TestKvrocksCases`. `TIDESKV_DIFF_SEEDS` sets the seed count (CI
+`--kvrocks` alone runs only `go test ./diff -run TestKvrocksCases`. `LARDERKV_DIFF_SEEDS` sets the seed count (CI
 uses 1-5). `kvrocksQuirks` is empty: Kvrocks 2.17 matched on every stream.
 
 ## Reading the report
 
-- The ratio is TidesKV ops/s divided by Kvrocks ops/s; above 1 means TidesKV is ahead.
+- The ratio is LarderKV ops/s divided by Kvrocks ops/s; above 1 means LarderKV is ahead.
 - Latencies are memtier's totals, in milliseconds.
 - CPU µs/op is the server container's CPU time (its cgroup's `cpu.stat usage_usec`, read before and after the timed run) per request. Peak memory comes from `docker stats`.
-- Disk B/op is the server cgroup's `io.stat` bytes written over the timed run per request (never `docker stats`, which counts block I/O several times here). TidesKV compaction B/op is the sum over column families of the `cf_*_compaction_bytes_written` growth in `INFO persistence` (saved as `<W>.info0`/`.info1`) per request; Kvrocks has no such counter. Runs from before these files existed show blank cells.
+- Disk B/op is the server cgroup's `io.stat` bytes written over the timed run per request (never `docker stats`, which counts block I/O several times here). LarderKV compaction B/op is the sum over column families of the `cf_*_compaction_bytes_written` growth in `INFO persistence` (saved as `<W>.info0`/`.info1`) per request; Kvrocks has no such counter. Runs from before these files existed show blank cells.
 - Disk B/op counts only writes inside the timed window, so later writeback (notably relaxed Kvrocks, which flushes after the window) is excluded.
 - Compaction bytes are counted when a compaction job commits, so over a 60-180 s window the values are noisy: a job that straddles the window edge lands wholly on one side.
 - W6 has no post-window settle, so compaction pushed past the window is not counted.
@@ -192,13 +192,13 @@ uses 1-5). `kvrocksQuirks` is empty: Kvrocks 2.17 matched on every stream.
 
 ## Profiling
 
-`profile.sh` runs TidesKV alone under perf while a workload's timed run is going:
+`profile.sh` runs LarderKV alone under perf while a workload's timed run is going:
 
 ```bash
 bench/compare/profile.sh [--quick|--medium] [--strict] [--seconds N] --out DIR W1 [W3 ...]
 ```
 
-- It builds two images from the committed tree (it refuses uncommitted changes under the image paths), tagged by content so reruns reuse them: `tideskv-prof:<hash>` is the server built with `-fno-omit-frame-pointer`, and `tideskv-perf:<hash>` is built `FROM` it with `linux-tools-generic`. perf must run in the second image so that it sees the same binaries at the same paths and can name TidesKV and TidesDB frames.
+- It builds two images from the committed tree (it refuses uncommitted changes under the image paths), tagged by content so reruns reuse them: `larderkv-prof:<hash>` is the server built with `-fno-omit-frame-pointer`, and `larderkv-perf:<hash>` is built `FROM` it with `linux-tools-generic`. perf must run in the second image so that it sees the same binaries at the same paths and can name LarderKV and TidesDB frames.
 - It loads the data set once, profiles each named workload (W1..W6) at the relaxed level, and with `--strict` restarts the server in strict mode and profiles them again. The size defaults to `--medium`. `WARMUP` and `DURATION` default to 40 and 60 s here and can be overridden by env.
 - perf samples for `--seconds` (default 30) starting 15 s into the timed run, at 499 Hz with frame-pointer call graphs. Keep `--seconds` at or below `DURATION - 15`.
 - The data dir is removed at the end, as in `run.sh`.
@@ -207,12 +207,12 @@ Per workload and level (`<level>` is `relaxed` or `strict`), under `DIR`:
 
 - `perf/<level>-<W>.data`: the raw perf data, kept for offline reading.
 - `perf/<level>-<W>.flat.txt`: self time by library and symbol. `perf/<level>-<W>.tree.txt`: inclusive time with callers and callees. `perf/<level>-<W>.threads.txt`: self time by thread name (for example `compaction.` threads).
-- `info-<level>-<W>-{before,after}.txt`: `INFO all` around the run. The usual memtier results are under `DIR/tideskv/<level>/`.
+- `info-<level>-<W>-{before,after}.txt`: `INFO all` around the run. The usual memtier results are under `DIR/larderkv/<level>/`.
 
 To read a `.data` file again, run `perf report` in the perf image, for example:
 
 ```bash
-docker run --rm -v "$PWD/DIR/perf:/out" -w /out tideskv-perf:<hash> \
+docker run --rm -v "$PWD/DIR/perf:/out" -w /out larderkv-perf:<hash> \
   perf report -i relaxed-W1.data --no-children --stdio --percent-limit 0.7 -g none --sort dso,sym
 ```
 
@@ -223,7 +223,7 @@ The perf sidecar shares the server's pid namespace and has profiling capabilitie
 An interrupted run leaves `build/bench/<ts>/data` holding files owned by root and uid 999. Delete them from a container:
 
 ```bash
-docker run --rm --name tideskv-bench-clean-manual -v "$PWD/build/bench/<ts>/data:/d" --entrypoint find redis:7.2.5 /d -mindepth 1 -delete
+docker run --rm --name larderkv-bench-clean-manual -v "$PWD/build/bench/<ts>/data:/d" --entrypoint find redis:7.2.5 /d -mindepth 1 -delete
 ```
 
 ## Scaling up (S4)
@@ -232,7 +232,7 @@ For the S4 sign-off, run on a host where `wl_sizes full` in `workloads.sh` can b
 
 ## Use-case suite
 
-`usecases.sh` compares TidesKV with Kvrocks 2.17.0 on eight use cases (U1-U8) and two non-performance parts (F1, F2).
+`usecases.sh` compares LarderKV with Kvrocks 2.17.0 on eight use cases (U1-U8) and two non-performance parts (F1, F2).
 Where `run.sh` measures workloads, this suite asks questions a user would ask: does a cache bigger than RAM hold up,
 does disk usage follow expiring data, what does a durable write cost, is an acknowledged write ever lost. It reuses
 `run.sh`'s harness (`lib.sh`): the same pinned images, the same CPU, memory and file limits, the same parity read-back,
@@ -246,14 +246,14 @@ bench/compare/usecases.sh U6 U7 --out build/bench/uc-full      # only these case
 bench/compare/uc_report.py build/bench/uc-full                 # rebuild report.md and summary.json from the run directory
 ```
 
-Options: `--quick`, `--dirty` (build TidesKV from the working tree), `--out DIR`, and any number of case names.
+Options: `--quick`, `--dirty` (build LarderKV from the working tree), `--out DIR`, and any number of case names.
 `SERVER_CPUS`, `SERVER_MEM`, `CLIENT_CPUS` and `QUIESCE_MAX` (default 600 s, quick 60 s) work as for `run.sh`.
 `usecases.sh` runs `uc_report.py` at the end and exits with its status; `uc_report.py` exits 1 when any cell failed. The host needs Docker, `fio` is run from its pinned image, and Python
 tools (the loader, U7's ack-writer and F1) run from the pinned `PY_IMAGE` in `lib.sh`.
 
 Resume: running `usecases.sh` again with the same `--out` skips every repetition that has a `done` file and redoes the
 rest from an empty data directory, so an interrupted run (Ctrl-C, a crashed host) never mixes partial files. It refuses
-(exit 2, naming the fields) when the run directory's `meta.json` has another mode, TidesKV image (tag or id), Kvrocks
+(exit 2, naming the fields) when the run directory's `meta.json` has another mode, LarderKV image (tag or id), Kvrocks
 image digest, memtier image, `SERVER_CPUS`, `SERVER_MEM`, `CLIENT_CPUS` or `QUIESCE_MAX`, so one report never mixes two configurations; each rep dir
 also gets the images it ran with (`images.done`, and `images.closed` for pass A). U1 and U3 run in two passes (see
 "Method"); a repetition whose pass A is missing redoes pass A and then pass B for every server, and a redone U1 or U3
@@ -261,11 +261,11 @@ pass A makes U8 recompute that server's repetition. A repetition whose data dire
 recorded as failed, not run on top of old data (U5 checks the same between value sizes).
 
 Before each case loads, the suite checks the free disk against that case's need. Only one server's data is on disk at a
-time (each pass starts from an emptied data dir), so the need is the larger of two per-server needs: TidesKV
+time (each pass starts from an emptied data dir), so the need is the larger of two per-server needs: LarderKV
 `logical x 1.4 + 4 GiB`, Kvrocks `logical x 1.6 + 16 GiB + 4 GiB`. The need is sized as if nothing compressed, since a
-load can end mostly uncompressed on both servers (TidesKV does not compress values of 1 KiB and up; Kvrocks leaves the
-levels above its bottom one uncompressed): after U1's load in the quick run TidesKV held 1.33x and Kvrocks 1.05x of the
-logical bytes (keys x (value + 12)), so 1.4 covers TidesKV's data; Kvrocks' 1.6 is about 1.1 for its data plus 0.5 for
+load can end mostly uncompressed on both servers (LarderKV does not compress values of 1 KiB and up; Kvrocks leaves the
+levels above its bottom one uncompressed): after U1's load in the quick run LarderKV held 1.33x and Kvrocks 1.05x of the
+logical bytes (keys x (value + 12)), so 1.4 covers LarderKV's data; Kvrocks' 1.6 is about 1.1 for its data plus 0.5 for
 the transient space of its full COMPACT in U8; 16 GiB is Kvrocks' WAL archive at its stock `wal_size_limit_mb 16384`;
 4 GiB is slack. F1 asks for 20 GiB (the Kvrocks term), U8 as much as U1. Full-size needs: U1 and U8 50.9 GiB (the
 largest; 54.6 GB), U5 44.7 GiB, U2 30.2 GiB, U4 28.9 GiB, U7 26.3 GiB (its preload plus every point's acknowledged
@@ -284,13 +284,13 @@ Measured on the dev host (i9-12900HK, NVMe) in quick mode:
 | U3 | 11 min |
 | U4 | 2 min |
 | U5 | 9 min |
-| U6 | 59 min (TidesKV 21 min, Kvrocks 38 min; the strict preload of 1M keys dominates) |
+| U6 | 59 min (LarderKV 21 min, Kvrocks 38 min; the strict preload of 1M keys dominates) |
 | U7 | 12 min |
 | U8, F1 | under 1 min |
 | Whole run | 2 h 23 min (22:19 to 00:42 UTC, including the fio baselines and image checks) |
 
 A later quick check of U1, U3, U5, U7 and U8 alone, after the U7 load-point change, took: fio random-read baseline 35 s,
-U1 4 min, U3 11 min, U5 9 min, U7 13 min (TidesKV 4.5 min, Kvrocks 8 min), U8 under 1 s; each U6 server adds about 1 min
+U1 4 min, U3 11 min, U5 9 min, U7 13 min (LarderKV 4.5 min, Kvrocks 8 min), U8 under 1 s; each U6 server adds about 1 min
 for its two fio jobs at full-mode settings.
 
 The quick run is a check of the suite, not a measurement: its data fits in the page cache.
@@ -306,8 +306,8 @@ and built from these components. "Derived" means computed from the full-mode con
 | U3 | 12 h | derived and extrapolated: 3600 s closed + 3 x 600 s open = 90 min per server and repetition, plus about 30 min of loads and aging, 6 server-repetitions |
 | U4 | 1 h | extrapolated: about 10 min per server and repetition |
 | U5 | 5 h | extrapolated: three value sizes, each loaded and run for 4 min, 9 server-repetitions |
-| U6 | 3.1 h | extrapolated: the quick run's strict preload of 1M keys took 21 min (TidesKV) and 38 min (Kvrocks), times 3 repetitions, plus 4 sweep steps of 60 s and 1 min of fio per server and repetition |
-| U7 | 9 h (5-11 h) | extrapolated: the quick U7 preload of 200k strict keys took 372 s (TidesKV) and 154 s (Kvrocks), so 2M keys take about 62 and 26 min per repetition (4.4 h in all); derived: 30 points per server and repetition need 1.9M acknowledged writes, 32 min at 1000/s (the quick run saw 430-3700/s), plus about 20 s per point for the baseline probe, restart and verify, about 4.2 h in all |
+| U6 | 3.1 h | extrapolated: the quick run's strict preload of 1M keys took 21 min (LarderKV) and 38 min (Kvrocks), times 3 repetitions, plus 4 sweep steps of 60 s and 1 min of fio per server and repetition |
+| U7 | 9 h (5-11 h) | extrapolated: the quick U7 preload of 200k strict keys took 372 s (LarderKV) and 154 s (Kvrocks), so 2M keys take about 62 and 26 min per repetition (4.4 h in all); derived: 30 points per server and repetition need 1.9M acknowledged writes, 32 min at 1000/s (the quick run saw 430-3700/s), plus about 20 s per point for the baseline probe, restart and verify, about 4.2 h in all |
 | U8 | 1 h | extrapolated: one memtier load of 20M keys per server and repetition (about 2 min), plus for Kvrocks a second load and a COMPACT of up to 7200 s |
 | F1 | under 5 min | measured |
 | Total | about 47 h | sum of the rows |
@@ -321,15 +321,15 @@ pinned to cores and the cases measure latency.
 
 | Case | What runs | Servers | Durability | Headline metrics |
 |---|---|---|---|---|
-| U1 Cache bigger than RAM | 20M keys x 1 KB (about 20 GB, 2.5x `SERVER_MEM`), GET:SET 10:1, Gaussian and uniform key patterns closed-loop; then open-loop at 25/50/75% of the lower server's maximum. fio's random-read curve is measured before U1 | TidesKV, Kvrocks | relaxed | ops/s; p50/p99/p99.9 at equal offered load; Kvrocks cache hit rate |
-| U2 TTL churn and space reclaim | SET with random TTLs 120-1200 s, 1:1 GET (negative lookups over a 1e9-key space) at a fixed rate for 60 min, then 30 min idle; `du` every 60 s | TidesKV, Kvrocks, Kvrocks+cron (`compaction-checker-cron * * * * *`) | relaxed | disk bytes over time and at the end; p99.9 at the fixed rate; end-of-run key count |
-| U3 Aged store, small updates | 20M x 200 B, overwritten twice at random, then 4:1 SET:GET for 60 min closed-loop, then open-loop phases; background-debt INFO fields shown beside the numbers | TidesKV, Kvrocks | relaxed | p99/p99.9 per window; windows over 10x median; ops/s; disk write bytes per op (cgroup write bytes / requests of the closed run; information) |
-| U4 Hashes as records | 5M hashes x 20 fields x 50 B; HGET/HSET/HGETALL/HDEL mix 10:6:3:1 | TidesKV, Kvrocks | relaxed | ops/s; p99 |
-| U5 Mid-size values | 1, 4 and 16 KB values, GET:SET 4:1 | TidesKV, Kvrocks, Kvrocks+BlobDB (`min_blob_size 4096`) | relaxed | ops/s; p99; disk write bytes per op (information); on-disk size |
-| U6 Durable writes | SET 100 B at 1, 8, 64 and 256 connections, pipeline 1; before each server's sweep fio measures the durable-append floor (4 KiB sequential write + fdatasync) and a reference (4 KiB random write + fsync) | TidesKV, Kvrocks | strict | writes/s; p99; ops/s over the durable-append floor (information) |
-| U7 Restart and crash recovery | writer with an acknowledgement log (2 KiB values); SIGTERM and SIGKILL once 12710, 63550 and 114390 writes are acknowledged (about 10, 50 and 90% of the 256 MiB memtable), the same counts on both servers, 5 times each; restart, then verify every acknowledged key | TidesKV, Kvrocks | strict | acknowledged writes lost, corrupt, restart misses; time to PONG; time to recovered p99 (with each server's absolute threshold and the acked count at the signal) |
-| U8 Bulk load and footprint | a memtier load of U1's key set (the load speed); Kvrocks also loads U1's data again on an empty server and runs a full COMPACT; disk after load and after aging come from U1 and U3 | TidesKV, Kvrocks | relaxed | load ops/s; time to quiet (censored at `QUIESCE_MAX`: "≥ cap"); disk after load, after aging, after COMPACT (Kvrocks only) |
-| F1 Command coverage | a command matrix against Redis 7.2 | TidesKV, Kvrocks | relaxed | same / differs / unsupported / documented / extra per command and case |
+| U1 Cache bigger than RAM | 20M keys x 1 KB (about 20 GB, 2.5x `SERVER_MEM`), GET:SET 10:1, Gaussian and uniform key patterns closed-loop; then open-loop at 25/50/75% of the lower server's maximum. fio's random-read curve is measured before U1 | LarderKV, Kvrocks | relaxed | ops/s; p50/p99/p99.9 at equal offered load; Kvrocks cache hit rate |
+| U2 TTL churn and space reclaim | SET with random TTLs 120-1200 s, 1:1 GET (negative lookups over a 1e9-key space) at a fixed rate for 60 min, then 30 min idle; `du` every 60 s | LarderKV, Kvrocks, Kvrocks+cron (`compaction-checker-cron * * * * *`) | relaxed | disk bytes over time and at the end; p99.9 at the fixed rate; end-of-run key count |
+| U3 Aged store, small updates | 20M x 200 B, overwritten twice at random, then 4:1 SET:GET for 60 min closed-loop, then open-loop phases; background-debt INFO fields shown beside the numbers | LarderKV, Kvrocks | relaxed | p99/p99.9 per window; windows over 10x median; ops/s; disk write bytes per op (cgroup write bytes / requests of the closed run; information) |
+| U4 Hashes as records | 5M hashes x 20 fields x 50 B; HGET/HSET/HGETALL/HDEL mix 10:6:3:1 | LarderKV, Kvrocks | relaxed | ops/s; p99 |
+| U5 Mid-size values | 1, 4 and 16 KB values, GET:SET 4:1 | LarderKV, Kvrocks, Kvrocks+BlobDB (`min_blob_size 4096`) | relaxed | ops/s; p99; disk write bytes per op (information); on-disk size |
+| U6 Durable writes | SET 100 B at 1, 8, 64 and 256 connections, pipeline 1; before each server's sweep fio measures the durable-append floor (4 KiB sequential write + fdatasync) and a reference (4 KiB random write + fsync) | LarderKV, Kvrocks | strict | writes/s; p99; ops/s over the durable-append floor (information) |
+| U7 Restart and crash recovery | writer with an acknowledgement log (2 KiB values); SIGTERM and SIGKILL once 12710, 63550 and 114390 writes are acknowledged (about 10, 50 and 90% of the 256 MiB memtable), the same counts on both servers, 5 times each; restart, then verify every acknowledged key | LarderKV, Kvrocks | strict | acknowledged writes lost, corrupt, restart misses; time to PONG; time to recovered p99 (with each server's absolute threshold and the acked count at the signal) |
+| U8 Bulk load and footprint | a memtier load of U1's key set (the load speed); Kvrocks also loads U1's data again on an empty server and runs a full COMPACT; disk after load and after aging come from U1 and U3 | LarderKV, Kvrocks | relaxed | load ops/s; time to quiet (censored at `QUIESCE_MAX`: "≥ cap"); disk after load, after aging, after COMPACT (Kvrocks only) |
+| F1 Command coverage | a command matrix against Redis 7.2 | LarderKV, Kvrocks | relaxed | same / differs / unsupported / documented / extra per command and case |
 | F2 Operations facts | a hand-written, sourced table (`f2_operations.md`) | | | facts with links |
 
 Quick mode shrinks the data (U1 2M keys, U3 1M, U4 250k, U5 0.5 GiB per size, U7 200k) and the time (U2 10 min of
@@ -338,7 +338,7 @@ keeps its 1M-key preload.
 
 ### Method
 
-- **Repetitions.** Full mode runs every cell 3 times, interleaved per repetition (TidesKV, then each Kvrocks
+- **Repetitions.** Full mode runs every cell 3 times, interleaved per repetition (LarderKV, then each Kvrocks
   configuration, then again). Quick mode runs once. Tables give the median and the min-max range.
 - **Equal resources.** Same as `run.sh`: server on `SERVER_CPUS` with `SERVER_MEM` (8g) and 65536 open files, client
   on `CLIENT_CPUS`, 4 workers, 2048 MB block cache, 256 MB memtable, LZ4. Every setting is read back from the running
@@ -350,10 +350,10 @@ keeps its 1M-key preload.
 - **Two passes (U1, U3, full mode).** Pass A loads and runs the closed-loop phases for every server of a repetition.
   Pass B reloads and runs open-loop phases at 25, 50 and 75% of the lower of the two servers' closed-loop ops/s from that
   repetition, so both servers are measured at the same offered load and neither is saturated. Quick mode runs pass A only.
-- **Durability.** U1-U5 and U8 are relaxed (TidesKV `sync-mode none`, Kvrocks `write_options.sync no`), which is not
-  power-loss safe on either side. U6 and U7 are strict (`full` / `yes`: fsync before each acknowledged write). TidesKV's
+- **Durability.** U1-U5 and U8 are relaxed (LarderKV `sync-mode none`, Kvrocks `write_options.sync no`), which is not
+  power-loss safe on either side. U6 and U7 are strict (`full` / `yes`: fsync before each acknowledged write). LarderKV's
   `interval` mode is not compared with Kvrocks `sync yes`.
-- **Disk figures** are allocated bytes (`du --block-size=1`, what the filesystem holds, since TidesKV preallocates files)
+- **Disk figures** are allocated bytes (`du --block-size=1`, what the filesystem holds, since LarderKV preallocates files)
   taken after the server went quiet, excluding Kvrocks' WAL archive (`wal_ttl_seconds` default 10800), which is
   reported on its own line. Apparent size is shown beside them. Older runs that recorded only apparent size fall back
   to it, and the report labels that.
@@ -377,8 +377,8 @@ keeps its 1M-key preload.
   1015 MiB, all LZ4).
 - **U3 and U5 disk writes per op** are the server cgroup's bytes written during the timed run over its requests. They
   are information only, with no verdict: only writes inside the window count, so a server that keeps the data in its
-  memtable or defers flushes and compaction past the window looks cheaper than it is (in the quick U3 run TidesKV showed
-  7 B/op and Kvrocks 420, with the whole data set inside TidesKV's memtable).
+  memtable or defers flushes and compaction past the window looks cheaper than it is (in the quick U3 run LarderKV showed
+  7 B/op and Kvrocks 420, with the whole data set inside LarderKV's memtable).
 - **U4.** memtier picks each command by weight (HGET 10, HSET 6, HGETALL 3, HDEL 1), so HDEL runs without a paired
   HSET, the same on both servers. The report shows the weights, not memtier's unused `--ratio`.
 - **U8 time to quiet** is censored at `QUIESCE_MAX`: a wait that reached it is shown as "≥ cap", not as an error. It
@@ -388,8 +388,8 @@ keeps its 1M-key preload.
 - **U2.** GETs are negative lookups over a 1e9-key space, so the live set follows the SET rate times the mean TTL.
   Neither Kvrocks config gets a manual COMPACT. Kvrocks' end-of-run key count needs `DBSIZE SCAN` and may read
   "unverified" when the scan does not finish.
-- **U1 cache hit rate** is Kvrocks-only: TidesKV's `INFO` has no hit or miss counters.
-- **U6.** The 1M-key strict preload is fsync-bound: in one quick run it took 21 minutes for TidesKV and 38 minutes for
+- **U1 cache hit rate** is Kvrocks-only: LarderKV's `INFO` has no hit or miss counters.
+- **U6.** The 1M-key strict preload is fsync-bound: in one quick run it took 21 minutes for LarderKV and 38 minutes for
   Kvrocks. The host disk's fsync rate is not steady. An earlier quick run saw it shift between about 1.5k and 6.8k per
   second; in the quick run above, fio measured 1720 writes/s at the start and 216 and 237 writes/s right before the two
   servers' sweeps. A single-repetition U6 result is therefore not trustworthy. Before each server's sweep fio runs two
@@ -421,21 +421,21 @@ keeps its 1M-key preload.
   symmetrically by root cause. F1 is a single run, and at least one case (Kvrocks `EXPIRE b 0` then `GET`) was observed
   timing-dependent, so re-running may change a row. Kvrocks ran with the default `redis-databases` of 0, which is
   configurable.
-- **F2.** Facts about operating each server, each with its source and no scores. TidesKV is pre-1.0. A fact that
+- **F2.** Facts about operating each server, each with its source and no scores. LarderKV is pre-1.0. A fact that
   could not be checked from the source is marked "not verified".
 
 ### Verdict rule
 
-Per metric, the ratio is oriented so that above 1 means TidesKV is better (throughput: TidesKV over Kvrocks; latency,
-bytes, recovery time: Kvrocks over TidesKV). The band is the larger of each side's relative spread, (max - min) / median,
-and 0.05. Inside the band the verdict is "tie"; outside it, "TidesKV better" or "Kvrocks better". Rules around it:
+Per metric, the ratio is oriented so that above 1 means LarderKV is better (throughput: LarderKV over Kvrocks; latency,
+bytes, recovery time: Kvrocks over LarderKV). The band is the larger of each side's relative spread, (max - min) / median,
+and 0.05. Inside the band the verdict is "tie"; outside it, "LarderKV better" or "Kvrocks better". Rules around it:
 
 - No verdict ("no verdict") for quick runs, for single repetitions, and when either side has an error in any
   repetition (a failed repetition is not replaced by the survivors; the note says which).
 - A zero median with spread is a tie; 0 against 0 is a tie and 0 against a positive value is a win for the zero side.
-- The comparison is against the best valid Kvrocks configuration for that metric, so TidesKV is never compared with a
+- The comparison is against the best valid Kvrocks configuration for that metric, so LarderKV is never compared with a
   weaker Kvrocks setting. Errored configurations stay visible in the table.
-- A case row says "mixed" when TidesKV wins one metric and Kvrocks wins another; otherwise the row takes the label of
+- A case row says "mixed" when LarderKV wins one metric and Kvrocks wins another; otherwise the row takes the label of
   its headline metric (the first listed), so a tie headline with a win for one side elsewhere stays "tie". The row's
   Reason lists every metric with a non-tie verdict, so such a win is never hidden. There is no weighting across metrics.
 - Latency verdicts are given only at equal offered load: the open-loop cells of U1 and U3, and U2's churn, which runs at a
@@ -461,12 +461,12 @@ the median window.
 - Memory sweeps from 1x to 10x RAM, relaxed-mode pipeline and connection sweeps, scans after deletes.
 - Power-loss simulation: U7 kills the server process only.
 - MULTI/Lua atomicity across a crash.
-- Kvrocks features TidesKV lacks (streams, geo, JSON, search...) are listed in F1 and F2, not benchmarked.
+- Kvrocks features LarderKV lacks (streams, geo, JSON, search...) are listed in F1 and F2, not benchmarked.
 - Any change to either server's code, or tuning beyond the settings in the report.
 
-### For reviewers (Kvrocks and TidesKV maintainers)
+### For reviewers (Kvrocks and LarderKV maintainers)
 
-Please review both servers' configurations: TidesKV's `tideskv.conf` and its sync modes (`none` for relaxed, `full`
+Please review both servers' configurations: LarderKV's `larderkv.conf` and its sync modes (`none` for relaxed, `full`
 for strict), and Kvrocks' `kvrocks.conf`, the cron and blob variants in `uc_cases.sh`, and the settings the report lists
 as read back. If a setting is not what you would run in production, or a workload favours one side, say so: every
 setting, command line and raw result is in the run directory, and a corrected configuration can be re-run and published

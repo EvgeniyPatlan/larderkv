@@ -5,7 +5,7 @@
 #include "types/errors.h"
 #include "types/object_store.h"
 
-namespace tideskv {
+namespace larderkv {
 
 Result<int64_t> DeleteKeys(WriteTxn& txn, uint8_t db, const std::vector<std::string_view>& keys,
                            int64_t now_ms) {
@@ -126,4 +126,4 @@ Result<int64_t> RenameKey(WriteTxn& txn, uint8_t db, std::string_view src, std::
   return int64_t{1};
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

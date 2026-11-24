@@ -4,7 +4,7 @@
 
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 // Splits on spaces, tabs and CR. Redis uses sdssplitargs, which also honours quotes; no real
@@ -71,4 +71,4 @@ Result<ParsedScript> ParseShebang(std::string_view body) {
   return out;
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

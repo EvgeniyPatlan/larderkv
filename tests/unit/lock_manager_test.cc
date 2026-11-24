@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr auto kTimeout = std::chrono::seconds(2);
@@ -81,4 +81,4 @@ TEST(LockManager, MovedGuardUnlocksExactlyOnce) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv

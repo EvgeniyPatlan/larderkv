@@ -11,7 +11,7 @@
 
 struct lua_State;
 
-namespace tideskv {
+namespace larderkv {
 
 // The Redis 7.2 Lua environment (eval.c scriptingInit, script_lua.c luaCallFunction): one
 // lua_State, sandboxed and protected as Redis does it. Not thread-safe: callers serialise.
@@ -45,4 +45,4 @@ class LuaSandbox {
   int gc_runs_ = 0;
 };
 
-}  // namespace tideskv
+}  // namespace larderkv

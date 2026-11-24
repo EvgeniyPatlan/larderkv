@@ -13,7 +13,7 @@
 // The target side of one migration (M7b D2, D11, D14): CLUSTER IMPORT start/success/fail and the IMPORTDATA
 // chunks of the import link. One import at a time. Lock order: mu_ -> MigrationService::record_mu_ ->
 // Engine gate. Never waits for the migrate worker while holding mu_: worker tasks take it.
-namespace tideskv::migrate {
+namespace larderkv::migrate {
 
 class MigrationService;
 
@@ -61,4 +61,4 @@ class SlotImporter {
   OidRemap remap_;                           // guarded by mu_; lives until the import ends (spec §8.4)
 };
 
-}  // namespace tideskv::migrate
+}  // namespace larderkv::migrate

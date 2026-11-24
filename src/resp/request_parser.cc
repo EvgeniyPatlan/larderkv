@@ -5,7 +5,7 @@
 
 #include "common/string_util.h"
 
-namespace tideskv::resp {
+namespace larderkv::resp {
 namespace {
 
 constexpr size_t kNpos = std::string_view::npos;
@@ -199,4 +199,4 @@ RequestParser::Progress RequestParser::Fail(std::string message) {
   return Progress::kError;
 }
 
-}  // namespace tideskv::resp
+}  // namespace larderkv::resp

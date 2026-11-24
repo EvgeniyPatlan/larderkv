@@ -13,7 +13,7 @@
 #include "server/client_pause.h"
 #include "types/errors.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 constexpr std::string_view kWrongPass = "WRONGPASS invalid username-password pair or user is disabled.";
@@ -264,4 +264,4 @@ void RegisterConnectionCommands(CommandRegistry& r) {
   r.Register({"client", -2, kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &Client});
 }
 
-}  // namespace tideskv
+}  // namespace larderkv

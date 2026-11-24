@@ -14,7 +14,7 @@
 #include "support/paced_writers.h"
 #include "support/snapshot_cut.h"
 
-namespace tideskv {
+namespace larderkv {
 namespace {
 
 using encoding::ReplOp;
@@ -225,4 +225,4 @@ TEST_F(LoadLog, AbortClearsTheMarker) {
 }
 
 }  // namespace
-}  // namespace tideskv
+}  // namespace larderkv
