@@ -594,6 +594,11 @@ Result<StorageStats> TidesStorage::Stats() {
   out.writes_throttled = db.writes_throttled;
   out.writes_blocked = db.writes_blocked;
   out.write_stall_us = db.write_stall_us;
+  out.vlog = {db.vlog_file_size,        db.vlog_value_count,         db.vlog_stored_bytes,
+              db.vlog_live_bytes,       db.vlog_dead_bytes,          db.vlog_segment_count,
+              db.vlog_segments_retired, db.vlog_index_capacity,      db.vlog_index_tombstones,
+              db.vlog_index_resizes,    db.vlog_index_resize_us_max, db.vlog_purge_passes,
+              db.vlog_purge_us_max,     db.vlog_purge_hold_us_max};
   tidesdb_cache_stats_t cache{};
   if (int rc = tidesdb_get_cache_stats(impl_->db, &cache); rc != TDB_SUCCESS)
     return FromTdb(rc, "get_cache_stats");

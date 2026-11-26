@@ -473,6 +473,21 @@ void App::FillStorageStats(ServerStats& s) const {
     s.storage_write_stall_us = st->write_stall_us;
     s.storage_block_cache_bytes = st->block_cache_bytes;
     s.storage_block_cache_entries = st->block_cache_entries;
+    const VlogStats& v = st->vlog;
+    s.storage_vlog = {{"file_size", v.file_size},
+                      {"value_count", v.value_count},
+                      {"stored_bytes", v.stored_bytes},
+                      {"live_bytes", v.live_bytes},
+                      {"dead_bytes", v.dead_bytes},
+                      {"segment_count", v.segment_count},
+                      {"segments_retired", v.segments_retired},
+                      {"index_capacity", v.index_capacity},
+                      {"index_tombstones", v.index_tombstones},
+                      {"index_resizes", v.index_resizes},
+                      {"index_resize_us_max", v.index_resize_us_max},
+                      {"purge_passes", v.purge_passes},
+                      {"purge_us_max", v.purge_us_max},
+                      {"purge_hold_us_max", v.purge_hold_us_max}};
   }
 }
 

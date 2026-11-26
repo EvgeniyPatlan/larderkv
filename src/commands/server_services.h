@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "server/config.h"
@@ -103,6 +104,8 @@ struct ServerStats {
     std::string levels;  // "L1=<tables>/<bytes>,L2=..." for the levels that exist
   };
   std::vector<CfIo> storage_cf_io;
+  // The value log and its id index, as (name, value) for INFO's storage_vlog_<name> fields.
+  std::vector<std::pair<std::string, uint64_t>> storage_vlog;
   uint64_t background_compactions = 0;          // CompactionScheduler jobs completed
   uint64_t background_compaction_failures = 0;  // jobs given up after retries
   uint64_t expired_keys = 0;                    // removed by the active-expiry reaper

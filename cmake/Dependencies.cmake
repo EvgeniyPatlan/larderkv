@@ -65,7 +65,13 @@ set(TIDESDB_PATCHES
   # its floor until no reader pins it rather than only until its flush installs. a reclaim counted
   # only installed tables, so a scan holding a table whose values a compaction had just rewritten
   # elsewhere read unlinked segments and failed with TDB_ERR_IO
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-reader-floor.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-reader-floor.patch"
+  # a value-log reclaim purges every segment it retires from the id index in one pass, holding the index
+  # lock a chunk of buckets at a time, and removes entries by shifting their probe run back instead of
+  # leaving tombstones. a pass per segment under one hold kept every value read out for 0.3-0.75 s per
+  # segment, and the tombstones alone doubled the index (134M to 268M buckets, +6.4 GB, a 6.5 s resize
+  # under the lock). the index's size, resizes and purge timings are reported in tidesdb_db_stats_t
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-purge-chunked.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

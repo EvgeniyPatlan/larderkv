@@ -49,6 +49,8 @@ Fields PersistenceFields(const ServerStats& s) {
               {"storage_block_cache_entries", std::to_string(s.storage_block_cache_entries)},
               {"background_compactions", std::to_string(s.background_compactions)},
               {"background_compaction_failures", std::to_string(s.background_compaction_failures)}};
+  for (const auto& [name, value] : s.storage_vlog)
+    f.emplace_back("storage_vlog_" + name, std::to_string(value));
   for (const auto& io : s.storage_cf_io) {
     const std::string p = "cf_" + io.name + "_";
     f.insert(f.end(), {{p + "flush_bytes_written", std::to_string(io.flush_bytes_written)},
