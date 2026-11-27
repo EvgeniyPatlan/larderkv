@@ -1,0 +1,323 @@
+diff --git a/src/base/encoding/compress.c b/src/base/encoding/compress.c
+--- a/src/base/encoding/compress.c
++++ b/src/base/encoding/compress.c
+@@ -148,6 +148,41 @@
+ #endif
+ 
+ #ifdef TIDESDB_HAVE_ZSTD
++/* ZSTD_compress builds and frees a compression context on every call, which for the 1 KB values a
++ * flush or a merge spills one at a time costs more than compressing them does. each thread keeps
++ * one and reuses it, as decompression does below; the key's destructor frees it at thread exit */
++static pthread_key_t compress_zstd_cctx_key;
++static pthread_once_t compress_zstd_cctx_once = PTHREAD_ONCE_INIT;
++static int compress_zstd_cctx_key_ready = 0;
++
++static void compress_zstd_cctx_free(void *ptr)
++{
++    if (ptr) (void)ZSTD_freeCCtx((ZSTD_CCtx *)ptr);
++}
++
++static void compress_zstd_cctx_init_key(void)
++{
++    compress_zstd_cctx_key_ready =
++        pthread_key_create(&compress_zstd_cctx_key, compress_zstd_cctx_free) == 0;
++}
++
++/* the calling thread's context, created on first use, or NULL when one cannot be kept */
++static ZSTD_CCtx *compress_zstd_cctx(void)
++{
++    pthread_once(&compress_zstd_cctx_once, compress_zstd_cctx_init_key);
++    if (TDB_UNLIKELY(!compress_zstd_cctx_key_ready)) return NULL;
++    ZSTD_CCtx *cctx = (ZSTD_CCtx *)pthread_getspecific(compress_zstd_cctx_key);
++    if (cctx) return cctx;
++    cctx = ZSTD_createCCtx();
++    if (!cctx) return NULL;
++    if (TDB_UNLIKELY(pthread_setspecific(compress_zstd_cctx_key, cctx) != 0))
++    {
++        (void)ZSTD_freeCCtx(cctx);
++        return NULL;
++    }
++    return cctx;
++}
++
+ static uint8_t *compress_zstd(const uint8_t *data, const size_t data_size, size_t *compressed_size)
+ {
+     *compressed_size = ZSTD_compressBound(data_size);
+@@ -156,8 +191,14 @@
+ 
+     encode_uint64_le_compat(out, data_size);
+ 
+-    const size_t actual_size = ZSTD_compress(out + sizeof(uint64_t), *compressed_size, data,
+-                                             data_size, COMPRESS_ZSTD_LEVEL);
++    /* ZSTD_compressCCtx applies the level afresh on each call, so a reused context compresses
++     * exactly as a fresh one would */
++    ZSTD_CCtx *cctx = compress_zstd_cctx();
++    const size_t actual_size =
++        cctx ? ZSTD_compressCCtx(cctx, out + sizeof(uint64_t), *compressed_size, data, data_size,
++                                 COMPRESS_ZSTD_LEVEL)
++             : ZSTD_compress(out + sizeof(uint64_t), *compressed_size, data, data_size,
++                             COMPRESS_ZSTD_LEVEL);
+     if (TDB_UNLIKELY(ZSTD_isError(actual_size)))
+     {
+         free(out);
+diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+--- a/src/sstable/sstable_builder.c
++++ b/src/sstable/sstable_builder.c
+@@ -334,13 +334,17 @@
+      * write are the cost of reclaiming it, paid inside a merge that was already running */
+     if (vlog_should_respill(builder->vlog, vlog_id))
+     {
+-        uint8_t *value = NULL;
+-        size_t got = 0;
+-        if (vlog_read(builder->vlog, vlog_id, &value, &got) == VLOG_OK)
++        /* copied rather than decoded and re-encoded when its chain is the family's, so the rewrite
++         * costs a read and an append rather than two codec passes per value */
++        uint64_t new_id = 0, disk = 0;
++        if (vlog_respill(builder->vlog, vlog_id, builder->value_ids, builder->value_id_count,
++                         &new_id, &disk) == VLOG_OK)
+         {
+-            const int rc = sstable_builder_add(builder, key, key_size, value, got, seq, ttl, flags);
+-            free(value);
+-            return rc;
++            builder->vlog_bytes += disk;
++            const int noted = sstable_builder_note_value(builder, new_id);
++            if (noted != TDB_SUCCESS) return noted;
++            return sstable_builder_emit(builder, key, key_size, NULL, value_size, new_id, seq, ttl,
++                                        flags);
+         }
+         /* unreadable, so carry the reference on as before. a merge is the wrong place to decide a
+          * value is gone, and dropping it here would turn a read failure into data loss */
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -469,30 +469,22 @@
+     return VLOG_OK;
+ }
+ 
+-int vlog_write(vlog_t *v, const uint8_t *value, size_t value_len, const uint8_t *ids,
+-               const int id_count, vlog_id_t *out_id, uint64_t *out_disk_bytes)
++/* append a framed payload under id, index it, and account for it; frees nothing, the caller owns
++ * the payload */
++static int vlog_append_indexed(vlog_t *v, const uint64_t id, const uint8_t *payload,
++                               const size_t payload_len, const uint64_t value_len,
++                               const uint64_t chain, vlog_id_t *out_id, uint64_t *out_disk_bytes)
+ {
+-    if (!v || !value || value_len == 0 || !out_id) return VLOG_ERR_INVALID;
+-
+-    const uint64_t id = atomic_fetch_add(&v->next_id, 1);
+-    uint8_t *payload = NULL;
+-    size_t payload_len = 0;
+-    int rc = vlog_frame_payload(v, id, value, value_len, ids, id_count, &payload, &payload_len);
+-    if (rc != VLOG_OK) return rc;
+-
+     uint32_t slot = 0;
+     uint64_t offset = 0;
+     const uint64_t framed = block_manager_framed_size((uint32_t)payload_len);
+-    rc = vlog_segment_append(v, payload, payload_len, &slot, &offset);
++    int rc = vlog_segment_append(v, payload, payload_len, &slot, &offset);
+     if (rc == VLOG_OK)
+     {
+         pthread_rwlock_wrlock(&v->index_rw);
+-        rc = vlog_index_put(v, id, slot, offset, (uint64_t)value_len, framed,
+-                            vlog_chain_key(ids, id_count));
++        rc = vlog_index_put(v, id, slot, offset, value_len, framed, chain);
+         pthread_rwlock_unlock(&v->index_rw);
+     }
+-    free(payload);
+-
+     if (rc == VLOG_OK)
+     {
+         *out_id = id;
+@@ -502,6 +494,23 @@
+     return rc;
+ }
+ 
++int vlog_write(vlog_t *v, const uint8_t *value, size_t value_len, const uint8_t *ids,
++               const int id_count, vlog_id_t *out_id, uint64_t *out_disk_bytes)
++{
++    if (!v || !value || value_len == 0 || !out_id) return VLOG_ERR_INVALID;
++
++    const uint64_t id = atomic_fetch_add(&v->next_id, 1);
++    uint8_t *payload = NULL;
++    size_t payload_len = 0;
++    int rc = vlog_frame_payload(v, id, value, value_len, ids, id_count, &payload, &payload_len);
++    if (rc != VLOG_OK) return rc;
++
++    rc = vlog_append_indexed(v, id, payload, payload_len, (uint64_t)value_len,
++                             vlog_chain_key(ids, id_count), out_id, out_disk_bytes);
++    free(payload);
++    return rc;
++}
++
+ /**
+  * vlog_decode_value
+  * turns a verified block payload into the caller's value buffer
+@@ -613,6 +622,82 @@
+     return vlog_decode_value(v, payload, payload_len, value_len, out_value, out_len);
+ }
+ 
++/* a value read back and written through the full codec chain, for a respill whose stored chain is
++ * not the one asked for */
++static int vlog_respill_decoded(vlog_t *v, const vlog_id_t id, const uint8_t *ids,
++                                const int id_count, vlog_id_t *out_id, uint64_t *out_disk_bytes)
++{
++    uint8_t *value = NULL;
++    size_t len = 0;
++    int rc = vlog_read(v, id, &value, &len);
++    if (rc != VLOG_OK) return rc;
++    rc = vlog_write(v, value, len, ids, id_count, out_id, out_disk_bytes);
++    free(value);
++    return rc;
++}
++
++int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog_id_t *out_id,
++                 uint64_t *out_disk_bytes)
++{
++    if (!v || id == VLOG_ID_INVALID || !out_id || id_count < 0 ||
++        id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
++        return VLOG_ERR_INVALID;
++
++    pthread_rwlock_rdlock(&v->index_rw);
++    const size_t found = vlog_index_locate(v, id, NULL);
++    uint64_t offset = 0, value_len = 0, disk_len = 0;
++    uint32_t slot = 0;
++    if (found != SIZE_MAX)
++    {
++        slot = v->buckets[found].segment;
++        offset = v->buckets[found].offset;
++        value_len = v->buckets[found].value_len;
++        disk_len = v->buckets[found].disk_len;
++    }
++    pthread_rwlock_unlock(&v->index_rw);
++    if (found == SIZE_MAX) return VLOG_ERR_NOT_FOUND;
++    if (!vlog_segment_acquire(v, slot)) return VLOG_ERR_NOT_FOUND;
++
++    /* read as vlog_read does, but keep the stored bytes: the block is copied, not decoded */
++    const uint64_t framing = block_manager_framed_size(0);
++    const uint32_t hint = (uint32_t)(disk_len > framing ? disk_len - framing
++                                                        : VLOG_BLK_HDR_SIZE + value_len);
++    uint32_t payload_len = 0;
++    const uint8_t *src = block_manager_borrow_block_data_at_offset(
++        vlog_segment_ensure_open(v, slot), offset, hint, &payload_len);
++    vlog_segment_release(v, slot);
++    if (!src) return VLOG_ERR_IO;
++    if (payload_len < VLOG_BLK_HDR_SIZE || decode_uint64_le_compat(src) != id)
++        return VLOG_ERR_CORRUPTION;
++
++    const uint64_t word = decode_uint64_le_compat(src + VLOG_BLK_ID_SIZE);
++    const int stored_count = (int)(word >> VLOG_BLK_CHAIN_SHIFT);
++    if (stored_count < 0 || stored_count > TDB_ENCODING_PIPELINE_MAX ||
++        (size_t)payload_len < VLOG_BLK_HDR_SIZE + (size_t)stored_count ||
++        (word & VLOG_BLK_LEN_MASK) != value_len)
++        return VLOG_ERR_CORRUPTION;
++
++    /* written through another chain than the one asked for -- the family's codec changed since --
++     * so it is decoded and encoded afresh, as a respill always was */
++    if (stored_count != id_count ||
++        (id_count > 0 && memcmp(src + VLOG_BLK_HDR_SIZE, ids, (size_t)id_count) != 0))
++        return vlog_respill_decoded(v, id, ids, id_count, out_id, out_disk_bytes);
++
++    /* the same chain, so the stored bytes are already what an encode would produce: the block is
++     * copied under a fresh id and the codec is not run at all. a merge rewriting the values of a
++     * draining segment otherwise decoded and re-encoded every one of them on its own thread, which
++     * under zstd made a 40 s merge take minutes */
++    uint8_t *payload = malloc(payload_len);
++    if (!payload) return VLOG_ERR_MEMORY;
++    memcpy(payload, src, payload_len);
++    const uint64_t new_id = atomic_fetch_add(&v->next_id, 1);
++    encode_uint64_le_compat(payload, new_id);
++    const int rc = vlog_append_indexed(v, new_id, payload, payload_len, value_len,
++                                       vlog_chain_key(ids, id_count), out_id, out_disk_bytes);
++    free(payload);
++    return rc;
++}
++
+ int vlog_sync(vlog_t *v)
+ {
+     if (!v) return VLOG_ERR_INVALID;
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -307,6 +307,23 @@
+ int vlog_should_respill(vlog_t *vlog, vlog_id_t id);
+ 
+ /**
++ * vlog_respill
++ * write a value afresh under a new id, as a compaction does for one that sits in a draining
++ * segment. when the value was stored through the chain asked for, its stored block is copied as it
++ * is and no codec runs; otherwise it is decoded and encoded through the chain asked for
++ * @param vlog handle
++ * @param id the value's current logical id
++ * @param ids the encoding ids the new copy is to be stored through, in order
++ * @param id_count how many ids, 0 for verbatim
++ * @param out_id receives the new id
++ * @param out_disk_bytes optional, receives the framed on-disk bytes of the new block
++ * @return VLOG_OK, VLOG_ERR_INVALID, VLOG_ERR_NOT_FOUND, VLOG_ERR_CORRUPTION, VLOG_ERR_MEMORY,
++ *         VLOG_ERR_IO, or VLOG_ERR_FULL
++ */
++int vlog_respill(vlog_t *vlog, vlog_id_t id, const uint8_t *ids, int id_count,
++                 vlog_id_t *out_id, uint64_t *out_disk_bytes);
++
++/**
+  * vlog_evict_idle_segments
+  * gives back the descriptors of sealed segments nothing is reading, leaving the segments usable --
+  * the next read of one reopens its file. a store can hold thousands of segments, so without this
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -305,6 +305,47 @@
+     vlog_close(v);
+ }
+ 
++/* a respill under the chain a value was stored through copies its stored block -- the same framed
++ * size, a fresh id, the same bytes back -- and one under another chain re-encodes it. each copy
++ * survives a reopen, which rebuilds the index from the block headers alone */
++void test_respill_copies_a_block_under_its_own_chain(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++
++    uint8_t *a = runs(V_LARGE, 5);
++    const uint8_t zstd_ids[1] = {TDB_COMPRESS_ZSTD};
++    const uint8_t lz4_ids[1] = {TDB_COMPRESS_LZ4};
++    vlog_id_t orig = 0, copied = 0, recoded = 0;
++    uint64_t orig_disk = 0, copied_disk = 0, recoded_disk = 0;
++    ASSERT_TRUE(vlog_write(v, a, V_LARGE, zstd_ids, 1, &orig, &orig_disk) == VLOG_OK);
++
++    ASSERT_TRUE(vlog_respill(v, orig, zstd_ids, 1, &copied, &copied_disk) == VLOG_OK);
++    ASSERT_TRUE(copied != orig);
++    ASSERT_EQ(copied_disk, orig_disk);
++    assert_reads(v, copied, a, V_LARGE);
++
++    ASSERT_TRUE(vlog_respill(v, orig, lz4_ids, 1, &recoded, &recoded_disk) == VLOG_OK);
++    ASSERT_TRUE(recoded != orig && recoded != copied);
++    assert_reads(v, recoded, a, V_LARGE);
++    assert_reads(v, orig, a, V_LARGE); /* the original stays until a reclaim retires its segment */
++
++    vlog_close(v);
++    v = open_store(TDB_COMPRESS_NONE, 0);
++    assert_reads(v, orig, a, V_LARGE);
++    assert_reads(v, copied, a, V_LARGE);
++    assert_reads(v, recoded, a, V_LARGE);
++
++    vlog_id_t out = 0;
++    ASSERT_TRUE(vlog_respill(NULL, orig, NULL, 0, &out, NULL) == VLOG_ERR_INVALID);
++    ASSERT_TRUE(vlog_respill(v, VLOG_ID_INVALID, NULL, 0, &out, NULL) == VLOG_ERR_INVALID);
++    ASSERT_TRUE(vlog_respill(v, orig, NULL, 1, &out, NULL) == VLOG_ERR_INVALID);
++    ASSERT_TRUE(vlog_respill(v, 987654321, NULL, 0, &out, NULL) == VLOG_ERR_NOT_FOUND);
++
++    free(a);
++    vlog_close(v);
++}
++
+ void test_compression_compressible(void)
+ {
+     fresh_dir();
+@@ -1461,6 +1502,7 @@
+     RUN_TEST(test_concurrent_ids_are_unique, tests_passed);
+     RUN_TEST(test_concurrent_reads_writes_and_reclaim, tests_passed);
+     RUN_TEST(test_reclaim_never_retires_a_segment_a_roll_is_publishing, tests_passed);
++    RUN_TEST(test_respill_copies_a_block_under_its_own_chain, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }

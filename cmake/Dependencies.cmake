@@ -75,7 +75,12 @@ set(TIDESDB_PATCHES
   # the backstop compaction scheduler's view of each family and of the value-log reclaim, for stats:
   # how often a tick claimed a family, found it busy, skipped it on the memo or planned nothing, the
   # jobs it queued and how they ended, and how long the current claim, job and reclaim have run
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-compaction-sched-stats.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-compaction-sched-stats.patch"
+  # a merge rewriting a value out of a draining value-log segment copies its stored block under a new id
+  # when the value was stored through the family's chain, instead of decoding and re-encoding it, and zstd
+  # keeps a compression context per thread. under zstd one such merge took 194 s instead of ~40 s, the log
+  # grew 1.5 GB/min meanwhile and outgrew the 30 GB cgroup
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-copy.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
