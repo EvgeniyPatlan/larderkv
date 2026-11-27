@@ -86,6 +86,7 @@ struct ServerStats {
   uint64_t storage_tombstones = 0;
   uint64_t storage_flushes = 0;
   uint64_t storage_compactions = 0;
+  uint64_t storage_compaction_pending = 0;  // work units waiting on the engine's compaction pool
   // L0 write admission: bytes the queued memtables hold, and how often (and how long) commits were paced.
   uint64_t storage_memtable_queue_bytes = 0;
   uint64_t storage_writes_throttled = 0;
@@ -102,6 +103,7 @@ struct ServerStats {
     uint64_t compaction_bytes_written = 0;
     uint64_t user_bytes_written = 0;
     std::string levels;  // "L1=<tables>/<bytes>,L2=..." for the levels that exist
+    std::vector<std::pair<std::string, uint64_t>> sched;  // INFO's cf_<name>_sched_<name> fields
   };
   std::vector<CfIo> storage_cf_io;
   // The value log and its id index, as (name, value) for INFO's storage_vlog_<name> fields.

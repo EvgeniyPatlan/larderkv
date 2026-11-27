@@ -1,0 +1,371 @@
+diff --git a/include/db.h b/include/db.h
+--- a/include/db.h
++++ b/include/db.h
+@@ -457,6 +457,23 @@
+  * key. the filter bit arrays themselves are not counted here: those are fetched per probe and live
+  * in the cache, where block_cache_size already bounds them. a directory is built on a table's first
+  * probe, so this reads zero for a family nothing has read from yet and rises as tables are touched
++ * @param sched_compacting 1 while a compaction of this family is claimed, queued or running
++ * @param sched_claim_age_us how long the current background plan has held the claim, 0 when none
++ * @param sched_claims scheduler ticks that claimed this family to plan it
++ * @param sched_busy scheduler ticks that found it already claimed
++ * @param sched_memo_skips claims released unplanned because the layout and gc floor had not moved
++ * since a plan that came back empty
++ * @param sched_plans_empty plans that came back with no job
++ * @param sched_plans plans whose jobs were queued
++ * @param sched_jobs_queued background jobs queued; less sched_jobs_started is what waits for a worker
++ * @param sched_jobs_started background jobs a worker began
++ * @param sched_jobs_finished background jobs that ended, failed ones included
++ * @param sched_jobs_failed background jobs that ended in an error
++ * @param sched_job_running_us how long the most recently started job has run, 0 once any job of the
++ * family ends. a plan's jobs can run at once, so sched_jobs_started less sched_jobs_finished is the
++ * exact count in flight
++ * @param sched_job_us_last duration of the last background job to end
++ * @param sched_job_us_max longest background job
+  */
+ typedef struct tidesdb_cf_stats_t
+ {
+@@ -486,6 +503,20 @@
+     uint64_t compaction_count;
+     uint64_t unflushed_key_count;
+     uint64_t filter_resident_bytes;
++    int sched_compacting;
++    uint64_t sched_claim_age_us;
++    uint64_t sched_claims;
++    uint64_t sched_busy;
++    uint64_t sched_memo_skips;
++    uint64_t sched_plans_empty;
++    uint64_t sched_plans;
++    uint64_t sched_jobs_queued;
++    uint64_t sched_jobs_started;
++    uint64_t sched_jobs_finished;
++    uint64_t sched_jobs_failed;
++    uint64_t sched_job_running_us;
++    uint64_t sched_job_us_last;
++    uint64_t sched_job_us_max;
+ } tidesdb_cf_stats_t;
+ 
+ /**
+@@ -614,6 +645,12 @@
+  * @param vlog_purge_passes index purges, one per reclaim that retired a segment
+  * @param vlog_purge_us_max longest purge from start to finish
+  * @param vlog_purge_hold_us_max longest single hold of the index lock by a purge
++ * @param vlog_gc_active 1 while a value-log reclaim job is queued or running
++ * @param vlog_gc_queued reclaim jobs queued on the compaction pool
++ * @param vlog_gc_finished reclaim jobs that ended
++ * @param vlog_gc_running_us how long the running reclaim job has run, 0 when none is
++ * @param vlog_gc_us_last duration of the last reclaim job
++ * @param vlog_gc_us_max longest reclaim job
+  * @param writes_throttled commits the L0 admission policy made dwell before admitting
+  * @param writes_blocked commits the L0 admission policy made wait for the flush queue to drain
+  * @param write_stall_us total microseconds commits were held in L0 admission, dwell plus wait
+@@ -666,6 +703,12 @@
+     uint64_t vlog_purge_passes;
+     uint64_t vlog_purge_us_max;
+     uint64_t vlog_purge_hold_us_max;
++    int vlog_gc_active;
++    uint64_t vlog_gc_queued;
++    uint64_t vlog_gc_finished;
++    uint64_t vlog_gc_running_us;
++    uint64_t vlog_gc_us_last;
++    uint64_t vlog_gc_us_max;
+     uint64_t writes_throttled;
+     uint64_t writes_blocked;
+     uint64_t write_stall_us;
+diff --git a/src/column_family/column_family.c b/src/column_family/column_family.c
+--- a/src/column_family/column_family.c
++++ b/src/column_family/column_family.c
+@@ -128,6 +128,19 @@
+     atomic_init(&cf->compaction_bytes_written, 0);
+     atomic_init(&cf->compaction_bytes_read, 0);
+     atomic_init(&cf->compaction_count, 0);
++    atomic_init(&cf->sched.claims, 0);
++    atomic_init(&cf->sched.busy, 0);
++    atomic_init(&cf->sched.memo_skips, 0);
++    atomic_init(&cf->sched.plans_empty, 0);
++    atomic_init(&cf->sched.plans, 0);
++    atomic_init(&cf->sched.jobs_queued, 0);
++    atomic_init(&cf->sched.jobs_started, 0);
++    atomic_init(&cf->sched.jobs_finished, 0);
++    atomic_init(&cf->sched.jobs_failed, 0);
++    atomic_init(&cf->sched.claimed_at_us, 0);
++    atomic_init(&cf->sched.job_started_at_us, 0);
++    atomic_init(&cf->sched.job_us_last, 0);
++    atomic_init(&cf->sched.job_us_max, 0);
+     atomic_init(&cf->commit_hook_fn, NULL);
+     atomic_init(&cf->commit_hook_ctx, NULL);
+ }
+diff --git a/src/column_family/column_family.h b/src/column_family/column_family.h
+--- a/src/column_family/column_family.h
++++ b/src/column_family/column_family.h
+@@ -81,6 +81,10 @@
+  * @param compaction_bytes_written on-disk bytes this family's compactions wrote, for stats
+  * @param compaction_bytes_read on-disk bytes this family's compactions read as input, for stats
+  * @param compaction_count compactions this family has run, for stats
++ * @param sched the backstop scheduler's view of this family -- how often a tick claimed it, found
++ *              it already claimed, skipped it on the memo or planned nothing, the jobs it queued
++ *              and how they ended, and since when the current claim and job have been held. for
++ *              stats only: nothing reads these to decide anything
+  * @param commit_hook_fn the live post-commit callback, set at runtime, NULL when none; read on the
+  *                       commit path and swapped by the setter, so it is atomic
+  * @param commit_hook_ctx the user context passed to commit_hook_fn, atomic for the same reason
+@@ -120,6 +124,22 @@
+     _Atomic(uint64_t) compaction_bytes_written;
+     _Atomic(uint64_t) compaction_bytes_read;
+     _Atomic(uint64_t) compaction_count;
++    struct
++    {
++        _Atomic(uint64_t) claims;
++        _Atomic(uint64_t) busy;
++        _Atomic(uint64_t) memo_skips;
++        _Atomic(uint64_t) plans_empty;
++        _Atomic(uint64_t) plans;
++        _Atomic(uint64_t) jobs_queued;
++        _Atomic(uint64_t) jobs_started;
++        _Atomic(uint64_t) jobs_finished;
++        _Atomic(uint64_t) jobs_failed;
++        _Atomic(uint64_t) claimed_at_us;
++        _Atomic(uint64_t) job_started_at_us;
++        _Atomic(uint64_t) job_us_last;
++        _Atomic(uint64_t) job_us_max;
++    } sched;
+     _Atomic(tidesdb_commit_hook_fn) commit_hook_fn;
+     _Atomic(void *) commit_hook_ctx;
+     _Atomic(int64_t) unflushed_key_count;
+diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
+--- a/src/engine/engine_compaction.c
++++ b/src/engine/engine_compaction.c
+@@ -12,6 +12,7 @@
+ #include "base/bg_pool.h"
+ #include "base/errors.h"
+ #include "base/log.h"
++#include "base/waitstat.h" /* tdb_monotonic_us */
+ #include "column_family/level/level_set.h"
+ #include "compaction/compaction_exec.h"
+ #include "compaction/compaction_job.h"
+@@ -68,6 +69,20 @@
+     int job_index;
+ } engine_compaction_work_t;
+ 
++/* a stats counter bump; nothing orders against these */
++#define ENGINE_SCHED_ADD(field, n) atomic_fetch_add_explicit(&(field), (n), memory_order_relaxed)
++
++/* raise a stats maximum to v */
++static void engine_sched_raise_max(_Atomic(uint64_t) *max, const uint64_t v)
++{
++    uint64_t cur = atomic_load_explicit(max, memory_order_relaxed);
++    while (v > cur &&
++           !atomic_compare_exchange_weak_explicit(max, &cur, v, memory_order_relaxed,
++                                                  memory_order_relaxed))
++    {
++    }
++}
++
+ /* pay one job's share of a group and tear it down when the last is out. both the worker that ran a
+  * job and a unit discarded by a drain go through here, or a drain would leave the plan leaked and
+  * the family claimed for the life of the process */
+@@ -76,6 +91,7 @@
+     if (!group) return;
+     if (atomic_fetch_sub_explicit(&group->remaining, 1, memory_order_acq_rel) != 1) return;
+     compaction_plan_free(group->plan);
++    atomic_store_explicit(&group->cf->sched.claimed_at_us, 0, memory_order_relaxed);
+     atomic_store_explicit(&group->cf->compacting, 0, memory_order_release);
+     free(group);
+ }
+@@ -188,6 +204,7 @@
+     const uint64_t gc_floor = tidesdb_txn_registry_min_snapshot(db->txn_registry);
+     if (generation == cf->planned_generation && gc_floor == cf->planned_gc_floor)
+     {
++        ENGINE_SCHED_ADD(cf->sched.memo_skips, 1);
+         atomic_store_explicit(&cf->compacting, 0, memory_order_release);
+         return;
+     }
+@@ -208,6 +225,7 @@
+      * permanent retirement reached through a path nothing would report */
+     if (plan && n == 0)
+     {
++        ENGINE_SCHED_ADD(cf->sched.plans_empty, 1);
+         cf->planned_generation = generation;
+         cf->planned_gc_floor = gc_floor;
+         TDB_DEBUG_LOG(TDB_LOG_TRACE, "compaction planned nothing for cf %s at generation %llu",
+@@ -221,6 +239,9 @@
+             group->plan = plan;
+             group->cf = cf;
+             atomic_init(&group->remaining, n);
++            ENGINE_SCHED_ADD(cf->sched.plans, 1);
++            atomic_store_explicit(&cf->sched.claimed_at_us, tdb_monotonic_us(),
++                                  memory_order_relaxed);
+ 
+             /* enqueued after the group is fully built, so a worker that dequeues the first unit
+              * never reads a half-initialized group */
+@@ -238,6 +259,7 @@
+                     free(unit);
+                     break;
+                 }
++                ENGINE_SCHED_ADD(cf->sched.jobs_queued, 1);
+                 queued++;
+             }
+             if (queued == n) return;
+@@ -281,7 +303,13 @@
+         if (depth > deepest_tier) deepest_tier = depth;
+         if (!claimed) continue;
+         int expected = 0;
+-        if (atomic_compare_exchange_strong(&cf->compacting, &expected, 1)) claimed[nc++] = cf;
++        if (atomic_compare_exchange_strong(&cf->compacting, &expected, 1))
++        {
++            ENGINE_SCHED_ADD(cf->sched.claims, 1);
++            claimed[nc++] = cf;
++        }
++        else
++            ENGINE_SCHED_ADD(cf->sched.busy, 1);
+     }
+     cf_registry_view_leave(db->cfs, view);
+ 
+@@ -480,7 +508,11 @@
+         w->cf = NULL;
+         w->group = NULL;
+         w->job_index = 0;
+-        if (queue_enqueue(db->compaction_queue, w) == 0) return;
++        if (queue_enqueue(db->compaction_queue, w) == 0)
++        {
++            ENGINE_SCHED_ADD(db->vlog_gc_stats.queued, 1);
++            return;
++        }
+         free(w);
+     }
+     atomic_store_explicit(&db->vlog_gc_active, 0, memory_order_release);
+@@ -497,15 +529,35 @@
+ 
+     if (w->kind == ENGINE_WORK_VLOG_GC)
+     {
++        const uint64_t t0 = tdb_monotonic_us();
++        atomic_store_explicit(&db->vlog_gc_stats.started_at_us, t0, memory_order_relaxed);
+         engine_vlog_gc(db);
++        const uint64_t took = tdb_monotonic_us() - t0;
++        atomic_store_explicit(&db->vlog_gc_stats.us_last, took, memory_order_relaxed);
++        engine_sched_raise_max(&db->vlog_gc_stats.us_max, took);
++        atomic_store_explicit(&db->vlog_gc_stats.started_at_us, 0, memory_order_relaxed);
++        ENGINE_SCHED_ADD(db->vlog_gc_stats.finished, 1);
+         atomic_store_explicit(&db->vlog_gc_active, 0, memory_order_release);
+         free(w);
+         return;
+     }
+ 
+     engine_job_group_t *group = w->group;
+-    if (engine_exec_job(db, w->cf, compaction_plan_job(group->plan, w->job_index)) != TDB_SUCCESS)
+-        TDB_DEBUG_LOG(TDB_LOG_ERROR, "compaction job failed for cf %s", w->cf->name);
++    cf_t *cf = w->cf;
++    const uint64_t t0 = tdb_monotonic_us();
++    ENGINE_SCHED_ADD(cf->sched.jobs_started, 1);
++    atomic_store_explicit(&cf->sched.job_started_at_us, t0, memory_order_relaxed);
++    const int jrc = engine_exec_job(db, cf, compaction_plan_job(group->plan, w->job_index));
++    const uint64_t took = tdb_monotonic_us() - t0;
++    atomic_store_explicit(&cf->sched.job_us_last, took, memory_order_relaxed);
++    engine_sched_raise_max(&cf->sched.job_us_max, took);
++    atomic_store_explicit(&cf->sched.job_started_at_us, 0, memory_order_relaxed);
++    ENGINE_SCHED_ADD(cf->sched.jobs_finished, 1);
++    if (jrc != TDB_SUCCESS)
++    {
++        ENGINE_SCHED_ADD(cf->sched.jobs_failed, 1);
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "compaction job failed for cf %s", cf->name);
++    }
+     free(w);
+ 
+     /* the last job out frees the plan and releases the claim, so a family stays claimed for as long
+diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+--- a/src/engine/engine_stats.c
++++ b/src/engine/engine_stats.c
+@@ -11,6 +11,7 @@
+ #include <string.h>
+ 
+ #include "base/errors.h"
++#include "base/waitstat.h" /* tdb_monotonic_us */
+ #include "cache/cache.h"
+ #include "column_family/level/level_set.h"
+ #include "datastructures/queue.h"
+@@ -167,6 +168,35 @@
+     out->compaction_count = atomic_load_explicit(&cf->compaction_count, memory_order_relaxed);
+ }
+ 
++/* microseconds since a monotonic stamp, 0 for an unset one */
++static uint64_t engine_age_us(const uint64_t since, const uint64_t now)
++{
++    return since && now > since ? now - since : 0;
++}
++
++/* copy the backstop scheduler's view of the family: the claim, what the ticks did with it, and the
++ * jobs it queued */
++static void engine_cf_copy_sched(cf_t *cf, tidesdb_cf_stats_t *out)
++{
++#define LD(f) atomic_load_explicit(&cf->sched.f, memory_order_relaxed)
++    const uint64_t now = tdb_monotonic_us();
++    out->sched_compacting = atomic_load_explicit(&cf->compacting, memory_order_acquire) != 0;
++    out->sched_claim_age_us = engine_age_us(LD(claimed_at_us), now);
++    out->sched_claims = LD(claims);
++    out->sched_busy = LD(busy);
++    out->sched_memo_skips = LD(memo_skips);
++    out->sched_plans_empty = LD(plans_empty);
++    out->sched_plans = LD(plans);
++    out->sched_jobs_queued = LD(jobs_queued);
++    out->sched_jobs_started = LD(jobs_started);
++    out->sched_jobs_finished = LD(jobs_finished);
++    out->sched_jobs_failed = LD(jobs_failed);
++    out->sched_job_running_us = engine_age_us(LD(job_started_at_us), now);
++    out->sched_job_us_last = LD(job_us_last);
++    out->sched_job_us_max = LD(job_us_max);
++#undef LD
++}
++
+ int engine_get_cf_stats(cf_t *cf, tidesdb_cf_stats_t *out)
+ {
+     if (!cf || !out) return TDB_ERR_INVALID_ARGS;
+@@ -184,6 +214,7 @@
+ 
+     engine_cf_finalize(out, &acc);
+     engine_cf_copy_counters(cf, out);
++    engine_cf_copy_sched(cf, out);
+     /* the counter can dip transiently negative if a flush's decrement is observed before the
+      * matching apply increment, so clamp it to a sane unsigned figure */
+     const int64_t unflushed = atomic_load_explicit(&cf->unflushed_key_count, memory_order_relaxed);
+@@ -417,6 +448,14 @@
+     out->txn_commits = atomic_load_explicit(&db->txn_commits, memory_order_relaxed);
+     out->txn_conflicts = atomic_load_explicit(&db->txn_conflicts, memory_order_relaxed);
+     engine_db_vlog_stats(db, out);
++    out->vlog_gc_active = atomic_load_explicit(&db->vlog_gc_active, memory_order_acquire) != 0;
++    out->vlog_gc_queued = atomic_load_explicit(&db->vlog_gc_stats.queued, memory_order_relaxed);
++    out->vlog_gc_finished = atomic_load_explicit(&db->vlog_gc_stats.finished, memory_order_relaxed);
++    out->vlog_gc_running_us = engine_age_us(
++        atomic_load_explicit(&db->vlog_gc_stats.started_at_us, memory_order_relaxed),
++        tdb_monotonic_us());
++    out->vlog_gc_us_last = atomic_load_explicit(&db->vlog_gc_stats.us_last, memory_order_relaxed);
++    out->vlog_gc_us_max = atomic_load_explicit(&db->vlog_gc_stats.us_max, memory_order_relaxed);
+     return TDB_SUCCESS;
+ }
+ 
+diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+--- a/src/engine/engine_types.h
++++ b/src/engine/engine_types.h
+@@ -154,6 +154,8 @@
+  * against txn_commits it is the retry rate the levels above read committed are paying
+  * @param vlog_gc_active set while a value-log reclaim job is queued or running, so at most one runs
+  * at a time
++ * @param vlog_gc_stats queued and finished reclaim jobs, since when the running one started, and
++ * the last and longest run, for stats only
+  * @param opened set once open fully succeeds, so close persists the clock only for a built engine
+  * @param owns_log_sink whether this handle installed the process-wide log sink, so only it closes
+  * it
+@@ -230,6 +232,14 @@
+     _Atomic(uint64_t) txn_commits;
+     _Atomic(uint64_t) txn_conflicts;
+     _Atomic(int) vlog_gc_active;
++    struct
++    {
++        _Atomic(uint64_t) queued;
++        _Atomic(uint64_t) finished;
++        _Atomic(uint64_t) started_at_us;
++        _Atomic(uint64_t) us_last;
++        _Atomic(uint64_t) us_max;
++    } vlog_gc_stats;
+     int lock_fd;
+     int opened;
+     int owns_log_sink;

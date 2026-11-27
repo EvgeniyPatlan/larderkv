@@ -456,8 +456,13 @@ void App::FillStorageStats(ServerStats& s) const {
     }
     for (ColumnFamily cf : kAllColumnFamilies) {
       const CfStats& c = st->cf[CfIndex(cf)];
-      ServerStats::CfIo io{std::string(ColumnFamilyName(cf)), c.flush_bytes_written, c.compaction_bytes_read,
-                           c.compaction_bytes_written,        c.user_bytes_written,  {}};
+      ServerStats::CfIo io{std::string(ColumnFamilyName(cf)),
+                           c.flush_bytes_written,
+                           c.compaction_bytes_read,
+                           c.compaction_bytes_written,
+                           c.user_bytes_written,
+                           {},
+                           c.sched};
       for (size_t l = 0; l < c.levels.size(); ++l) {
         if (l > 0) io.levels += ',';
         io.levels += "L" + std::to_string(l + 1) + "=" + std::to_string(c.levels[l].first) + "/" +
@@ -467,6 +472,7 @@ void App::FillStorageStats(ServerStats& s) const {
     }
     s.storage_flushes = st->flush_count;
     s.storage_compactions = st->compaction_count;
+    s.storage_compaction_pending = st->compaction_pending;
     s.storage_memtable_queue_bytes = st->immutable_memtable_bytes;
     s.storage_writes_throttled = st->writes_throttled;
     s.storage_writes_blocked = st->writes_blocked;
@@ -487,7 +493,13 @@ void App::FillStorageStats(ServerStats& s) const {
                       {"index_resize_us_max", v.index_resize_us_max},
                       {"purge_passes", v.purge_passes},
                       {"purge_us_max", v.purge_us_max},
-                      {"purge_hold_us_max", v.purge_hold_us_max}};
+                      {"purge_hold_us_max", v.purge_hold_us_max},
+                      {"gc_active", v.gc_active},
+                      {"gc_queued", v.gc_queued},
+                      {"gc_finished", v.gc_finished},
+                      {"gc_running_us", v.gc_running_us},
+                      {"gc_us_last", v.gc_us_last},
+                      {"gc_us_max", v.gc_us_max}};
   }
 }
 
