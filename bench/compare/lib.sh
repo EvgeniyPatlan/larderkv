@@ -469,7 +469,8 @@ measure_memtier() {
 meta_common_fields() {
   local kv_digest sha
   kv_digest=$(docker image inspect -f '{{index .RepoDigests 0}}' "$KVROCKS_IMAGE" 2>/dev/null || echo "$KVROCKS_IMAGE")
-  sha=$(git -C "$ROOT" rev-parse --short HEAD)
+  # a source copy without .git (as docker-ci runs the tests) records "unknown" instead of failing the run
+  sha=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null) || sha=unknown
   if ((${DIRTY:-0})); then sha+=-dirty; fi
   printf '%s\n' "larderkv_sha=$sha" "kvrocks_image=$kv_digest" "larderkv_image=${LARDERKV_IMAGE:-}" "memtier_image=$MEMTIER_IMAGE" \
     "server_cpus=$SERVER_CPUS" "server_cores=$(server_cores)" "server_mem=$SERVER_MEM" "#server_nofile=$SERVER_NOFILE" \
