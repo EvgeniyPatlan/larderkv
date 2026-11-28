@@ -7,7 +7,7 @@ source "$HERE/uc_run.sh"
 fail=0
 check() { if [[ $2 != "$3" ]]; then echo "FAIL $1: got [$2] want [$3]"; fail=1; else echo "ok   $1"; fi; }
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap '[[ $BASHPID != "$$" ]] || rm -rf "$TMP"' EXIT  # only the main shell, not a sampler subshell
 
 # ---- stubs: nothing touches Docker ----
 CALLS=()
@@ -123,21 +123,28 @@ rm -rf "$OUT/F1"; uc_dispatch F1 2>/dev/null
 check case-cell-fail-done-default "$([[ $(cat "$OUT/F1/larderkv/rep1/done") != ok ]] && echo y)" y
 
 # ---- du sampler ----
+# stops the sampler PID once CSV holds a complete first data row (header, row, and the next row started), so a loaded
+# host cannot leave only the header or a half-written row; gives up after 10 s
+du_stop_after_row() {
+  local i
+  for ((i = 0; i < 100; i++)); do (($(wc -l <"$2") >= 3)) && break; command sleep 0.1; done
+  kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
+}
 mkdir -p "$TMP/d/sub/archive" "$TMP/d/sub/other"
 head -c 4096 /dev/zero >"$TMP/d/sub/archive/w"
 head -c 8192 /dev/zero >"$TMP/d/sub/other/f"
 uc_du_sampler "$TMP/d" 0.2 "$TMP/du.csv" & dpid=$!
-sleep 0.7; kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true
+du_stop_after_row "$dpid" "$TMP/du.csv"
 check du-header "$(head -1 "$TMP/du.csv")" "epoch_s,bytes,wal_archive_bytes,allocated_bytes,wal_archive_allocated_bytes"
-last=$(tail -1 "$TMP/du.csv")
+last=$(sed -n 2p "$TMP/du.csv")
 # columns 1-3 keep their meaning (apparent size); the allocated twins are appended (R22)
 check du-row "$([[ $last =~ ^[0-9]+,[0-9]+,4096,[0-9]+,[0-9]+$ ]] && echo y)" y
 IFS=, read -r _ apparent _ alloc wal_alloc <<<"$last"
 check du-allocated-is-blocks "$((alloc % 512 == 0 && alloc >= apparent && wal_alloc >= 4096 && wal_alloc <= alloc)) $(( ${#alloc} > 0 ))" "1 1"
 mkdir -p "$TMP/t"
 uc_du_sampler "$TMP/t" 0.2 "$TMP/du2.csv" & dpid=$!
-sleep 0.5; kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true
-check du-no-archive "$(tail -1 "$TMP/du2.csv" | cut -d, -f3)" 0
+du_stop_after_row "$dpid" "$TMP/du2.csv"
+check du-no-archive "$(sed -n 2p "$TMP/du2.csv" | cut -d, -f3)" 0
 
 # ---- meta.json ----
 OUT=$TMP/meta; mkdir -p "$OUT"

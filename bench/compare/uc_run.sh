@@ -54,7 +54,8 @@ uc_cell() {
   settle "$OUT/$name.settle" || { echo "could not read the server's cgroup to wait for it to settle" >"$OUT/$name.status"; return 1; }
   if ((warm > 0)); then memtier "$name.warmup" "$@" --test-time="$warm" || true; fi
   mc=larderkv-bench-memtier-$TS-${name//\//-}
-  stats_sampler "$mc" >"$OUT/$name.client.jsonl" & cpid=$!
+  : >"$OUT/$name.client.jsonl"  # created here: a sampler stopped right after its fork has not opened it yet
+  stats_sampler "$mc" >>"$OUT/$name.client.jsonl" & cpid=$!
   MEASURE_INFO=INFO MEMTIER_CNAME=$mc measure_memtier "$name" "$@" --test-time="$dur"
   stop_sampler "$cpid"
   _uc_check_alive "$name"

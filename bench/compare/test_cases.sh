@@ -4,7 +4,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+trap '[[ $BASHPID != "$$" ]] || rm -rf "$T"' EXIT  # only the main shell, not a sampler subshell
 fail=0
 check() { if [[ $2 != "$3" ]]; then echo "FAIL $1: got [$2] want [$3]"; fail=1; else echo "ok   $1"; fi; }
 yn() { if "$@"; then echo yes; else echo no; fi; }

@@ -146,7 +146,7 @@ check quick-verify-after-large "$(wl_verify_cmds | wc -l)" 5
 # ---- run.sh helpers, sourced without running (Docker is stubbed) ----
 # shellcheck source=run.sh
 source "$HERE/run.sh"
-T=$(mktemp -d); trap 'chmod -R u+rwx "$T"; rm -rf "$T"' EXIT
+T=$(mktemp -d); trap '[[ $BASHPID != "$$" ]] || rm -rf "$T"' EXIT  # only the main shell, not a sampler subshell
 OUT=$T/out; mkdir -p "$OUT"; TS="test"; SERVER_CONTAINER="none"
 
 # I1: a failing memtier must fail the load and stop the loop

@@ -223,7 +223,8 @@ _c8_run() {
 # The timed window around "$@": docker stats, the cgroup CPU and write deltas, the status, and a liveness check.
 _case_measure() {
   local base=$1 spid cpu0 cpu1 rc=0; shift
-  stats_sampler "$SERVER_CONTAINER" >"$OUT/$base.stats.jsonl" & spid=$!
+  : >"$OUT/$base.stats.jsonl"  # created here: a sampler stopped right after its fork has not opened it yet
+  stats_sampler "$SERVER_CONTAINER" >>"$OUT/$base.stats.jsonl" & spid=$!
   cpu0=$(cg_sample) || cpu0=""
   "$@" || rc=$?
   cpu1=$(cg_sample) || cpu1=""
