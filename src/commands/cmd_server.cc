@@ -59,7 +59,8 @@ Fields PersistenceFields(const ServerStats& s) {
                        {p + "compaction_bytes_written", std::to_string(io.compaction_bytes_written)},
                        {p + "user_bytes_written", std::to_string(io.user_bytes_written)},
                        {p + "levels", io.levels}});
-    for (const auto& [name, value] : io.sched) f.emplace_back(p + "sched_" + name, std::to_string(value));
+    const std::string sched = p + "sched_";
+    for (const auto& [name, value] : io.sched) f.emplace_back(sched + name, std::to_string(value));
   }
   if (!s.loading) return f;
   f.insert(f.end(), {{"loading_start_time", std::to_string(s.loading_start_time)},
