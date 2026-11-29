@@ -83,7 +83,10 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-copy.patch"
   # how much those rewrites cost, for stats: values and bytes rewritten out of draining segments, the
   # time spent on them, and the live bytes the drainable segments still hold
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-stats.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-stats.patch"
+  # a merge's rewrites publish their index entries 256 at a time under one write lock, not one per
+  # value: every GET reads through that lock, and the per-value wait was most of a rewrite's cost
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-batch-index.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
