@@ -86,7 +86,11 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-stats.patch"
   # a merge's rewrites publish their index entries 256 at a time under one write lock, not one per
   # value: every GET reads through that lock, and the per-value wait was most of a rewrite's cost
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-batch-index.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-batch-index.patch"
+  # a merge stages its input removals and output adds as one manifest group: the pending batch is
+  # shared, so a flush committing in between made the removals durable without the outputs, and a
+  # kill -9 then lost every key the inputs held
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-atomic-groups.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

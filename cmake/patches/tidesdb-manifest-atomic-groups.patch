@@ -1,0 +1,805 @@
+diff --git a/src/compaction/compaction_commit.c b/src/compaction/compaction_commit.c
+index e0e1c94..8af654d 100644
+--- a/src/compaction/compaction_commit.c
++++ b/src/compaction/compaction_commit.c
+@@ -17,10 +17,26 @@
+  * batch, swapping the level set, rolling the catalogue back when a step fails, and gathering the
+  * intervals the inputs carried for the outputs to carry in their place */
+ 
++/* one table change for the manifest group a commit or a rollback stages */
++static tidesdb_manifest_change_t ce_change(const uint8_t op, const uint64_t cf_id, const int level,
++                                           const uint64_t id, const uint64_t num_entries,
++                                           const uint64_t size_bytes)
++{
++    tidesdb_manifest_change_t c = {.op = op,
++                                   .cf_id = cf_id,
++                                   .level = level,
++                                   .id = id,
++                                   .num_entries = num_entries,
++                                   .size_bytes = size_bytes,
++                                   .partition = MANIFEST_NO_PARTITION};
++    return c;
++}
++
+ /**
+  * ce_rollback_commit
+  * put the catalogue back the way the merge found it after a swap that could not be published --
+- * the inputs named again at the levels they were removed from, the outputs unnamed. without it the
++ * the inputs named again at the levels they were removed from, the outputs unnamed, as one group so
++ * no commit from another path can carry half of the restore. without it the
+  * catalogue keeps naming outputs no level set ever took, and the next compaction of the same inputs
+  * names a second set of them, so a reopen adopts both
+  * @param cx the compaction context
+@@ -30,29 +46,30 @@
+  * @param in_sizes the on-disk size each input's entry recorded
+  * @param n_inputs the number of inputs
+  * @param sink the outputs, whose entries are withdrawn
+- * @param n_catalogued how many of the outputs reached the catalogue, which is all of them once the
+- *                     naming loop finished and a prefix of them when it did not
+  * @return TDB_SUCCESS when the catalogue is back and the output files may go, else TDB_ERR_IO with
+  *         the catalogue left naming the outputs -- which a reopen adopts, so the data is whole
+  *         either way and the cost is a redundant set of files
+  */
+ static int ce_rollback_commit(const compaction_ctx_t *cx, const compaction_job_t *job,
+                               sstable_t *const *inputs, const int *in_levels,
+-                              const uint64_t *in_sizes, int n_inputs, ce_sink_t *sink,
+-                              int n_catalogued)
++                              const uint64_t *in_sizes, int n_inputs, ce_sink_t *sink)
+ {
+-    int restored = 1;
+-    for (int i = 0; i < n_inputs; i++)
+-        if (in_levels[i] > 0 &&
+-            tidesdb_manifest_add_sstable(cx->manifest, cx->cf->cf_id, in_levels[i], inputs[i]->id,
+-                                         inputs[i]->distinct_key_count, in_sizes[i],
+-                                         MANIFEST_NO_PARTITION) != 0)
+-            restored = 0;
+-
+-    for (int i = 0; i < n_catalogued; i++)
+-        if (tidesdb_manifest_remove_sstable(cx->manifest, cx->cf->cf_id, job->target_level,
+-                                            sink->outputs[i]->id) != 0)
+-            restored = 0;
++    tidesdb_manifest_change_t *changes =
++        malloc((size_t)(n_inputs + sink->n_outputs) * sizeof(*changes));
++    int restored = changes != NULL;
++    if (restored)
++    {
++        int n = 0;
++        for (int i = 0; i < n_inputs; i++)
++            if (in_levels[i] > 0)
++                changes[n++] = ce_change(MANIFEST_OP_ADD_P, cx->cf->cf_id, in_levels[i],
++                                         inputs[i]->id, inputs[i]->distinct_key_count, in_sizes[i]);
++        for (int i = 0; i < sink->n_outputs; i++)
++            changes[n++] = ce_change(MANIFEST_OP_REMOVE, cx->cf->cf_id, job->target_level,
++                                     sink->outputs[i]->id, 0, 0);
++        restored = tidesdb_manifest_stage_changes(cx->manifest, changes, n) == 0;
++        free(changes);
++    }
+ 
+     const int durable = cx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (!restored || tidesdb_manifest_commit(cx->manifest, cx->manifest_path, durable) != 0)
+@@ -72,44 +89,44 @@ static int ce_rollback_commit(const compaction_ctx_t *cx, const compaction_job_t
+ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t *const *inputs,
+               const uint64_t *in_sizes, int n_inputs, ce_sink_t *sink)
+ {
+-    /* kept so a swap that cannot be published can name them again at the levels they came from.
+-     * zeroed, because a naming loop that stops partway leaves the rest untouched and a rollback
+-     * reads a zero as an input it never took out of the catalogue */
++    /* kept so a swap that cannot be published can name them again at the levels they came from. a
++     * zero is an input the catalogue had already stopped naming, which neither this commit removes
++     * nor a rollback restates */
+     int in_stack[CE_OUTPUTS_GROW] = {0};
+     int *in_levels = n_inputs <= CE_OUTPUTS_GROW ? in_stack : calloc((size_t)n_inputs, sizeof(int));
+-    if (!in_levels) return TDB_ERR_MEMORY;
++    tidesdb_manifest_change_t *changes =
++        malloc((size_t)(n_inputs + sink->n_outputs) * sizeof(*changes));
++    if (!in_levels || !changes)
++    {
++        if (in_levels != in_stack) free(in_levels);
++        free(changes);
++        return TDB_ERR_MEMORY;
++    }
+ 
++    /* the inputs disowned and the outputs named as one group. the pending batch is shared, so a
++     * commit from any other path -- a flush, say -- landing while this merge staged one record at a
++     * time carried what it had staged so far: the removals durable, the outputs that replace them
++     * not, and a crash before this merge's own commit lost every key the inputs held */
++    int n = 0;
+     for (int i = 0; i < n_inputs; i++)
+     {
+         in_levels[i] =
+             tidesdb_manifest_find_level_by_id(cx->manifest, cx->cf->cf_id, inputs[i]->id);
+-        if (in_levels[i] > 0 && tidesdb_manifest_remove_sstable(cx->manifest, cx->cf->cf_id,
+-                                                                in_levels[i], inputs[i]->id) != 0)
+-        {
+-            /* this one is still named, so it is not the rollback's to restate -- the ones before it
+-             * are. rolling back rather than simply returning matters because the records already
+-             * written sit in the manifest's pending batch, and the next commit from any path at all
+-             * would carry them: inputs durably disowned, with the replacement never named */
+-            in_levels[i] = 0;
+-            (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink, 0);
+-            if (in_levels != in_stack) free(in_levels);
+-            return TDB_ERR_IO;
+-        }
++        if (in_levels[i] > 0)
++            changes[n++] =
++                ce_change(MANIFEST_OP_REMOVE, cx->cf->cf_id, in_levels[i], inputs[i]->id, 0, 0);
+     }
+-
+-    int catalogued = 0;
+     for (int i = 0; i < sink->n_outputs; i++)
++        changes[n++] =
++            ce_change(MANIFEST_OP_ADD_P, cx->cf->cf_id, job->target_level, sink->outputs[i]->id,
++                      sink->outputs[i]->distinct_key_count, sink->sizes[i]);
++    const int staged = tidesdb_manifest_stage_changes(cx->manifest, changes, n);
++    free(changes);
++    if (staged != 0)
+     {
+-        if (tidesdb_manifest_add_sstable(cx->manifest, cx->cf->cf_id, job->target_level,
+-                                         sink->outputs[i]->id, sink->outputs[i]->distinct_key_count,
+-                                         sink->sizes[i], MANIFEST_NO_PARTITION) != 0)
+-        {
+-            (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink,
+-                                     catalogued);
+-            if (in_levels != in_stack) free(in_levels);
+-            return TDB_ERR_IO;
+-        }
+-        catalogued++;
++        /* none of the group reached the catalogue, so there is nothing to put back */
++        if (in_levels != in_stack) free(in_levels);
++        return TDB_ERR_IO;
+     }
+ 
+     const int durable = cx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+@@ -118,7 +135,7 @@ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t
+         /* the commit dropped its records but kept the live set it already mutated, so the catalogue
+          * would otherwise go on naming outputs nothing installed and disowning inputs the level set
+          * still serves -- and a later rollover would write that out as the truth */
+-        (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink, catalogued);
++        (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink);
+         if (in_levels != in_stack) free(in_levels);
+         return TDB_ERR_IO;
+     }
+@@ -143,7 +160,7 @@ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t
+     {
+         /* the inputs stay installed, so their segments are counted live again */
+         for (int i = 0; i < n_inputs; i++) sstable_drop_vlog_floor(inputs[i]);
+-        (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink, catalogued);
++        (void)ce_rollback_commit(cx, job, inputs, in_levels, in_sizes, n_inputs, sink);
+         if (in_levels != in_stack) free(in_levels);
+         return TDB_ERR_MEMORY;
+     }
+@@ -159,14 +176,24 @@ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t
+     return TDB_SUCCESS;
+ }
+ 
++/* stage moving every input to the level levels[i] names, as one group */
++static int ce_stage_moves(const compaction_ctx_t *cx, sstable_t *const *inputs, const int *levels,
++                          const int n_inputs)
++{
++    tidesdb_manifest_change_t *changes = malloc((size_t)n_inputs * sizeof(*changes));
++    if (!changes) return -1;
++    for (int i = 0; i < n_inputs; i++)
++        changes[i] = ce_change(MANIFEST_OP_MOVE, cx->cf->cf_id, levels[i], inputs[i]->id, 0, 0);
++    const int rc = tidesdb_manifest_stage_changes(cx->manifest, changes, n_inputs);
++    free(changes);
++    return rc;
++}
++
+ /* put moved inputs back at the levels they came from and commit that, after a failed move */
+ static void ce_rollback_move(const compaction_ctx_t *cx, sstable_t *const *inputs, const int *from,
+-                             int n_moved)
++                             int n_inputs)
+ {
+-    int restored = 1;
+-    for (int i = 0; i < n_moved; i++)
+-        if (tidesdb_manifest_move_sstable(cx->manifest, cx->cf->cf_id, inputs[i]->id, from[i]) != 0)
+-            restored = 0;
++    const int restored = ce_stage_moves(cx, inputs, from, n_inputs) == 0;
+     const int durable = cx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (!restored || tidesdb_manifest_commit(cx->manifest, cx->manifest_path, durable) != 0)
+         TDB_DEBUG_LOG(TDB_LOG_WARN,
+@@ -189,27 +216,26 @@ int ce_commit_move(const compaction_ctx_t *cx, const compaction_job_t *job, ssta
+         return TDB_ERR_MEMORY;
+     }
+     int rc = TDB_SUCCESS;
+-    int moved = 0;
+-    for (; moved < n_inputs; moved++)
++    for (int i = 0; i < n_inputs && rc == TDB_SUCCESS; i++)
+     {
+-        from[moved] = tidesdb_manifest_find_level_by_id(cx->manifest, cx->cf->cf_id,
+-                                                        inputs[moved]->id);
+-        to[moved] = job->target_level;
+-        if (from[moved] <= 0 || tidesdb_manifest_move_sstable(cx->manifest, cx->cf->cf_id,
+-                                                              inputs[moved]->id,
+-                                                              job->target_level) != 0)
+-        {
+-            rc = TDB_ERR_IO;
+-            break;
+-        }
++        from[i] = tidesdb_manifest_find_level_by_id(cx->manifest, cx->cf->cf_id, inputs[i]->id);
++        to[i] = job->target_level;
++        if (from[i] <= 0) rc = TDB_ERR_IO;
++    }
++    /* every input moves in one group, or none does and there is nothing to put back */
++    if (rc == TDB_SUCCESS && ce_stage_moves(cx, inputs, to, n_inputs) != 0) rc = TDB_ERR_IO;
++    if (rc != TDB_SUCCESS)
++    {
++        free(from);
++        free(to);
++        return rc;
+     }
+     const int durable = cx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+-    if (rc == TDB_SUCCESS && tidesdb_manifest_commit(cx->manifest, cx->manifest_path, durable) != 0)
+-        rc = TDB_ERR_IO;
++    if (tidesdb_manifest_commit(cx->manifest, cx->manifest_path, durable) != 0) rc = TDB_ERR_IO;
+     if (rc == TDB_SUCCESS &&
+         level_set_swap(cx->cf->levels, inputs, n_inputs, inputs, to, in_sizes, n_inputs) != 0)
+         rc = TDB_ERR_MEMORY;
+-    if (rc != TDB_SUCCESS) ce_rollback_move(cx, inputs, from, moved);
++    if (rc != TDB_SUCCESS) ce_rollback_move(cx, inputs, from, n_inputs);
+     free(from);
+     free(to);
+     return rc;
+diff --git a/src/engine/engine_cf_ops.c b/src/engine/engine_cf_ops.c
+index d0a0a75..307d720 100644
+--- a/src/engine/engine_cf_ops.c
++++ b/src/engine/engine_cf_ops.c
+@@ -205,7 +205,13 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+     if (count <= 0) return count == 0 ? TDB_SUCCESS : TDB_ERR_IO;
+ 
+     tidesdb_manifest_entry_t *entries = malloc((size_t)count * sizeof(*entries));
+-    if (!entries) return TDB_ERR_MEMORY;
++    tidesdb_manifest_change_t *changes = malloc((size_t)count * sizeof(*changes));
++    if (!entries || !changes)
++    {
++        free(entries);
++        free(changes);
++        return TDB_ERR_MEMORY;
++    }
+     /* a table landing between the count and the copy is reported but not copied, so only what fit
+      * in the array is read */
+     const int matched = tidesdb_manifest_copy_entries(db->manifest, src->cf_id, entries, count);
+@@ -225,14 +231,23 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+             break;
+         }
+         rc = engine_copy_file(src_path, dst_path, entries[i].size_bytes);
+-        if (rc == TDB_SUCCESS &&
+-            tidesdb_manifest_add_sstable(db->manifest, dst->cf_id, entries[i].level, new_id,
+-                                         entries[i].num_entries, entries[i].size_bytes,
+-                                         entries[i].partition) != 0)
+-            rc = TDB_ERR_IO;
++        const tidesdb_manifest_change_t c = {.op = MANIFEST_OP_ADD_P,
++                                             .cf_id = dst->cf_id,
++                                             .level = entries[i].level,
++                                             .id = new_id,
++                                             .num_entries = entries[i].num_entries,
++                                             .size_bytes = entries[i].size_bytes,
++                                             .partition = entries[i].partition};
++        changes[i] = c;
+     }
+     free(entries);
+ 
++    /* the copies are named in one group once every file is in place, so a commit from another path
++     * cannot make part of the clone durable, nor one whose copy failed partway */
++    if (rc == TDB_SUCCESS && tidesdb_manifest_stage_changes(db->manifest, changes, got) != 0)
++        rc = TDB_ERR_IO;
++    free(changes);
++
+     /* the clone takes on the source's files, and a table carries the intervals it was built with,
+      * so the copied records bring the deletes with them and there is nothing else to hand over */
+     if (rc == TDB_SUCCESS &&
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 02466cc..2720714 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -407,6 +407,38 @@ static void flush_skip_run(uint32_t cf_index, skip_list_cursor_t *cur)
+     }
+ }
+ 
++/**
++ * flush_stage_outputs
++ * stage an add or a remove of outputs [from, n_out) at L1 as one manifest group, so a commit from
++ * another path carries all of them or none -- a cross-family flush lands whole
++ * @param fx the flush context
++ * @param outputs the built outputs
++ * @param from the first output the group covers
++ * @param n_out the number of outputs
++ * @param op MANIFEST_OP_ADD_P or MANIFEST_OP_REMOVE
++ * @return 0 when the whole group is staged, -1 with nothing staged
++ */
++static int flush_stage_outputs(const flush_ctx_t *fx, const flush_output_t *outputs, const int from,
++                               const int n_out, const uint8_t op)
++{
++    tidesdb_manifest_change_t *changes = malloc((size_t)(n_out - from) * sizeof(*changes));
++    if (!changes) return -1;
++    for (int i = from; i < n_out; i++)
++    {
++        const tidesdb_manifest_change_t c = {.op = op,
++                                             .cf_id = outputs[i].cf->cf_id,
++                                             .level = LEVEL_SET_L1,
++                                             .id = outputs[i].id,
++                                             .num_entries = outputs[i].num_entries,
++                                             .size_bytes = outputs[i].size_bytes,
++                                             .partition = MANIFEST_NO_PARTITION};
++        changes[i - from] = c;
++    }
++    const int rc = tidesdb_manifest_stage_changes(fx->manifest, changes, n_out - from);
++    free(changes);
++    return rc;
++}
++
+ /**
+  * flush_retract_uninstalled
+  * take back the manifest entries of outputs that never reached a level set, so the catalogue names
+@@ -423,11 +455,8 @@ static void flush_skip_run(uint32_t cf_index, skip_list_cursor_t *cur)
+ static void flush_retract_uninstalled(const flush_ctx_t *fx, flush_output_t *outputs,
+                                       const int from, const int n_out)
+ {
+-    int retracted = 1;
+-    for (int i = from; i < n_out; i++)
+-        if (tidesdb_manifest_remove_sstable(fx->manifest, outputs[i].cf->cf_id, LEVEL_SET_L1,
+-                                            outputs[i].id) != 0)
+-            retracted = 0;
++    if (from >= n_out) return;
++    const int retracted = flush_stage_outputs(fx, outputs, from, n_out, MANIFEST_OP_REMOVE) == 0;
+ 
+     const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (!retracted || tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+@@ -449,21 +478,9 @@ static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outpu
+ {
+     if (n_out == 0) return TDB_SUCCESS;
+ 
+-    for (int i = 0; i < n_out; i++)
+-    {
+-        if (tidesdb_manifest_add_sstable(fx->manifest, outputs[i].cf->cf_id, LEVEL_SET_L1,
+-                                         outputs[i].id, outputs[i].num_entries,
+-                                         outputs[i].size_bytes, MANIFEST_NO_PARTITION) == 0)
+-            continue;
+-
+-        /* the names already written are not discarded by giving up here -- they sit in the pending
+-         * batch and the next commit from any path carries them, leaving the catalogue naming
+-         * outputs no level set ever took. take them back for the same reason the commit failure
+-         * below does. the ones from here on were never named, so they are not the retraction's and
+-         * the next open sweeps their files as orphans */
+-        flush_retract_uninstalled(fx, outputs, 0, i);
+-        return TDB_ERR_IO;
+-    }
++    /* every family's output is named in one group or none is, so nothing is left to take back
++     * when it fails; the next open sweeps the unnamed files as orphans */
++    if (flush_stage_outputs(fx, outputs, 0, n_out, MANIFEST_OP_ADD_P) != 0) return TDB_ERR_IO;
+ 
+     const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 118574a..7bdcce9 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -308,6 +308,45 @@ int tidesdb_manifest_find_level_by_id(tidesdb_manifest_t *manifest, uint64_t cf_
+ int tidesdb_manifest_move_sstable(tidesdb_manifest_t *manifest, uint64_t cf_id, uint64_t id,
+                                   int new_level);
+ 
++/**
++ * tidesdb_manifest_change_t
++ * one change in a group staged by tidesdb_manifest_stage_changes
++ * @param op MANIFEST_OP_ADD_P, MANIFEST_OP_REMOVE or MANIFEST_OP_MOVE
++ * @param cf_id owning column family id
++ * @param level the level an add places the table at, a remove finds it at, or a move takes it to
++ * @param id sstable id
++ * @param num_entries an add's entry count, unused otherwise
++ * @param size_bytes an add's size in bytes, unused otherwise
++ * @param partition an add's partition shard, or MANIFEST_NO_PARTITION; unused otherwise
++ */
++typedef struct
++{
++    uint8_t op;
++    uint64_t cf_id;
++    int level;
++    uint64_t id;
++    uint64_t num_entries;
++    uint64_t size_bytes;
++    int partition;
++} tidesdb_manifest_change_t;
++
++/**
++ * tidesdb_manifest_stage_changes
++ * stages a group of adds, removes and moves as one: all of them reach the set and the pending batch
++ * under a single hold of the lock, or none do. the pending batch is shared, so a commit from any
++ * other path carries whatever is staged at that moment; staging a merge's removals and its outputs
++ * one call at a time lets that commit make the removals durable without the outputs that replace
++ * them, and a crash then loses the data. the caller commits.
++ * @param manifest manifest to modify
++ * @param changes the group, applied in order
++ * @param count the number of changes; 0 is nothing to do
++ * @return 0 on success, -1 when the arguments are invalid, a remove or a move names a table the set
++ *         does not hold, an op is not one of the three, or memory runs out -- with the set and the
++ *         pending batch left exactly as they were
++ */
++int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
++                                   const tidesdb_manifest_change_t *changes, int count);
++
+ /**
+  * tidesdb_manifest_copy_entries
+  * copies the sstable entries belonging to one column family into out under the read lock
+diff --git a/src/manifest/manifest_api.c b/src/manifest/manifest_api.c
+index c468b95..f4ba9e7 100644
+--- a/src/manifest/manifest_api.c
++++ b/src/manifest/manifest_api.c
+@@ -6,6 +6,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
++#include <stdlib.h>
++#include <string.h>
++
+ #include "manifest/manifest_internal.h"
+ 
+ int tidesdb_manifest_add_cf(tidesdb_manifest_t *manifest, const uint64_t cf_id, const char *name,
+@@ -240,6 +243,110 @@ int tidesdb_manifest_move_sstable(tidesdb_manifest_t *manifest, const uint64_t c
+     return result;
+ }
+ 
++/* where a table sits in entries, by its family and id at any level, or -1 */
++static int manifest_find_any_level_unlocked(const tidesdb_manifest_t *manifest,
++                                            const uint64_t cf_id, const uint64_t id)
++{
++    int at = manifest_index_find(manifest, cf_id, -1, id);
++    if (at != MANIFEST_INDEX_NO_INDEX) return at;
++    for (int i = 0; i < manifest->num_entries; i++)
++        if (manifest->entries[i].column_family_id == cf_id && manifest->entries[i].id == id)
++            return i;
++    return -1;
++}
++
++/* apply one change of a group to the set and the pending batch; the caller holds the write lock
++ * and puts both back if this fails */
++static int manifest_stage_change_unlocked(tidesdb_manifest_t *manifest,
++                                          const tidesdb_manifest_change_t *c)
++{
++    switch (c->op)
++    {
++        case MANIFEST_OP_ADD_P:
++            /* a fresh add is born at this level, as tidesdb_manifest_add_sstable's is */
++            if (tidesdb_manifest_add_sstable_unlocked(manifest, c->cf_id, c->level, c->id,
++                                                      c->num_entries, c->size_bytes, c->partition,
++                                                      c->level) != 0)
++                return -1;
++            break;
++        case MANIFEST_OP_REMOVE:
++            if (!manifest_remove_entry_unlocked(manifest, c->cf_id, c->level, c->id)) return -1;
++            break;
++        case MANIFEST_OP_MOVE:
++        {
++            const int at = manifest_find_any_level_unlocked(manifest, c->cf_id, c->id);
++            if (at < 0) return -1;
++            /* the level moves but the key does not, so the index still names it */
++            manifest->entries[at].level = c->level;
++            break;
++        }
++        default:
++            return -1;
++    }
++    const int partition = c->op == MANIFEST_OP_ADD_P ? c->partition : MANIFEST_NO_PARTITION;
++    const uint64_t num_entries = c->op == MANIFEST_OP_ADD_P ? c->num_entries : 0;
++    const uint64_t size_bytes = c->op == MANIFEST_OP_ADD_P ? c->size_bytes : 0;
++    if (manifest_pending_add_record(manifest, c->op, c->cf_id, c->level, c->id, num_entries,
++                                    size_bytes, partition) != 0)
++        return -1;
++    manifest->records_since_snapshot++;
++    return 0;
++}
++
++int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
++                                   const tidesdb_manifest_change_t *changes, const int count)
++{
++    if (!manifest || count < 0 || (count > 0 && !changes)) return -1;
++    if (count == 0) return 0;
++
++    atomic_fetch_add(&manifest->active_ops, 1);
++    tdb_wprwlock_wrlock(&manifest->lock);
++
++    /* what a failure partway puts back. the set is copied whole rather than each change undone in
++     * reverse, because an undo can itself need memory -- a removed table re-added, say -- and an
++     * undo that fails would leave exactly the partial group this exists to rule out. the copy is
++     * one entry per live table, small beside the flush or merge that stages a group */
++    const int saved_entries = manifest->num_entries;
++    const size_t saved_pending = manifest->pending_len;
++    const int saved_had_pending = manifest->pending != NULL;
++    const int saved_records = manifest->records_since_snapshot;
++    tidesdb_manifest_entry_t *saved = NULL;
++    int rc = 0;
++    if (saved_entries > 0)
++    {
++        saved = malloc((size_t)saved_entries * sizeof(*saved));
++        if (!saved)
++            rc = -1;
++        else
++            memcpy(saved, manifest->entries, (size_t)saved_entries * sizeof(*saved));
++    }
++
++    for (int i = 0; rc == 0 && i < count; i++)
++        rc = manifest_stage_change_unlocked(manifest, &changes[i]);
++
++    if (rc != 0 && (saved || saved_entries == 0))
++    {
++        /* entries never shrinks, so the old count still fits. the index maps slots the group
++         * reshuffled, so it goes and the next mutation rebuilds it */
++        if (saved_entries > 0)
++            memcpy(manifest->entries, saved, (size_t)saved_entries * sizeof(*saved));
++        manifest->num_entries = saved_entries;
++        manifest_index_invalidate(manifest);
++        /* the batch only ever grows by appending, so its old length is its old contents. one the
++         * group's first record allocated held nothing before, which a reset restores */
++        if (saved_had_pending)
++            manifest->pending_len = saved_pending;
++        else if (manifest->pending)
++            (void)manifest_pending_reset(manifest);
++        manifest->records_since_snapshot = saved_records;
++    }
++    free(saved);
++
++    tdb_wprwlock_unlock(&manifest->lock);
++    atomic_fetch_sub(&manifest->active_ops, 1);
++    return rc;
++}
++
+ void tidesdb_manifest_update_sequence(tidesdb_manifest_t *manifest, uint64_t sequence)
+ {
+     if (!manifest) return;
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 52e6a02..46c938a 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -11,6 +11,7 @@
+ 
+ #include "../include/db.h"
+ #include "../src/base/alloc_fault.h"
++#include "../src/manifest/manifest.h"
+ #include "../src/range_tombstone/range_tombstone.h"
+ #include "test_utils.h"
+ 
+@@ -338,12 +339,96 @@ void test_alloc_failure_through_a_compaction_keeps_every_commit(void)
+     (void)remove_directory(AF_DIR);
+ }
+ 
++/* the group a merge stages -- its inputs removed, its outputs added -- is large enough here to grow
++ * the entry array, its index and the pending batch, and so to allocate partway through */
++#define AF_GROUP_BASE    40
++#define AF_GROUP_OUTPUTS 300
++#define AF_GROUP_PATH    "." PATH_SEPARATOR "af_group_manifest"
++
++/* a refused allocation anywhere in staging a group leaves the group whole or absent, never part of
++ * it: with part of it pending, a commit from any other path would make the removals durable
++ * without the outputs that replace them */
++void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
++{
++    tidesdb_manifest_change_t *group =
++        malloc((AF_GROUP_BASE + AF_GROUP_OUTPUTS) * sizeof(tidesdb_manifest_change_t));
++    ASSERT_TRUE(group != NULL);
++    for (int i = 0; i < AF_GROUP_BASE + AF_GROUP_OUTPUTS; i++)
++    {
++        const int is_remove = i < AF_GROUP_BASE;
++        const tidesdb_manifest_change_t c = {
++            .op = is_remove ? MANIFEST_OP_REMOVE : MANIFEST_OP_ADD_P,
++            .cf_id = 1,
++            .level = is_remove ? 1 : 2,
++            .id = is_remove ? (uint64_t)i + 1 : (uint64_t)i + 1000,
++            .num_entries = 10,
++            .size_bytes = 4096,
++            .partition = MANIFEST_NO_PARTITION};
++        group[i] = c;
++    }
++
++    /* nth 0 refuses nothing, and is the run that measures how many allocations a stage makes */
++    int failed = 0;
++    uint64_t reach = 0;
++    for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
++    {
++        alloc_fault_arm(0);
++        remove(AF_GROUP_PATH);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(AF_GROUP_PATH);
++        ASSERT_TRUE(m != NULL);
++        for (int i = 0; i < AF_GROUP_BASE; i++)
++            ASSERT_EQ(tidesdb_manifest_add_sstable(m, 1, 1, (uint64_t)i + 1, 10, 4096,
++                                                   MANIFEST_NO_PARTITION),
++                      0);
++        ASSERT_EQ(tidesdb_manifest_commit(m, AF_GROUP_PATH, 0), 0);
++        const size_t pending_before = m->pending_len;
++
++        alloc_fault_arm(nth);
++        const int rc = tidesdb_manifest_stage_changes(m, group, AF_GROUP_BASE + AF_GROUP_OUTPUTS);
++        if (nth == 0)
++        {
++            reach = alloc_fault_count();
++            ASSERT_EQ(rc, 0);
++        }
++        alloc_fault_arm(0);
++        if (rc == 0)
++        {
++            ASSERT_EQ(m->num_entries, AF_GROUP_OUTPUTS);
++            ASSERT_FALSE(tidesdb_manifest_has_sstable(m, 1, 1, 1));
++            ASSERT_TRUE(tidesdb_manifest_has_sstable(m, 1, 2, 1000 + AF_GROUP_BASE));
++        }
++        else
++        {
++            ASSERT_EQ(m->num_entries, AF_GROUP_BASE);
++            ASSERT_EQ(m->pending_len, pending_before);
++            for (int i = 0; i < AF_GROUP_BASE; i++)
++                ASSERT_TRUE(tidesdb_manifest_has_sstable(m, 1, 1, (uint64_t)i + 1));
++            ASSERT_FALSE(tidesdb_manifest_has_sstable(m, 1, 2, 1000 + AF_GROUP_BASE));
++            failed++;
++        }
++
++        /* whatever the outcome, what a commit carries reloads as all of the group or none of it */
++        ASSERT_EQ(tidesdb_manifest_commit(m, AF_GROUP_PATH, 0), 0);
++        tidesdb_manifest_close(m);
++        tidesdb_manifest_t *reloaded = tidesdb_manifest_open(AF_GROUP_PATH);
++        ASSERT_TRUE(reloaded != NULL);
++        ASSERT_EQ(reloaded->num_entries, rc == 0 ? AF_GROUP_OUTPUTS : AF_GROUP_BASE);
++        tidesdb_manifest_close(reloaded);
++    }
++    printf("manifest group sweep: a stage makes %llu allocations, %d refusal(s) left it unstaged\n",
++           (unsigned long long)reach, failed);
++    ASSERT_TRUE(failed > 0);
++    remove(AF_GROUP_PATH);
++    free(group);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+     RUN_TEST(test_alloc_failure_leaves_an_openable_database, tests_passed);
+     RUN_TEST(test_alloc_failure_through_a_compaction_keeps_every_commit, tests_passed);
+     RUN_TEST(test_alloc_failure_leaves_a_range_tombstone_set_intact, tests_passed);
++    RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index 92f1523..5ad6d93 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -1180,6 +1180,134 @@ void test_manifest_an_abandoned_half_batch_lands_on_the_next_commit(void)
+     remove(test_path);
+ }
+ 
++/* one change to the set, staged as one group -- a merge naming its output and disowning its
++ * inputs -- reaches the log whole. a commit from any other path carries all of it or none of it,
++ * never the removals alone: those durable without the output that replaces them are lost data */
++static tidesdb_manifest_change_t test_change(const uint8_t op, const int level, const uint64_t id)
++{
++    tidesdb_manifest_change_t c = {.op = op,
++                                   .cf_id = 1,
++                                   .level = level,
++                                   .id = id,
++                                   .num_entries = 100,
++                                   .size_bytes = 4096,
++                                   .partition = MANIFEST_NO_PARTITION};
++    return c;
++}
++
++void test_manifest_a_staged_group_lands_whole(void)
++{
++    const char *test_path = "." PATH_SEPARATOR "test_group_manifest";
++    remove(test_path);
++
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 1, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 10, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 11, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 20, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++
++    /* a merge of 10 and 11 into 12 at L2, and a move of 20 to L3, as one group each */
++    const tidesdb_manifest_change_t merge[] = {test_change(MANIFEST_OP_REMOVE, 1, 10),
++                                               test_change(MANIFEST_OP_REMOVE, 1, 11),
++                                               test_change(MANIFEST_OP_ADD_P, 2, 12)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, merge, 3), 0);
++    const tidesdb_manifest_change_t move[] = {test_change(MANIFEST_OP_MOVE, 3, 20)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, move, 1), 0);
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(manifest, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 2, 12));
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(manifest, 1, 20), 3);
++
++    /* somebody else's commit carries both groups, whole */
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 99, 1, 1, MANIFEST_NO_PARTITION), 0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    tidesdb_manifest_close(manifest);
++
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 10));
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 11));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 2, 12));
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(reloaded, 1, 20), 3);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 99));
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++}
++
++/* a group that cannot be staged whole stages nothing: the set is as it was, and the pending batch
++ * holds none of its records, so the next commit from any path cannot carry part of it */
++void test_manifest_a_failed_group_stages_nothing(void)
++{
++    const char *test_path = "." PATH_SEPARATOR "test_failed_group_manifest";
++    remove(test_path);
++
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 1, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 10, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 11, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    const int entries_before = manifest->num_entries;
++    const size_t pending_before = manifest->pending_len;
++
++    /* the last change names a table the set does not hold, after two that would have applied */
++    const tidesdb_manifest_change_t bad_remove[] = {test_change(MANIFEST_OP_REMOVE, 1, 10),
++                                                    test_change(MANIFEST_OP_ADD_P, 2, 12),
++                                                    test_change(MANIFEST_OP_REMOVE, 1, 999)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, bad_remove, 3), -1);
++    const tidesdb_manifest_change_t bad_move[] = {test_change(MANIFEST_OP_REMOVE, 1, 11),
++                                                  test_change(MANIFEST_OP_MOVE, 3, 999)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, bad_move, 2), -1);
++    const tidesdb_manifest_change_t bad_op[] = {test_change(MANIFEST_OP_REMOVE, 1, 11),
++                                                test_change(MANIFEST_OP_SEQ, 1, 1)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, bad_op, 2), -1);
++
++    ASSERT_EQ(manifest->num_entries, entries_before);
++    ASSERT_EQ(manifest->pending_len, pending_before);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 1, 11));
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(manifest, 1, 2, 12));
++    /* the lookups still find every table after the restore */
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(manifest, 1, 10), 1);
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(manifest, 1, 11), 1);
++
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 99, 1, 1, MANIFEST_NO_PARTITION), 0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    tidesdb_manifest_close(manifest);
++
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 11));
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 2, 12));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 99));
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++}
++
++/* the argument checks, and an empty group, which is nothing to do */
++void test_manifest_stage_changes_arguments(void)
++{
++    const char *test_path = "." PATH_SEPARATOR "test_group_args_manifest";
++    remove(test_path);
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(manifest != NULL);
++    const tidesdb_manifest_change_t one[] = {test_change(MANIFEST_OP_ADD_P, 1, 1)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(NULL, one, 1), -1);
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, NULL, 1), -1);
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, one, -1), -1);
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, NULL, 0), 0);
++    ASSERT_EQ(manifest->num_entries, 0);
++    tidesdb_manifest_close(manifest);
++    remove(test_path);
++}
++
+ /* comfortably past MANIFEST_INITIAL_CAPACITY, so the registry, the tombstone sets and the entry
+  * array all have to grow, and enough records with it to force a rollover through the snapshot */
+ #define TEST_MANIFEST_GROWTH_CFS 300
+@@ -1492,6 +1620,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_cf_registry, tests_passed);
+     RUN_TEST(test_manifest_cf_isolation, tests_passed);
+     RUN_TEST(test_manifest_an_abandoned_half_batch_lands_on_the_next_commit, tests_passed);
++    RUN_TEST(test_manifest_a_staged_group_lands_whole, tests_passed);
++    RUN_TEST(test_manifest_a_failed_group_stages_nothing, tests_passed);
++    RUN_TEST(test_manifest_stage_changes_arguments, tests_passed);
+     RUN_TEST(test_manifest_arrays_grow_past_their_initial_capacity, tests_passed);
+     RUN_TEST(test_manifest_hold_keeps_the_log_still, tests_passed);
+     RUN_TEST(test_manifest_cf_drop_cascade, tests_passed);
