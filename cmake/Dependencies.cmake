@@ -80,7 +80,10 @@ set(TIDESDB_PATCHES
   # when the value was stored through the family's chain, instead of decoding and re-encoding it, and zstd
   # keeps a compression context per thread. under zstd one such merge took 194 s instead of ~40 s, the log
   # grew 1.5 GB/min meanwhile and outgrew the 30 GB cgroup
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-copy.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-copy.patch"
+  # how much those rewrites cost, for stats: values and bytes rewritten out of draining segments, the
+  # time spent on them, and the live bytes the drainable segments still hold
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-stats.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

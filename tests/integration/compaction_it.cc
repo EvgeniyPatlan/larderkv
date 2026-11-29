@@ -154,6 +154,15 @@ TEST(CompactionIT, InfoReportsCompactionBytes) {
   EXPECT_GE(Info(*c, "cf_subkey_sched_jobs_started"), Info(*c, "cf_subkey_sched_jobs_finished"));
   EXPECT_LE(Info(*c, "cf_meta_sched_compacting"), 1);
   EXPECT_LE(Info(*c, "storage_vlog_gc_active"), 1);
+  // Rewrites out of draining value-log segments are reported, and every one is an append.
+  EXPECT_GE(Info(*c, "storage_vlog_bytes_written"), Info(*c, "storage_vlog_respill_bytes"));
+  EXPECT_GE(Info(*c, "storage_vlog_respill_values"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_read_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_append_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_lock_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_segments_drainable"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_drainable_live_bytes"), 0);
   EXPECT_GE(Info(*c, "storage_compaction_pending"), 0);
 }
 

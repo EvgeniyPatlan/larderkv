@@ -1,0 +1,261 @@
+diff --git a/include/db.h b/include/db.h
+--- a/include/db.h
++++ b/include/db.h
+@@ -637,6 +637,13 @@
+  * tables referencing them would free most of a file. read against vlog_dead_bytes this says how
+  * much of the garbage is currently actionable, and a figure that stays high is reclamation falling
+  * behind
++ * @param vlog_drainable_live_bytes live bytes the drainable segments still hold, which the next
++ * compactions carrying them must rewrite before those segments can be dropped
++ * @param vlog_respill_values values compactions rewrote out of draining segments, lifetime
++ * @param vlog_respill_bytes framed bytes those rewrites appended, lifetime
++ * @param vlog_respill_us time spent rewriting them, lifetime
++ * @param vlog_respill_read_us, vlog_respill_append_us, vlog_respill_lock_us that time's parts:
++ * reading the stored block, appending the copy, and waiting for the index lock to index it
+  * @param vlog_index_capacity buckets in the value log's in-memory id index, each 48 bytes. it holds
+  * vlog_value_count entries, dead values in a segment not yet retired included
+  * @param vlog_index_tombstones index buckets a retired segment's entries left deleted
+@@ -696,6 +703,13 @@
+     uint64_t vlog_reclaim_passes;
+     uint64_t vlog_segments_retired;
+     uint64_t vlog_segments_drainable;
++    uint64_t vlog_drainable_live_bytes;
++    uint64_t vlog_respill_values;
++    uint64_t vlog_respill_bytes;
++    uint64_t vlog_respill_us;
++    uint64_t vlog_respill_read_us;
++    uint64_t vlog_respill_append_us;
++    uint64_t vlog_respill_lock_us;
+     uint64_t vlog_index_capacity;
+     uint64_t vlog_index_tombstones;
+     uint64_t vlog_index_resizes;
+diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+--- a/src/engine/engine_stats.c
++++ b/src/engine/engine_stats.c
+@@ -309,6 +309,13 @@
+         out->vlog_reclaim_passes = vs.reclaim_passes;
+         out->vlog_segments_retired = vs.segments_retired;
+         out->vlog_segments_drainable = vs.segments_drainable;
++        out->vlog_drainable_live_bytes = vs.drainable_live_bytes;
++        out->vlog_respill_values = vs.respill_values;
++        out->vlog_respill_bytes = vs.respill_bytes;
++        out->vlog_respill_us = vs.respill_us;
++        out->vlog_respill_read_us = vs.respill_read_us;
++        out->vlog_respill_append_us = vs.respill_append_us;
++        out->vlog_respill_lock_us = vs.respill_lock_us;
+         out->vlog_index_capacity = vs.index_capacity;
+         out->vlog_index_tombstones = vs.index_tombstones;
+         out->vlog_index_resizes = vs.index_resizes;
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -471,19 +471,30 @@
+ 
+ /* append a framed payload under id, index it, and account for it; frees nothing, the caller owns
+  * the payload */
+-static int vlog_append_indexed(vlog_t *v, const uint64_t id, const uint8_t *payload,
+-                               const size_t payload_len, const uint64_t value_len,
+-                               const uint64_t chain, vlog_id_t *out_id, uint64_t *out_disk_bytes)
++static int vlog_append_indexed_timed(vlog_t *v, const uint64_t id, const uint8_t *payload,
++                                     const size_t payload_len, const uint64_t value_len,
++                                     const uint64_t chain, vlog_id_t *out_id,
++                                     uint64_t *out_disk_bytes, const int timed)
+ {
+     uint32_t slot = 0;
+     uint64_t offset = 0;
+     const uint64_t framed = block_manager_framed_size((uint32_t)payload_len);
++    /* a respill's append is timed in two parts, the write and the wait for the index lock, which
++     * every read of a value takes too; a flush's appends are not timed */
++    const uint64_t t0 = timed ? tdb_monotonic_us() : 0;
+     int rc = vlog_segment_append(v, payload, payload_len, &slot, &offset);
+     if (rc == VLOG_OK)
+     {
++        const uint64_t t1 = timed ? tdb_monotonic_us() : 0;
+         pthread_rwlock_wrlock(&v->index_rw);
++        const uint64_t t2 = timed ? tdb_monotonic_us() : 0;
+         rc = vlog_index_put(v, id, slot, offset, value_len, framed, chain);
+         pthread_rwlock_unlock(&v->index_rw);
++        if (timed)
++        {
++            atomic_fetch_add_explicit(&v->respill_append_us, t1 - t0, memory_order_relaxed);
++            atomic_fetch_add_explicit(&v->respill_lock_us, t2 - t1, memory_order_relaxed);
++        }
+     }
+     if (rc == VLOG_OK)
+     {
+@@ -494,6 +505,14 @@
+     return rc;
+ }
+ 
++static int vlog_append_indexed(vlog_t *v, const uint64_t id, const uint8_t *payload,
++                               const size_t payload_len, const uint64_t value_len,
++                               const uint64_t chain, vlog_id_t *out_id, uint64_t *out_disk_bytes)
++{
++    return vlog_append_indexed_timed(v, id, payload, payload_len, value_len, chain, out_id,
++                                     out_disk_bytes, 0);
++}
++
+ int vlog_write(vlog_t *v, const uint8_t *value, size_t value_len, const uint8_t *ids,
+                const int id_count, vlog_id_t *out_id, uint64_t *out_disk_bytes)
+ {
+@@ -636,8 +655,8 @@
+     return rc;
+ }
+ 
+-int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog_id_t *out_id,
+-                 uint64_t *out_disk_bytes)
++static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count,
++                             vlog_id_t *out_id, uint64_t *out_disk_bytes)
+ {
+     if (!v || id == VLOG_ID_INVALID || !out_id || id_count < 0 ||
+         id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
+@@ -659,6 +678,7 @@
+     if (!vlog_segment_acquire(v, slot)) return VLOG_ERR_NOT_FOUND;
+ 
+     /* read as vlog_read does, but keep the stored bytes: the block is copied, not decoded */
++    const uint64_t read_started = tdb_monotonic_us();
+     const uint64_t framing = block_manager_framed_size(0);
+     const uint32_t hint = (uint32_t)(disk_len > framing ? disk_len - framing
+                                                         : VLOG_BLK_HDR_SIZE + value_len);
+@@ -666,6 +686,8 @@
+     const uint8_t *src = block_manager_borrow_block_data_at_offset(
+         vlog_segment_ensure_open(v, slot), offset, hint, &payload_len);
+     vlog_segment_release(v, slot);
++    atomic_fetch_add_explicit(&v->respill_read_us, tdb_monotonic_us() - read_started,
++                              memory_order_relaxed);
+     if (!src) return VLOG_ERR_IO;
+     if (payload_len < VLOG_BLK_HDR_SIZE || decode_uint64_le_compat(src) != id)
+         return VLOG_ERR_CORRUPTION;
+@@ -692,12 +714,32 @@
+     memcpy(payload, src, payload_len);
+     const uint64_t new_id = atomic_fetch_add(&v->next_id, 1);
+     encode_uint64_le_compat(payload, new_id);
+-    const int rc = vlog_append_indexed(v, new_id, payload, payload_len, value_len,
+-                                       vlog_chain_key(ids, id_count), out_id, out_disk_bytes);
++    const int rc = vlog_append_indexed_timed(v, new_id, payload, payload_len, value_len,
++                                             vlog_chain_key(ids, id_count), out_id,
++                                             out_disk_bytes, 1);
+     free(payload);
+     return rc;
+ }
+ 
++int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog_id_t *out_id,
++                 uint64_t *out_disk_bytes)
++{
++    /* timed and counted so a merge that runs long can be told apart: many values rewritten, or
++     * few rewritten slowly because their blocks had to come from the device */
++    const uint64_t started = tdb_monotonic_us();
++    uint64_t disk = 0;
++    const int rc = vlog_respill_once(v, id, ids, id_count, out_id, &disk);
++    if (out_disk_bytes) *out_disk_bytes = disk;
++    if (rc == VLOG_OK && v)
++    {
++        atomic_fetch_add_explicit(&v->respill_values, 1, memory_order_relaxed);
++        atomic_fetch_add_explicit(&v->respill_bytes, disk, memory_order_relaxed);
++        atomic_fetch_add_explicit(&v->respill_us, tdb_monotonic_us() - started,
++                                  memory_order_relaxed);
++    }
++    return rc;
++}
++
+ int vlog_sync(vlog_t *v)
+ {
+     if (!v) return VLOG_ERR_INVALID;
+@@ -775,15 +817,21 @@
+     if (!v || !out) return VLOG_ERR_INVALID;
+ 
+     const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
+-    uint64_t total = 0, segments = 0, live = 0, drainable = 0;
++    uint64_t total = 0, segments = 0, live = 0, drainable = 0, drainable_live = 0;
+     for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
+     {
+         if (!vlog_segment_acquire(v, i)) continue;
+         uint64_t size = 0;
+         block_manager_t *bm = vlog_segment_ensure_open(v, i);
+         if (bm && block_manager_get_size(bm, &size) == 0) total += size;
+-        if (atomic_load_explicit(&v->segments[i].draining, memory_order_relaxed)) drainable++;
+-        live += atomic_load_explicit(&v->segments[i].live_bytes, memory_order_relaxed);
++        const uint64_t seg_live =
++            atomic_load_explicit(&v->segments[i].live_bytes, memory_order_relaxed);
++        if (atomic_load_explicit(&v->segments[i].draining, memory_order_relaxed))
++        {
++            drainable++;
++            drainable_live += seg_live;
++        }
++        live += seg_live;
+         segments++;
+         vlog_segment_release(v, i);
+     }
+@@ -810,6 +858,13 @@
+     out->reclaim_passes = atomic_load_explicit(&v->reclaim_passes, memory_order_relaxed);
+     out->segments_retired = atomic_load_explicit(&v->segments_retired, memory_order_relaxed);
+     out->segments_drainable = drainable;
++    out->drainable_live_bytes = drainable_live;
++    out->respill_values = atomic_load_explicit(&v->respill_values, memory_order_relaxed);
++    out->respill_bytes = atomic_load_explicit(&v->respill_bytes, memory_order_relaxed);
++    out->respill_us = atomic_load_explicit(&v->respill_us, memory_order_relaxed);
++    out->respill_read_us = atomic_load_explicit(&v->respill_read_us, memory_order_relaxed);
++    out->respill_append_us = atomic_load_explicit(&v->respill_append_us, memory_order_relaxed);
++    out->respill_lock_us = atomic_load_explicit(&v->respill_lock_us, memory_order_relaxed);
+     return VLOG_OK;
+ }
+ 
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -143,6 +143,14 @@
+  * @param segments_drainable sealed segments holding so little live data that rewriting the tables
+  *        referencing them would free most of a file, as of the last reclaim. dead_bytes says how
+  *        much there is to reclaim and this says how much of it is currently actionable
++ * @param drainable_live_bytes live bytes still held by the drainable segments: what the next
++ *        compactions that carry them must rewrite before those segments can be dropped
++ * @param respill_values values compactions rewrote out of draining segments, lifetime
++ * @param respill_bytes framed bytes those rewrites appended, lifetime
++ * @param respill_us time spent in vlog_respill, lifetime; read against respill_values it says
++ *        whether a rewrite costs a copy or a wait on the device
++ * @param respill_read_us, respill_append_us, respill_lock_us parts of respill_us: reading the
++ *        stored block, appending the copy, and waiting for the index lock every value read takes
+  * @param index_capacity buckets in the id index, each sizeof(vlog_index_entry_t) bytes of memory.
+  *        value_count of them hold an entry, live or not: an entry stays until its whole segment is
+  *        retired, so a dead value in a segment that still holds a live one keeps its bucket
+@@ -167,6 +175,13 @@
+     uint64_t reclaim_passes;
+     uint64_t segments_retired;
+     uint64_t segments_drainable;
++    uint64_t drainable_live_bytes;
++    uint64_t respill_values;
++    uint64_t respill_bytes;
++    uint64_t respill_us;
++    uint64_t respill_read_us;
++    uint64_t respill_append_us;
++    uint64_t respill_lock_us;
+     uint64_t index_capacity;
+     uint64_t index_tombstones;
+     uint64_t index_resizes;
+diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+--- a/src/sstable/vlog_internal.h
++++ b/src/sstable/vlog_internal.h
+@@ -179,6 +179,10 @@
+  *        drains every segment worth draining, so this counts calls and segments_retired
+  *        counts what they freed
+  * @param segments_retired segment files unlinked by a reclaim, lifetime
++ * @param respill_values, respill_bytes, respill_us values a compaction rewrote out of a draining
++ *        segment, the framed bytes it wrote for them, and the time spent in vlog_respill, lifetime
++ * @param respill_read_us, respill_append_us, respill_lock_us that time's parts: reading the stored
++ *        block, appending the copy, and waiting for index_rw to index it
+  * @param build_floors one slot per builder in flight, holding the lowest segment number that
+  * builder may have written a value into, or VLOG_BUILD_FLOOR_NONE when the slot is free. a segment
+  * at or above the lowest floor held cannot be reclaimed, since a builder may have put a value in it
+@@ -227,6 +231,12 @@
+     _Atomic(uint64_t) reclaim_calls;
+     _Atomic(uint64_t) reclaim_passes;
+     _Atomic(uint64_t) segments_retired;
++    _Atomic(uint64_t) respill_values;
++    _Atomic(uint64_t) respill_bytes;
++    _Atomic(uint64_t) respill_us;
++    _Atomic(uint64_t) respill_read_us;
++    _Atomic(uint64_t) respill_append_us;
++    _Atomic(uint64_t) respill_lock_us;
+     _Atomic(uint64_t) build_floors[VLOG_MAX_BUILDERS];
+     _Atomic(int) builds_unslotted;
+ };

@@ -613,7 +613,16 @@ Result<StorageStats> TidesStorage::Stats() {
               db.vlog_gc_finished,
               db.vlog_gc_running_us,
               db.vlog_gc_us_last,
-              db.vlog_gc_us_max};
+              db.vlog_gc_us_max,
+              db.vlog_bytes_written,
+              db.vlog_segments_drainable,
+              db.vlog_drainable_live_bytes,
+              db.vlog_respill_values,
+              db.vlog_respill_bytes,
+              db.vlog_respill_us,
+              db.vlog_respill_read_us,
+              db.vlog_respill_append_us,
+              db.vlog_respill_lock_us};
   out.compaction_pending =
       db.compaction_pending_count > 0 ? static_cast<uint64_t>(db.compaction_pending_count) : 0;
   tidesdb_cache_stats_t cache{};

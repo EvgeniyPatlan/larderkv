@@ -499,7 +499,16 @@ void App::FillStorageStats(ServerStats& s) const {
                       {"gc_finished", v.gc_finished},
                       {"gc_running_us", v.gc_running_us},
                       {"gc_us_last", v.gc_us_last},
-                      {"gc_us_max", v.gc_us_max}};
+                      {"gc_us_max", v.gc_us_max},
+                      {"bytes_written", v.bytes_written},
+                      {"segments_drainable", v.segments_drainable},
+                      {"drainable_live_bytes", v.drainable_live_bytes},
+                      {"respill_values", v.respill_values},
+                      {"respill_bytes", v.respill_bytes},
+                      {"respill_us", v.respill_us},
+                      {"respill_read_us", v.respill_read_us},
+                      {"respill_append_us", v.respill_append_us},
+                      {"respill_lock_us", v.respill_lock_us}};
   }
 }
 

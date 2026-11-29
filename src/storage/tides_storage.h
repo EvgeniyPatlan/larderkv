@@ -60,6 +60,17 @@ struct VlogStats {
   uint64_t gc_running_us = 0;  // how long the running one has run, 0 when none is
   uint64_t gc_us_last = 0;
   uint64_t gc_us_max = 0;
+  // Compactions empty a mostly dead segment by rewriting its live values ("respill") as they carry
+  // them. bytes_written counts every append, these rewrites included.
+  uint64_t bytes_written = 0;
+  uint64_t segments_drainable = 0;
+  uint64_t drainable_live_bytes = 0;  // what those rewrites still have to copy
+  uint64_t respill_values = 0;
+  uint64_t respill_bytes = 0;
+  uint64_t respill_us = 0;
+  uint64_t respill_read_us = 0;    // reading the stored block
+  uint64_t respill_append_us = 0;  // appending the copy
+  uint64_t respill_lock_us = 0;    // waiting for the index lock that every value read takes
 };
 
 struct StorageStats {
