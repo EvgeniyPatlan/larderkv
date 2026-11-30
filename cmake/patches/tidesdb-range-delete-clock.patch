@@ -1,0 +1,727 @@
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index fb3ae26..0dc4ab7 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -489,12 +489,15 @@ static int engine_open_stores(tidesdb_t *db)
+  * a new writer would be handed the sequence the coordinator may yet commit at
+  * @param db the database, after cf and WAL recovery
+  * @param wal_max_seq the highest sequence WAL replay applied
++ * @return TDB_SUCCESS, or TDB_ERR_MEMORY when the recovered sstables could not be listed
+  */
+-static void engine_open_reseed(tidesdb_t *db, uint64_t wal_max_seq)
++static int engine_open_reseed(tidesdb_t *db, uint64_t wal_max_seq)
+ {
+     const uint64_t manifest_seq =
+         atomic_load_explicit(&db->manifest->sequence, memory_order_acquire);
+-    const uint64_t sstable_seq = engine_recovered_max_sstable_seq(db);
++    uint64_t sstable_seq = 0;
++    const int rc = engine_recovered_max_sstable_seq(db, &sstable_seq);
++    if (rc != TDB_SUCCESS) return rc;
+     const uint64_t prepared_seq = tdb_prepare_stage_max_seq(db->prepared);
+     uint64_t reseed = wal_max_seq;
+     if (manifest_seq > reseed) reseed = manifest_seq;
+@@ -506,6 +509,7 @@ static void engine_open_reseed(tidesdb_t *db, uint64_t wal_max_seq)
+                   (unsigned long long)manifest_seq, (unsigned long long)sstable_seq,
+                   (unsigned long long)prepared_seq);
+     tidesdb_mvcc_reseed(db->clock, reseed);
++    return TDB_SUCCESS;
+ }
+ 
+ /**
+@@ -544,8 +548,7 @@ static int engine_open_recover(tidesdb_t *db, int *out_recovered)
+     rc = engine_recover_wal(db, out_recovered, &wal_max_seq, db->prepared);
+     if (rc != TDB_SUCCESS) return rc;
+ 
+-    engine_open_reseed(db, wal_max_seq);
+-    return TDB_SUCCESS;
++    return engine_open_reseed(db, wal_max_seq);
+ }
+ 
+ /**
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index a3c2ca7..f959649 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -193,12 +193,13 @@ int engine_replay_superseded(void *ctx, uint32_t cf_index, const uint8_t *key, s
+ 
+ /**
+  * engine_recovered_max_sstable_seq
+- * the highest sequence any recovered sstable holds, so the clock reseeds past data whose WAL a
+- * flush already unlinked
++ * the highest sequence any recovered sstable holds, in a key or in a range tombstone, so the clock
++ * reseeds past data whose WAL a flush already unlinked
+  * @param db the database, with its column families recovered
+- * @return the highest recovered sequence, or 0 when nothing was recovered
++ * @param out_max_seq receives the highest recovered sequence, or 0 when nothing was recovered
++ * @return TDB_SUCCESS, or TDB_ERR_MEMORY when the tables could not be listed
+  */
+-uint64_t engine_recovered_max_sstable_seq(tidesdb_t *db);
++int engine_recovered_max_sstable_seq(tidesdb_t *db, uint64_t *out_max_seq);
+ 
+ /**
+  * engine_recover_wal
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index ad5d06e..b02c27d 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -36,32 +36,24 @@ static uint64_t engine_recovered_max_sstable_id(const tidesdb_manifest_t *manife
+ /* the highest sequence any recovered sstable holds, so the clock reseeds past data whose WAL a
+  * flush already unlinked. after a flush retires an immutable and drops its WAL, the sstable is the
+  * only record of those sequences, and a crash with no clean close leaves the manifest sequence
+- * stale, so without this a snapshot read would filter every flushed row out */
+-uint64_t engine_recovered_max_sstable_seq(tidesdb_t *db)
++ * stale, so without this a snapshot read would filter every flushed row out. a range tombstone
++ * counts like a key: one left above the clock would not hide what it deleted, and would hide the
++ * writes later handed the sequences below it. failing to list the tables fails the open for the
++ * same reason, rather than starting a clock that may be low */
++int engine_recovered_max_sstable_seq(tidesdb_t *db, uint64_t *out_max_seq)
+ {
+-    uint64_t max_seq = 0;
+-    cf_t **live = NULL;
+-    int n = 0;
+-    cf_registry_view_t *view = cf_registry_view_enter(db->cfs, &live, &n);
++    *out_max_seq = 0;
++    sstable_t **all = NULL;
++    const int n = engine_collect_sstables(db, &all);
++    if (n < 0) return TDB_ERR_MEMORY;
+     for (int i = 0; i < n; i++)
+     {
+-        cf_t *cf = live[i];
+-        if (!cf) continue;
+-        const int total = level_set_collect_all(cf->levels, NULL, 0);
+-        if (total <= 0) continue;
+-        sstable_t **arr = malloc((size_t)total * sizeof(*arr));
+-        if (!arr) continue;
+-        const int got = level_set_collect_all(cf->levels, arr, total);
+-        if (got <= total)
+-            for (int j = 0; j < got; j++)
+-            {
+-                if (arr[j]->max_seq > max_seq) max_seq = arr[j]->max_seq;
+-                if (sstable_unref(arr[j])) sstable_close(arr[j]);
+-            }
+-        free(arr);
++        if (!all[i]) continue;
++        if (all[i]->newest_seq > *out_max_seq) *out_max_seq = all[i]->newest_seq;
++        if (sstable_unref(all[i])) sstable_close(all[i]);
+     }
+-    cf_registry_view_leave(db->cfs, view);
+-    return max_seq;
++    free(all);
++    return TDB_SUCCESS;
+ }
+ 
+ /* families a rebuild will adopt from a directory of orphaned key logs. a rebuild is a last resort
+@@ -214,7 +206,7 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+         block_manager_t *bm = sstable_ensure_open(sst);
+         if (bm) (void)block_manager_get_size(bm, &bytes);
+         const uint64_t entries = sst->distinct_key_count;
+-        const uint64_t max_seq = sst->max_seq;
++        const uint64_t newest_seq = sst->newest_seq;
+         if (sstable_unref(sst)) sstable_close(sst);
+ 
+         if (tidesdb_manifest_add_sstable(db->manifest, cf_id, ENGINE_REBUILD_LEVEL, id, entries,
+@@ -223,9 +215,9 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+             closedir(d);
+             return -1;
+         }
+-        /* the clock has to resume above every sequence the adopted files hold, exactly as it does
+-         * for a manifest that survived */
+-        if (max_seq > 0) tidesdb_manifest_update_sequence(db->manifest, max_seq);
++        /* the clock has to resume above every sequence the adopted files hold, range tombstones
++         * included, exactly as it does for a manifest that survived */
++        if (newest_seq > 0) tidesdb_manifest_update_sequence(db->manifest, newest_seq);
+         adopted++;
+     }
+     closedir(d);
+diff --git a/src/range_tombstone/range_tombstone.c b/src/range_tombstone/range_tombstone.c
+index 4385746..4ce0973 100644
+--- a/src/range_tombstone/range_tombstone.c
++++ b/src/range_tombstone/range_tombstone.c
+@@ -445,6 +445,17 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, const size
+     return TDB_SUCCESS;
+ }
+ 
++uint64_t range_tombstone_set_max_seq(const range_tombstone_set_t *set)
++{
++    uint64_t max_seq = 0;
++    if (!set) return max_seq;
++    /* a fragment's sequences are strictly descending, so its first is its highest */
++    for (size_t i = 0; i < set->count; i++)
++        if (set->frags[i].seq_count > 0 && set->frags[i].seqs[0] > max_seq)
++            max_seq = set->frags[i].seqs[0];
++    return max_seq;
++}
++
+ range_tombstone_set_t *range_tombstone_set_clone(const range_tombstone_set_t *set)
+ {
+     if (!set) return NULL;
+diff --git a/src/range_tombstone/range_tombstone.h b/src/range_tombstone/range_tombstone.h
+index d310339..e078b11 100644
+--- a/src/range_tombstone/range_tombstone.h
++++ b/src/range_tombstone/range_tombstone.h
+@@ -220,6 +220,14 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, size_t i,
+  */
+ size_t range_tombstone_set_bytes(const range_tombstone_set_t *set);
+ 
++/**
++ * range_tombstone_set_max_seq
++ * the highest sequence any fragment of the set is covered by
++ * @param set the set to read from, or NULL
++ * @return the sequence, or 0 when set is NULL or holds nothing
++ */
++uint64_t range_tombstone_set_max_seq(const range_tombstone_set_t *set);
++
+ /**
+  * range_tombstone_set_clone
+  * deep copy a set, so a writer can build the next version while readers keep using this one
+diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
+index 932195b..fd0b3a0 100644
+--- a/src/sstable/sstable.c
++++ b/src/sstable/sstable.c
+@@ -84,6 +84,12 @@ sstable_t *sstable_alloc_owning_path(uint64_t id, int partition, char *klog_path
+     return sst;
+ }
+ 
++void sstable_note_newest_seq(sstable_t *sst)
++{
++    const uint64_t interval_seq = range_tombstone_set_max_seq(sst->range_tombstones);
++    sst->newest_seq = interval_seq > sst->max_seq ? interval_seq : sst->max_seq;
++}
++
+ /* read and parse the footer, the last block of the klog, into out; the caller owns out's key
+  * buffers */
+ static int sstable_read_footer(block_manager_t *bm, sstable_footer_t *out)
+@@ -246,6 +252,7 @@ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *
+ 
+     sstable_adopt_footer(sst, &footer);
+     sst->range_tombstones = range_tombstones;
++    sstable_note_newest_seq(sst);
+ 
+     /* resolve the footer's pipeline once, here. a node read cannot afford a registry walk, and a
+      * file whose ids do not resolve is unreadable by this build -- reported as corruption, the same
+diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
+index bfac01c..82a93c4 100644
+--- a/src/sstable/sstable.h
++++ b/src/sstable/sstable.h
+@@ -72,7 +72,8 @@ typedef struct
+  * @param bloom_dir_size pr_filter directory size in bytes
+  * @param distinct_key_count number of unique keys, a bloom-sizing and cardinality input
+  * @param tombstone_count number of tombstone entries, gates tombstone-gc decisions
+- * @param max_seq the sstable's newest sequence number
++ * @param max_seq the newest sequence among the table's keys, which leaves out the range tombstones
++ * it carries -- sstable_t's newest_seq covers both
+  * @param total_key_bytes summed length of every key, the input to average-key-size stats
+  * @param total_value_bytes summed length of every live value, the input to average-value-size stats
+  * @param klog_logical_bytes what the key log's contents amount to before encoding -- keys, the
+@@ -150,7 +151,11 @@ typedef struct
+  * @param bloom_dir_size cached footer field
+  * @param distinct_key_count cached footer field
+  * @param tombstone_count cached footer field
+- * @param max_seq cached footer field
++ * @param max_seq cached footer field, the newest sequence among the keys alone, which is what a
++ * probe for a newer version of a key may skip the table on
++ * @param newest_seq the newest sequence the table holds at all, its range tombstones included. it
++ * is worked out from the tombstones the table carries rather than recorded, so a table written by
++ * any build answers the same, and it is what the clock has to resume above
+  * @param total_key_bytes cached footer field, summed length of every key
+  * @param total_value_bytes cached footer field, summed length of every live value
+  * @param klog_logical_bytes cached footer field, the key log's contents before encoding
+@@ -224,6 +229,7 @@ typedef struct
+     uint64_t distinct_key_count;
+     uint64_t tombstone_count;
+     uint64_t max_seq;
++    uint64_t newest_seq;
+     uint64_t range_del_offset;
+     uint32_t range_del_size;
+     /* the tombstones this table carries, taken from the build or read back at open, owned here */
+diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 7da1315..1f0050c 100644
+--- a/src/sstable/sstable_builder.c
++++ b/src/sstable/sstable_builder.c
+@@ -571,6 +571,7 @@ static int sstable_build_handle(sstable_builder_t *builder, const btree_t *tree,
+     sst->distinct_key_count = builder->distinct_key_count;
+     sst->tombstone_count = builder->tombstone_count;
+     sst->max_seq = tree->max_seq;
++    sstable_note_newest_seq(sst);
+     sst->total_key_bytes = builder->total_key_bytes;
+     sst->total_value_bytes = builder->total_value_bytes;
+     sst->btree_node_count = tree->node_count;
+diff --git a/src/sstable/sstable_internal.h b/src/sstable/sstable_internal.h
+index 0358497..9d7c71d 100644
+--- a/src/sstable/sstable_internal.h
++++ b/src/sstable/sstable_internal.h
+@@ -20,6 +20,14 @@
+  * decisions rather than an exact encoded length */
+ #define SSTABLE_KLOG_ENTRY_OVERHEAD_BYTES 16
+ 
++/**
++ * sstable_note_newest_seq
++ * set newest_seq from the handle's max_seq and the range tombstones it carries, both of which must
++ * be in place
++ * @param sst the sstable being assembled
++ */
++void sstable_note_newest_seq(sstable_t *sst);
++
+ /**
+  * sstable_alloc_owning_path
+  * allocate an sstable handle and fill the identity fields both the open and build paths share; the
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 9e03c31..ad0f2de 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -12,6 +12,8 @@
+ #include "../include/db.h"
+ #include "../src/base/alloc_fault.h"
+ #include "../src/base/errors.h"
++#include "../src/engine/engine_internal.h" /* engine_recovered_max_sstable_seq */
++#include "../src/engine/engine_types.h"
+ #include "../src/flush/flush.h"
+ #include "../src/manifest/manifest.h"
+ #include "../src/range_tombstone/range_tombstone.h"
+@@ -688,6 +690,48 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
+     ASSERT_TRUE(failed > 0);
+ }
+ 
++/* refusals of the clock's table walk, and how many of them to ask for. the background threads
++ * allocate too, so any one refusal may land on them instead of the walk */
++#define AF_CLOCK_TRIES 64
++
++/* the walk that finds the highest sequence the tables hold is what the clock resumes from, so one
++ * that could not list them has to say so rather than answer low */
++void test_alloc_failure_never_answers_a_low_clock(void)
++{
++    alloc_fault_arm(0);
++    (void)remove_directory(AF_DIR);
++    int committed[AF_KEYS];
++    af_workload(committed);
++
++    char dir[] = AF_DIR;
++    tidesdb_config_t cfg = af_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    uint64_t newest = 0;
++    ASSERT_EQ(engine_recovered_max_sstable_seq(db, &newest), TDB_SUCCESS);
++    ASSERT_TRUE(newest > 0);
++
++    int refused = 0;
++    for (int i = 0; i < AF_CLOCK_TRIES; i++)
++    {
++        uint64_t seq = 0;
++        alloc_fault_arm(1);
++        const int rc = engine_recovered_max_sstable_seq(db, &seq);
++        alloc_fault_arm(0);
++        if (rc == TDB_SUCCESS)
++            ASSERT_EQ(seq, newest);
++        else
++        {
++            ASSERT_EQ(rc, TDB_ERR_MEMORY);
++            refused++;
++        }
++    }
++    ASSERT_TRUE(refused > 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(AF_DIR);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -698,6 +742,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
++    RUN_TEST(test_alloc_failure_never_answers_a_low_clock, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
+index 1296bd1..43227ae 100644
+--- a/test/crash_recovery__tests.c
++++ b/test/crash_recovery__tests.c
+@@ -33,6 +33,9 @@ static int tests_failed = 0;
+ #define CR_PHASE_WAL     "wal"
+ #define CR_PHASE_COMPACT "compact"
+ #define CR_PHASE_OPEN    "open"
++#define CR_PHASE_RANGES  "ranges"
++#define CR_PHASE_MERGED  "merged"
++#define CR_PHASE_REOPEN  "reopen"
+ 
+ /* how the open phase's child reports what tidesdb_open returned, distinct from each other and from
+  * the status of a child that failed to start */
+@@ -69,6 +72,15 @@ static const char *cr_exe = NULL;
+  * this covers every one and leaves headroom that also exercises a merge completing cleanly */
+ #define CR_COMPACT_SWEEP_MAX 16
+ 
++/* the crash point of the phases that take none, which are not torn but end with the process */
++#define CR_NO_TEAR 0
++/* range deletes committed last, so the sequences they hold are the newest the database has, and the
++ * commits after the reopen that walk the clock past all of them */
++#define CR_RANGE_DELETES  20
++#define CR_LATER_COMMITS  30
++#define CR_CRASHING_OPENS 3
++#define CR_CLEAN_REOPENS  3
++
+ static tidesdb_config_t cr_config(char *dir)
+ {
+     tidesdb_config_t cfg = tidesdb_default_config();
+@@ -465,6 +477,163 @@ void test_open_refused_across_processes_after_a_same_process_refusal(void)
+     (void)remove_directory(CR_DIR);
+ }
+ 
++/* commit one small put, for the rounds whose values are not what is being checked */
++static int cr_put(tidesdb_t *db, tidesdb_column_family_t *cf, const char *key, const char *value)
++{
++    tidesdb_txn_t *t = NULL;
++    int rc = tidesdb_txn_begin(db, &t);
++    if (rc != TDB_SUCCESS) return rc;
++    rc = tidesdb_txn_put(t, cf, (const uint8_t *)key, strlen(key), (const uint8_t *)value,
++                         strlen(value), -1);
++    if (rc == TDB_SUCCESS) rc = tidesdb_txn_commit(t);
++    tidesdb_txn_free(t);
++    return rc;
++}
++
++/* commit one range delete over [lo, hi), or from lo to the end when hi is NULL */
++static int cr_delete_range(tidesdb_t *db, tidesdb_column_family_t *cf, const char *lo,
++                           const char *hi)
++{
++    tidesdb_txn_t *t = NULL;
++    int rc = tidesdb_txn_begin(db, &t);
++    if (rc != TDB_SUCCESS) return rc;
++    rc = tidesdb_txn_delete_range(t, cf, (const uint8_t *)lo, strlen(lo), (const uint8_t *)hi,
++                                  hi ? strlen(hi) : 0);
++    if (rc == TDB_SUCCESS) rc = tidesdb_txn_commit(t);
++    tidesdb_txn_free(t);
++    return rc;
++}
++
++/* require key to read back as expect, or to be absent when expect is NULL */
++static void cr_require_value(tidesdb_t *db, const char *when, const char *key, const char *expect)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, CR_CF);
++    ASSERT_TRUE(cf != NULL);
++    uint8_t *v = NULL;
++    size_t vs = 0;
++    tidesdb_txn_t *t = NULL;
++    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++    const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &v, &vs);
++    const int as_expected =
++        expect ? rc == TDB_SUCCESS && vs == strlen(expect) && memcmp(v, expect, vs) == 0
++               : rc == TDB_ERR_NOT_FOUND;
++    if (!as_expected)
++        fprintf(stderr, "%s: key %s read rc=%d \"%.*s\", expected %s\n", when, key, rc, (int)vs,
++                v ? (const char *)v : "", expect ? expect : "it deleted");
++    ASSERT_TRUE(as_expected);
++    free(v);
++    (void)tidesdb_txn_rollback(t);
++    tidesdb_txn_free(t);
++}
++
++/* the child: leave a database whose newest flushed sequences are range deletes, and no log. the
++ * merged form also compacts, so the intervals are carried onto the merge's output: they reach past
++ * every key, and an unbounded interval is never finished */
++static void cr_ranges_child(char *dir, const int merged)
++{
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    if (tidesdb_open(&cfg, &db) != TDB_SUCCESS) _exit(1);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    if (tidesdb_create_column_family(db, CR_CF, &cc) != TDB_SUCCESS) _exit(1);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, CR_CF);
++
++    if (cr_put(db, cf, "a", "keep") != TDB_SUCCESS) _exit(1);
++    if (cr_put(db, cf, "m", "old") != TDB_SUCCESS) _exit(1);
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    if (cr_put(db, cf, "b", "keep") != TDB_SUCCESS) _exit(1);
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    for (int i = 0; i < CR_RANGE_DELETES; i++)
++        if (cr_delete_range(db, cf, "m", merged ? NULL : "n") != TDB_SUCCESS) _exit(1);
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    int rc = TDB_SUCCESS;
++    for (int i = 0; merged && i < CR_POLL_TICKS; i++)
++    {
++        rc = tidesdb_compact(db, cf);
++        if (rc != TDB_ERR_LOCKED) break;
++        usleep(1000);
++    }
++    _exit(rc == TDB_SUCCESS ? 0 : 1); /* crash -- nothing records the clock */
++}
++
++/* the child: open, wait for recovery's flushes so no log is left, and crash without a write */
++static void cr_reopen_child(char *dir)
++{
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    if (tidesdb_open(&cfg, &db) != TDB_SUCCESS) _exit(1);
++    _exit(tidesdb_flush_memtable(db) == TDB_SUCCESS ? 0 : 1);
++}
++
++/* run a phase that must finish its work before it crashes */
++static void cr_run_whole_phase(const char *phase)
++{
++    char nth_text[32];
++    snprintf(nth_text, sizeof(nth_text), "%d", CR_NO_TEAR);
++    int code = -1;
++    ASSERT_EQ(test_spawn_self(cr_exe, CR_CHILD_FLAG, phase, nth_text, &code), 0);
++    ASSERT_EQ(code, 0);
++}
++
++/* open the crashed database and require the delete to hold, then require a write acknowledged now
++ * to outlive the commits that walk the clock on, and every reopen after */
++static void cr_require_clock_above_ranges(const char *when)
++{
++    char dir[] = CR_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cr_require_value(db, when, "m", NULL);
++
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, CR_CF);
++    ASSERT_EQ(cr_put(db, cf, "m", "new"), TDB_SUCCESS);
++    cr_require_value(db, "right after its write", "m", "new");
++    for (int i = 0; i < CR_LATER_COMMITS; i++) ASSERT_EQ(cr_put(db, cf, "c", "x"), TDB_SUCCESS);
++    cr_require_value(db, "after later commits", "m", "new");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    for (int i = 0; i < CR_CLEAN_REOPENS; i++)
++    {
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        cr_require_value(db, "after a clean reopen", "m", "new");
++        cr_require_value(db, "after a clean reopen", "a", "keep");
++        cr_require_value(db, "after a clean reopen", "b", "keep");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++}
++
++/* a flush unlinks the log of the memtable it installed, so a crash right after leaves the tables as
++ * the only record of its sequences. a range delete writes no key, so its sequence is in the table's
++ * intervals alone, and a clock that resumed below it would bring the deleted key back and hand out
++ * sequences the interval already covers -- writes it later hides */
++void test_crash_recovery_clock_covers_flushed_range_deletes(void)
++{
++    (void)remove_directory(CR_DIR);
++    cr_run_whole_phase(CR_PHASE_RANGES);
++    cr_require_clock_above_ranges("after a crash");
++    (void)remove_directory(CR_DIR);
++}
++
++/* the same with every reopen in between crashing too, before it commits anything */
++void test_crash_recovery_clock_covers_range_deletes_across_crashes(void)
++{
++    (void)remove_directory(CR_DIR);
++    cr_run_whole_phase(CR_PHASE_RANGES);
++    for (int i = 0; i < CR_CRASHING_OPENS; i++) cr_run_whole_phase(CR_PHASE_REOPEN);
++    cr_require_clock_above_ranges("after several crashes");
++    (void)remove_directory(CR_DIR);
++}
++
++/* and with the intervals carried onto a merge's output, whose footer is written by the same build
++ * a flush uses but whose intervals come from its inputs */
++void test_crash_recovery_clock_covers_range_deletes_a_merge_carried(void)
++{
++    (void)remove_directory(CR_DIR);
++    cr_run_whole_phase(CR_PHASE_MERGED);
++    cr_require_clock_above_ranges("after a merge and a crash");
++    (void)remove_directory(CR_DIR);
++}
++
+ /* the child half of a round -- run the named phase at the given crash point and never return. an
+  * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
+  * doing nothing at all */
+@@ -475,6 +644,9 @@ static void cr_run_child(const char *phase, uint64_t nth)
+     if (strcmp(phase, CR_PHASE_WAL) == 0) cr_wal_child(dir, nth);
+     if (strcmp(phase, CR_PHASE_COMPACT) == 0) cr_compact_child(dir, nth);
+     if (strcmp(phase, CR_PHASE_OPEN) == 0) cr_open_child(dir);
++    if (strcmp(phase, CR_PHASE_RANGES) == 0) cr_ranges_child(dir, 0);
++    if (strcmp(phase, CR_PHASE_MERGED) == 0) cr_ranges_child(dir, 1);
++    if (strcmp(phase, CR_PHASE_REOPEN) == 0) cr_reopen_child(dir);
+     _exit(2);
+ }
+ 
+@@ -493,6 +665,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_crash_recovery_torn_flush, tests_passed);
+     RUN_TEST(test_crash_recovery_torn_wal_append, tests_passed);
+     RUN_TEST(test_crash_recovery_torn_compaction, tests_passed);
++    RUN_TEST(test_crash_recovery_clock_covers_flushed_range_deletes, tests_passed);
++    RUN_TEST(test_crash_recovery_clock_covers_range_deletes_across_crashes, tests_passed);
++    RUN_TEST(test_crash_recovery_clock_covers_range_deletes_a_merge_carried, tests_passed);
+     RUN_TEST(test_open_refused_across_processes_after_a_same_process_refusal, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 5f6b0d1..bfb6753 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -107,6 +107,8 @@ static int tests_failed = 0;
+ #define ENGINE_TEST_IDLE_TICKS         80
+ #define ENGINE_TEST_IDLE_STALL_US      100000
+ #define ENGINE_TEST_WAL_PIN_ROUNDS     6
++/* range deletes committed last, so the newest sequences a database holds belong to no key */
++#define ENGINE_TEST_CLOCK_RANGE_DELETES 20
+ /* the generation holding the prepare, the active one, and one for the rotation in flight */
+ #define ENGINE_TEST_WAL_PIN_ALLOWED 3
+ 
+@@ -1807,6 +1809,64 @@ static void engine_put(tidesdb_t *db, tidesdb_column_family_t *cf, int i)
+     tidesdb_txn_free(t);
+ }
+ 
++/* a rebuild has the tables alone to resume the clock from, so it has to count the range deletes
++ * they carry: no key records those sequences. the manifest the rebuild writes must count them too,
++ * since the clock it records is what a later open starts from */
++void test_engine_rebuild_resumes_the_clock_above_range_deletes(void)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_with_cf(db_path, &db, &cf);
++    engine_put(db, cf, 1);
++    engine_put(db, cf, 2);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    for (int i = 0; i < ENGINE_TEST_CLOCK_RANGE_DELETES; i++)
++    {
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_delete_range(t, cf, (const uint8_t *)"key00001", 8,
++                                           (const uint8_t *)"key00002", 8),
++                  TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++        tidesdb_txn_free(t);
++    }
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    const uint64_t newest = tidesdb_mvcc_visible_seq(db->clock);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    /* destroy the catalogue, and with it the clock the close recorded */
++    char manifest_path[512];
++    snprintf(manifest_path, sizeof(manifest_path), "%s%sMANIFEST", db_path, PATH_SEPARATOR);
++    FILE *w = tdb_fopen(manifest_path, "wb");
++    ASSERT_TRUE(w != NULL);
++    ASSERT_EQ(fwrite("not a manifest", 1, 14, w), (size_t)14);
++    fclose(w);
++
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_TRUE(tidesdb_mvcc_visible_seq(db->clock) >= newest);
++    ASSERT_TRUE(atomic_load(&db->manifest->sequence) >= newest);
++
++    tidesdb_column_family_t *rebuilt = tidesdb_get_column_family(db, "cf_0000000000");
++    ASSERT_TRUE(rebuilt != NULL);
++    engine_assert_committed(db, rebuilt, "key00001", NULL);
++    engine_assert_committed(db, rebuilt, "key00002", "val00002");
++
++    /* a write acknowledged now is above every interval, so nothing hides it later */
++    engine_put(db, rebuilt, 1);
++    for (int i = 0; i < 2 * ENGINE_TEST_CLOCK_RANGE_DELETES; i++) engine_put(db, rebuilt, 3);
++    engine_assert_committed(db, rebuilt, "key00001", "val00001");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    rebuilt = tidesdb_get_column_family(db, "cf_0000000000");
++    engine_assert_committed(db, rebuilt, "key00001", "val00001");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
+ /* read a key back and require it present with a value of exactly want_len bytes */
+ static void engine_assert_present_with_len(tidesdb_t *db, tidesdb_column_family_t *cf,
+                                            const char *key, size_t want_len)
+@@ -8048,6 +8108,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_klog_encoding_stats_are_per_pipeline, tests_passed);
+     RUN_TEST(test_engine_wal_descriptor_accounting_balances, tests_passed);
+     RUN_TEST(test_engine_rebuilds_catalogue_from_sstables, tests_passed);
++    RUN_TEST(test_engine_rebuild_resumes_the_clock_above_range_deletes, tests_passed);
+     RUN_TEST(test_engine_txn_timeout_expires, tests_passed);
+     RUN_TEST(test_engine_txn_timeout_config_default, tests_passed);
+     RUN_TEST(test_engine_cf_id_not_reused_after_drop_reopen, tests_passed);
+diff --git a/test/range_tombstone__tests.c b/test/range_tombstone__tests.c
+index 0eae334..842d9a8 100644
+--- a/test/range_tombstone__tests.c
++++ b/test/range_tombstone__tests.c
+@@ -504,6 +504,28 @@ void test_range_tombstone_clone_is_independent(void)
+     range_tombstone_set_free(set);
+ }
+ 
++/* the highest sequence of the whole set, wherever its fragment sits and however many a fragment
++ * holds, and zero for a set that holds nothing */
++void test_range_tombstone_max_seq_is_the_highest_anywhere(void)
++{
++    ASSERT_EQ(range_tombstone_set_max_seq(NULL), 0u);
++    range_tombstone_set_t *set = range_tombstone_set_new();
++    ASSERT_TRUE(set != NULL);
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 0u);
++
++    add_interval(set, "m", "p", 10);
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 10u);
++    add_interval(set, "a", "c", 30); /* the first fragment */
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 30u);
++    add_interval(set, "x", "z", 40); /* the last */
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 40u);
++    add_interval(set, "a", "z", 35); /* below the highest, laid over every one of them */
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 40u);
++    add_interval(set, "n", "o", 50);
++    ASSERT_EQ(range_tombstone_set_max_seq(set), 50u);
++    range_tombstone_set_free(set);
++}
++
+ void test_range_tombstone_clone_of_an_empty_set_is_empty(void)
+ {
+     range_tombstone_set_t *set = range_tombstone_set_new();
+@@ -918,6 +940,7 @@ int main(void)
+     RUN_TEST(test_range_tombstone_empty_interval_is_refused, tests_passed);
+     RUN_TEST(test_range_tombstone_null_arguments_are_refused, tests_passed);
+     RUN_TEST(test_range_tombstone_clone_is_independent, tests_passed);
++    RUN_TEST(test_range_tombstone_max_seq_is_the_highest_anywhere, tests_passed);
+     RUN_TEST(test_range_tombstone_clone_of_an_empty_set_is_empty, tests_passed);
+     RUN_TEST(test_range_tombstone_covering_fragment_carries_every_sequence, tests_passed);
+     RUN_TEST(test_range_tombstone_append_fragment_builds_a_set, tests_passed);
+diff --git a/test/sstable__tests.c b/test/sstable__tests.c
+index f2f1eaa..a984dbb 100644
+--- a/test/sstable__tests.c
++++ b/test/sstable__tests.c
+@@ -470,6 +470,7 @@ void test_builder_roundtrip(void)
+     ASSERT_EQ(sst->distinct_key_count, (uint64_t)TEST_SSTABLE_KEY_COUNT);
+     ASSERT_EQ(sst->tombstone_count, 0u);
+     ASSERT_EQ(sst->max_seq, (uint64_t)TEST_SSTABLE_KEY_COUNT);
++    ASSERT_EQ(sst->newest_seq, sst->max_seq); /* no intervals, so the keys answer alone */
+     ASSERT_EQ(sst->min_key_size, 5u);
+     ASSERT_TRUE(memcmp(sst->min_key, "key00", 5) == 0);
+     ASSERT_TRUE(memcmp(sst->max_key, "key09", 5) == 0);
+@@ -537,7 +538,7 @@ void test_builder_carries_its_range_tombstones(void)
+     ASSERT_TRUE(set != NULL);
+     ASSERT_EQ(range_tombstone_set_add(set, (const uint8_t *)"b", 1, (const uint8_t *)"f", 1, 45),
+               TDB_SUCCESS);
+-    ASSERT_EQ(range_tombstone_set_add(set, (const uint8_t *)"m", 1, NULL, RT_UNBOUNDED_ABOVE, 61),
++    ASSERT_EQ(range_tombstone_set_add(set, (const uint8_t *)"m", 1, NULL, RT_UNBOUNDED_ABOVE, 91),
+               TDB_SUCCESS);
+ 
+     sstable_builder_config_t config;
+@@ -561,6 +562,9 @@ void test_builder_carries_its_range_tombstones(void)
+     const uint32_t sst_size = sst->range_del_size;
+     ASSERT_TRUE(sst->range_tombstones != NULL);
+     ASSERT_EQ((int)range_tombstone_set_count(sst->range_tombstones), 2);
++    /* the recorded figure stays the keys' own, and the handle answers for the intervals as well */
++    ASSERT_EQ(sst->max_seq, 70u);
++    ASSERT_EQ(sst->newest_seq, 91u);
+     range_tombstone_set_free(set);
+     sstable_close(sst);
+ 
+@@ -574,6 +578,8 @@ void test_builder_carries_its_range_tombstones(void)
+     ASSERT_EQ(reopened->range_del_size, sst_size);
+     ASSERT_TRUE(reopened->range_tombstones != NULL);
+     ASSERT_EQ((int)range_tombstone_set_count(reopened->range_tombstones), 2);
++    ASSERT_EQ(reopened->max_seq, 70u);
++    ASSERT_EQ(reopened->newest_seq, 91u);
+ 
+     uint64_t seq = 0;
+     ASSERT_EQ(range_tombstone_max_covering(reopened->range_tombstones, (const uint8_t *)"cc", 2,
+@@ -583,7 +589,7 @@ void test_builder_carries_its_range_tombstones(void)
+     ASSERT_EQ(range_tombstone_max_covering(reopened->range_tombstones, (const uint8_t *)"zz", 2,
+                                            UINT64_MAX, &seq),
+               1);
+-    ASSERT_EQ((int)seq, 61);
++    ASSERT_EQ((int)seq, 91);
+     /* and a key outside every interval is covered by none */
+     ASSERT_EQ(range_tombstone_max_covering(reopened->range_tombstones, (const uint8_t *)"a", 1,
+                                            UINT64_MAX, &seq),
