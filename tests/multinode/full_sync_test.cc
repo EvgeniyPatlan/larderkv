@@ -132,7 +132,8 @@ TEST(FullSync, ReplicaKill9DuringLoadNeverServesAPartialKeyspace) {
 // Crash point 3: the end txn committed but the master never saw an ACK. The snapshot (one chunk) fits in
 // the socket buffers, so the master has written all of it, LOADEND included, long before the replica's
 // key-load-delay lets it commit the chunk; the master is frozen before that, so the replica's first ACK
-// stays unread. The restart serves the complete keyspace and continues from S + 1.
+// stays unread. The restart serves the complete keyspace and continues from S + 1. The replica runs with
+// sync-mode interval: under TestServer's default, none, a commit can still be in process memory at the kill.
 TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   constexpr int kSmall = 3000;  // one chunk of about 60 KB: 3000 keys x 2 ms of key-load-delay = 6 s
   TestServer m(LARDERKV_SERVER_BIN);
@@ -141,7 +142,8 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   if (HasFatalFailure()) return;
   const std::string digest = Digest(*mc);
   TempDir dir("larderkv-l5-end");
-  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "2000"}, .dir = dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval"}, .dir = dir.str()});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   Follow(r, m);

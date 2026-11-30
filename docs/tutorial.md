@@ -190,7 +190,7 @@ This is the strongest part of the demo. Redis keeps its data in RAM. LarderKV wr
    redis-cli -p 6666 DBSIZE
    ```
 
-> **Talking point:** `full` fsyncs every acknowledged write. The default, `interval`, fsyncs once a second and can lose up to the last second of writes. `none` leaves flushing to the OS. A crash test suite in CI kill -9s the server and checks that no acknowledged write is lost.
+> **Talking point:** `full` fsyncs every acknowledged write. The default, `interval`, fsyncs once a second and can lose up to the last second of writes. `none` never fsyncs and can lose acknowledged writes even when only the server process crashes. A crash test suite in CI kill -9s the server under `interval` and `full` and checks that no acknowledged write is lost.
 
 ### Act 4: replication
 
@@ -366,11 +366,11 @@ What follows from this layout:
 
 ### Durability
 
-| `sync-mode` | When the WAL is fsynced | What a power loss can lose |
-|---|---|---|
-| `full` | Before every write is acknowledged | Nothing that was acknowledged |
-| `interval` (default) | Every `sync-interval-us` (1 s) | Up to that interval of writes |
-| `none` | When the OS decides | Whatever the OS had not flushed |
+| `sync-mode` | When the WAL is fsynced | What a server crash or `kill -9` can lose | What a power loss can lose |
+|---|---|---|---|
+| `full` | Before every write is acknowledged | Nothing that was acknowledged | Nothing that was acknowledged |
+| `interval` (default) | Every `sync-interval-us` (1 s) | Nothing that was acknowledged | Up to that interval of writes |
+| `none` | When the OS decides | The last acknowledged writes, whose log records were still in process memory | Those, and whatever the OS had not flushed |
 
 Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup.
 
