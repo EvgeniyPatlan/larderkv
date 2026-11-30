@@ -1,0 +1,1000 @@
+diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index b4370dc..383edaa 100644
+--- a/src/io/block_manager.h
++++ b/src/io/block_manager.h
+@@ -549,6 +549,20 @@ int block_manager_cursor_skip_corrupt(block_manager_cursor_t *cursor);
+  */
+ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor);
+ 
++/**
++ * block_manager_find_valid_block
++ * scans forward for the first whole block frame whose checksum holds, whatever the bytes at from
++ * hold. it repositions nothing and passes over damage block_manager_cursor_resync_past_hole refuses
++ * to, so it answers only whether an append-only log goes on past a block that would not read -- a
++ * torn tail is the last thing in one -- and never decides that reading on is safe.
++ * @param bm the block manager
++ * @param from the file offset to scan from; a block found starts at or after it
++ * @param out_offset receives the offset of the block found, meaningful only on 0
++ * @return 0 when a valid block was found, 1 when there is none before end of file, -1 when part of
++ *         the file could not be read, so that neither is known
++ */
++int block_manager_find_valid_block(const block_manager_t *bm, uint64_t from, uint64_t *out_offset);
++
+ /**
+  * block_manager_truncate
+  * truncates a block manager to 0 removing all blocks
+diff --git a/src/io/block_manager_cursor.c b/src/io/block_manager_cursor.c
+index 5447ff1..7f5c78a 100644
+--- a/src/io/block_manager_cursor.c
++++ b/src/io/block_manager_cursor.c
+@@ -264,21 +264,21 @@ static block_manager_block_t *block_manager_read_block_at_offset(block_manager_t
+     return block;
+ }
+ 
+-int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
++/**
++ * bm_scan_for_valid_block
++ * scan forward for the first whole block frame whose checksum holds, whatever the bytes at from
++ * look like
++ * @param bm the block manager
++ * @param from the file offset the scan starts at, which the block it finds starts at or after
++ * @param out_offset receives the offset of the block found
++ * @param out_unread set to 1 when bytes the scan needed could not be read or held, left alone
++ *                   otherwise. it says the scan saw less than the file, not that it found nothing
++ * @return 0 when a block was found, -1 otherwise
++ */
++static int bm_scan_for_valid_block(const block_manager_t *bm, const uint64_t from,
++                                   uint64_t *out_offset, int *out_unread)
+ {
+-    if (!cursor) return -1;
+-
+-    /* a reservation hole reads back as a zero size field. a nonzero size is either a real block or
+-     * genuine corruption block_manager_cursor_skip_corrupt already stopped on, so leave it alone.
+-     */
+-    uint32_t hole_size;
+-    if (bm_read_size_field(cursor->bm->fd, cursor->current_pos, &hole_size) !=
+-        BLOCK_MANAGER_SIZE_FIELD_SIZE)
+-        return -1;
+-    if (hole_size != 0) return -1;
+-
+-    const uint64_t extent =
+-        atomic_load_explicit(&cursor->bm->current_file_size, memory_order_acquire);
++    const uint64_t extent = atomic_load_explicit(&bm->current_file_size, memory_order_acquire);
+ 
+     unsigned char magic[BLOCK_MANAGER_FOOTER_MAGIC_SIZE];
+     encode_uint32_le_compat(magic, BLOCK_MANAGER_FOOTER_MAGIC);
+@@ -297,13 +297,14 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+      * every candidate is validated by re-reading the framed block, so a magic-shaped byte run in a
+      * value cannot fool the resync, and a zero region holds no magic and resolves to end of data.
+      */
+-    uint64_t pos = cursor->current_pos;
++    uint64_t pos = from;
+     while (pos + BLOCK_MANAGER_FOOTER_SIZE <= extent)
+     {
+         size_t want = BM_RESYNC_CHUNK;
+         if ((uint64_t)want > extent - pos) want = (size_t)(extent - pos);
+ 
+-        const ssize_t got = pread(cursor->bm->fd, buf, want, (off_t)pos);
++        const ssize_t got = pread(bm->fd, buf, want, (off_t)pos);
++        if (got < 0) *out_unread = 1;
+         if (got < (ssize_t)BLOCK_MANAGER_FOOTER_MAGIC_SIZE) break;
+ 
+         for (ssize_t i = 0; i + (ssize_t)BLOCK_MANAGER_FOOTER_MAGIC_SIZE <= got; i++)
+@@ -315,9 +316,10 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+             if (abs_magic < BLOCK_MANAGER_SIZE_FIELD_SIZE) continue;
+ 
+             uint32_t fsize;
+-            if (bm_read_size_field(cursor->bm->fd, abs_magic - BLOCK_MANAGER_SIZE_FIELD_SIZE,
+-                                   &fsize) != BLOCK_MANAGER_SIZE_FIELD_SIZE)
+-                continue;
++            const ssize_t nread =
++                bm_read_size_field(bm->fd, abs_magic - BLOCK_MANAGER_SIZE_FIELD_SIZE, &fsize);
++            if (nread < 0) *out_unread = 1;
++            if (nread != BLOCK_MANAGER_SIZE_FIELD_SIZE) continue;
+             if (fsize == 0) continue;
+ 
+             const uint64_t frame =
+@@ -325,19 +327,24 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+             const uint64_t magic_end = abs_magic + BLOCK_MANAGER_FOOTER_MAGIC_SIZE;
+             if (magic_end < frame) continue;
+             const uint64_t block_start = magic_end - frame;
+-            if (block_start < cursor->current_pos) continue;
+-
+-            /* validate the whole frame by re-reading it -- the checksum inside bm_read_block_tls is
+-             * the gate that rejects a false-positive magic */
+-            uint32_t validated_size = 0;
+-            if (bm_read_block_tls(cursor->bm->fd, block_start, extent, 0, &validated_size) &&
+-                validated_size == fsize)
+-            {
+-                cursor->current_pos = block_start;
+-                cursor->current_block_size = 0;
+-                cursor->block_size_valid = 0;
+-                return 0;
+-            }
++            if (block_start < from) continue;
++
++            /* validate the whole frame by re-reading it -- the checksum is the gate that rejects a
++             * false-positive magic. it is read here rather than through bm_read_block_tls because
++             * that answers a block it could not read as it does one that is damaged */
++            const size_t need = BLOCK_MANAGER_BLOCK_HEADER_SIZE + (size_t)fsize;
++            uint8_t *framed = bm_get_read_buf(need);
++            const ssize_t held = framed ? pread(bm->fd, framed, need, (off_t)block_start) : -1;
++            if (held < 0) *out_unread = 1;
++            if (held != (ssize_t)need) continue;
++            if (decode_uint32_le_compat(framed) != fsize) continue;
++            if (verify_checksum(framed + BLOCK_MANAGER_BLOCK_HEADER_SIZE, fsize,
++                                decode_uint32_le_compat(framed + BLOCK_MANAGER_SIZE_FIELD_SIZE)) !=
++                0)
++                continue;
++
++            *out_offset = block_start;
++            return 0;
+         }
+ 
+         if ((uint64_t)got < want) break; /* short read means end of file reached */
+@@ -347,6 +354,40 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+     return -1;
+ }
+ 
++int block_manager_find_valid_block(const block_manager_t *bm, const uint64_t from,
++                                   uint64_t *out_offset)
++{
++    if (!bm || !out_offset) return -1;
++
++    int unread = 0;
++    const int found = bm_scan_for_valid_block(bm, from, out_offset, &unread) == 0;
++    if (unread) return -1;
++    return found ? 0 : 1;
++}
++
++int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
++{
++    if (!cursor) return -1;
++
++    /* a reservation hole reads back as a zero size field. a nonzero size is either a real block or
++     * genuine corruption block_manager_cursor_skip_corrupt already stopped on, so leave it alone.
++     */
++    uint32_t hole_size;
++    if (bm_read_size_field(cursor->bm->fd, cursor->current_pos, &hole_size) !=
++        BLOCK_MANAGER_SIZE_FIELD_SIZE)
++        return -1;
++    if (hole_size != 0) return -1;
++
++    uint64_t next = 0;
++    int unread = 0;
++    if (bm_scan_for_valid_block(cursor->bm, cursor->current_pos, &next, &unread) != 0) return -1;
++
++    cursor->current_pos = next;
++    cursor->current_block_size = 0;
++    cursor->block_size_valid = 0;
++    return 0;
++}
++
+ block_manager_block_t *block_manager_cursor_read(block_manager_cursor_t *cursor)
+ {
+     if (!cursor) return NULL;
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index e57c054..5079fa7 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -17,56 +17,103 @@
+ #define MANIFEST_TMP_EXT     ".tmp."
+ #define MANIFEST_TMP_EXT_LEN (sizeof(MANIFEST_TMP_EXT) - 1)
+ 
++/**
++ * how a replay of the log ended
++ * CLEAN   every block read, or everything after the last one that did is a torn tail
++ * DAMAGED a block that would not read or decode, with valid blocks after it or a whole frame around
++ *         it, so the set is the prefix before it
++ * UNREAD  the bytes could not be read or held at all, which says nothing about what they are
++ */
++typedef enum
++{
++    MANIFEST_REPLAY_CLEAN = 0,
++    MANIFEST_REPLAY_DAMAGED,
++    MANIFEST_REPLAY_UNREAD
++} manifest_replay_result_t;
++
++/**
++ * manifest_classify_unreadable
++ * tell a torn tail from damage at a block the replay could not read. an append-only log never
++ * writes past a torn tail, so any valid block after this one makes it damage. the size field is not
++ * asked where the next block would be, since a damaged byte may be in it
++ * @param cursor the cursor at the block that would not read, moved by the call
++ * @return how the replay ended
++ */
++static manifest_replay_result_t manifest_classify_unreadable(block_manager_cursor_t *cursor)
++{
++    const uint64_t at = cursor->current_pos;
++    uint64_t valid_at = 0;
++    const int found = block_manager_find_valid_block(cursor->bm, at, &valid_at);
++    if (found < 0) return MANIFEST_REPLAY_UNREAD;
++    /* a block that is valid after all was not read for want of something other than its bytes */
++    if (found == 0) return valid_at == at ? MANIFEST_REPLAY_UNREAD : MANIFEST_REPLAY_DAMAGED;
++
++    /* the scan knows a block by its footer, which reading forward does not need, so a last block
++     * whose footer is damaged too is looked for where the size field puts it */
++    while (block_manager_cursor_skip_corrupt(cursor) == 0)
++    {
++        block_manager_block_t *block = block_manager_cursor_read(cursor);
++        if (!block) continue;
++        block_manager_block_free(block);
++        return MANIFEST_REPLAY_DAMAGED;
++    }
++    return MANIFEST_REPLAY_CLEAN;
++}
++
+ /**
+  * manifest_replay_locked
+  * replay every committed block in the open log into the in-memory set. a torn tail (a crash mid
+- * append leaves the last block unreadable) is skipped so the last durable commit wins, but a
++ * append leaves the last block unreadable) is dropped so the last durable commit wins, but a
+  * corrupt block that is followed by valid blocks is genuine mid-file corruption -- an append-only
+  * log never writes past a torn tail -- so it fails loud rather than silently dropping entries. a
+  * batch payload that will not decode under a valid block frame is corruption too
+  * @param manifest the manifest whose open log is replayed
+- * @return 0 on a clean replay, -1 on mid-file corruption (the caller must refuse to open)
++ * @param out_end receives the offset one past the last block replayed
++ * @return how the replay ended. only a clean one left the whole set behind it
+  */
+-static int manifest_replay_locked(tidesdb_manifest_t *manifest)
++static manifest_replay_result_t manifest_replay_locked(tidesdb_manifest_t *manifest,
++                                                       uint64_t *out_end)
+ {
+-    block_manager_cursor_t *cursor = NULL;
+-    if (block_manager_cursor_init(&cursor, manifest->bm) != 0) return 0;
++    block_manager_cursor_t cursor;
++    *out_end = BLOCK_MANAGER_HEADER_SIZE;
++    if (block_manager_cursor_init_stack(&cursor, manifest->bm) != 0) return MANIFEST_REPLAY_UNREAD;
++
++    uint64_t size = 0;
++    if (block_manager_get_size(manifest->bm, &size) != 0) return MANIFEST_REPLAY_UNREAD;
+ 
+-    int rc = 0;
+-    int skipped = 0; /* set on a skipped unreadable block; a later valid block means mid-file rot */
+-    if (block_manager_cursor_goto_first(cursor) == 0)
++    while (cursor.current_pos < size)
+     {
+-        while (1)
+-        {
+-            block_manager_block_t *block = block_manager_cursor_read(cursor);
+-            if (!block)
+-            {
+-                if (block_manager_cursor_skip_corrupt(cursor) == 0)
+-                {
+-                    skipped = 1;
+-                    continue;
+-                }
+-                if (block_manager_cursor_resync_past_hole(cursor) == 0)
+-                {
+-                    skipped = 1;
+-                    continue;
+-                }
+-                break; /* nothing valid follows -- torn tail, tolerated */
+-            }
+-            if (skipped || manifest_apply_batch(manifest, (const uint8_t *)block->data,
+-                                                (size_t)block->size) != 0)
+-            {
+-                block_manager_block_free(block);
+-                rc = -1;
+-                break;
+-            }
+-            block_manager_block_free(block);
+-            if (block_manager_cursor_next(cursor) != 0) break;
+-        }
++        block_manager_block_t *block = block_manager_cursor_read(&cursor);
++        if (!block) return manifest_classify_unreadable(&cursor);
++
++        const int applied =
++            manifest_apply_batch(manifest, (const uint8_t *)block->data, (size_t)block->size);
++        block_manager_block_free(block);
++        if (applied != 0) return MANIFEST_REPLAY_DAMAGED;
++        if (block_manager_cursor_next(&cursor) != 0) return MANIFEST_REPLAY_UNREAD;
++        *out_end = cursor.current_pos;
+     }
++    return MANIFEST_REPLAY_CLEAN;
++}
+ 
+-    block_manager_cursor_free(cursor);
+-    return rc;
++/**
++ * manifest_cut_torn_tail
++ * take a tolerated tail off the log, so the next commit is appended where the replay ended. left in
++ * place it would stand between valid blocks, and the next open could only read it as damage, or
++ * lose what follows it. a tail that cannot be cut makes the next commit a snapshot instead, which
++ * leaves it behind with the rest of the old log
++ * @param manifest the manifest whose log was replayed, before anyone else has a handle
++ * @param end the offset one past the last block replayed
++ */
++static void manifest_cut_torn_tail(tidesdb_manifest_t *manifest, const uint64_t end)
++{
++    uint64_t size = 0;
++    if (block_manager_get_size(manifest->bm, &size) != 0 || size <= end) return;
++
++    TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest %s ends in a torn append, dropping %llu bytes of it",
++                  manifest->path[0] ? manifest->path : "(unknown)",
++                  (unsigned long long)(size - end));
++    if (block_manager_truncate_to(manifest->bm, end) != 0) manifest->needs_snapshot = 1;
+ }
+ 
+ /**
+@@ -471,13 +518,21 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+         return NULL;
+     }
+ 
+-    const int replay_rc = manifest_replay_locked(manifest);
+-    if (manifest_pending_reset(manifest) != 0)
++    uint64_t replayed_end = 0;
++    const manifest_replay_result_t replay = manifest_replay_locked(manifest, &replayed_end);
++    /* a log that could not be read is left as it is for an open that can. dropping the blocks it
++     * hid would have the caller sweep what they name, and healing would rewrite a log that may well
++     * be whole */
++    if (replay == MANIFEST_REPLAY_UNREAD || manifest_pending_reset(manifest) != 0)
+     {
++        if (replay == MANIFEST_REPLAY_UNREAD)
++            TDB_DEBUG_LOG(TDB_LOG_ERROR, "manifest %s could not be read, refusing to open it",
++                          manifest->path[0] ? manifest->path : "(unknown)");
+         tidesdb_manifest_close(manifest);
+         return NULL;
+     }
+-    if (replay_rc != 0)
++    if (replay == MANIFEST_REPLAY_CLEAN) manifest_cut_torn_tail(manifest, replayed_end);
++    if (replay == MANIFEST_REPLAY_DAMAGED)
+     {
+         /* mid-file corruption -- self-heal rather than refuse. the sstable files on disk are the
+          * ground truth and recovery reloads them, so keep the replayed prefix and rewrite
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 9e03c31..02d8b54 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -426,6 +426,61 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+     free(group);
+ }
+ 
++#define AF_OPEN_PATH   "." PATH_SEPARATOR "af_open_manifest"
++#define AF_OPEN_TABLES 5
++
++/* an open refused memory while it reads the log back either fails or names everything the log
++ * names. one that opened short of it would have the sweep after it unlink the tables it missed, and
++ * one that took the block it had no room for as a torn tail would cut the log there */
++void test_alloc_failure_in_a_manifest_open_drops_nothing(void)
++{
++    uint64_t reach = 0;
++    int refused = 0;
++    for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
++    {
++        alloc_fault_arm(0);
++        remove(AF_OPEN_PATH);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(AF_OPEN_PATH);
++        ASSERT_TRUE(m != NULL);
++        for (int i = 0; i < AF_OPEN_TABLES; i++)
++        {
++            ASSERT_EQ(tidesdb_manifest_add_sstable(m, 1, 1, (uint64_t)i + 1, 10, 4096,
++                                                   MANIFEST_NO_PARTITION),
++                      0);
++            ASSERT_EQ(tidesdb_manifest_commit(m, AF_OPEN_PATH, 0), 0);
++        }
++        tidesdb_manifest_close(m);
++
++        alloc_fault_arm(nth);
++        m = tidesdb_manifest_open(AF_OPEN_PATH);
++        if (nth == 0)
++        {
++            reach = alloc_fault_count();
++            ASSERT_TRUE(m != NULL);
++        }
++        alloc_fault_arm(0);
++        if (m)
++        {
++            if (m->num_entries != AF_OPEN_TABLES && !tidesdb_manifest_self_healed(m))
++                fprintf(stderr, "refusing allocation %llu opened %d of %d tables\n",
++                        (unsigned long long)nth, m->num_entries, AF_OPEN_TABLES);
++            ASSERT_TRUE(m->num_entries == AF_OPEN_TABLES || tidesdb_manifest_self_healed(m));
++            tidesdb_manifest_close(m);
++            continue;
++        }
++        refused++;
++        m = tidesdb_manifest_open(AF_OPEN_PATH);
++        ASSERT_TRUE(m != NULL);
++        ASSERT_EQ(tidesdb_manifest_self_healed(m), 0);
++        ASSERT_EQ(m->num_entries, AF_OPEN_TABLES);
++        tidesdb_manifest_close(m);
++    }
++    printf("manifest open sweep: an open makes %llu allocations, %d refusal(s) failed it\n",
++           (unsigned long long)reach, refused);
++    ASSERT_TRUE(refused > 0);
++    remove(AF_OPEN_PATH);
++}
++
+ #define AF_OWED_PATH "." PATH_SEPARATOR "af_owed_manifest"
+ 
+ /* a commit whose block allocation is refused drops the shared pending batch, other jobs' groups in
+@@ -695,6 +750,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_through_a_compaction_keeps_every_commit, tests_passed);
+     RUN_TEST(test_alloc_failure_leaves_a_range_tombstone_set_intact, tests_passed);
+     RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_manifest_open_drops_nothing, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
+diff --git a/test/block_manager_cursor__tests.c b/test/block_manager_cursor__tests.c
+index 21cf630..5c1688c 100644
+--- a/test/block_manager_cursor__tests.c
++++ b/test/block_manager_cursor__tests.c
+@@ -808,6 +808,66 @@ void test_cursor_resync_refuses_data_corruption(void)
+     (void)remove(test_file);
+ }
+ 
++/* the scan answers whether the file goes on past a block that will not read, so it looks past the
++ * damage resync refuses and past a size field that lies, and repositions nothing */
++void test_find_valid_block(void)
++{
++    const char *test_file = "test_find_valid_block.db";
++    (void)remove(test_file);
++
++    block_manager_t *bm = NULL;
++    ASSERT_TRUE(block_manager_open(&bm, test_file, BLOCK_MANAGER_SYNC_NONE) == 0);
++    const char *payload = "a_block_of_the_log";
++    const uint32_t size = (uint32_t)(strlen(payload) + 1);
++    const int64_t first = block_manager_write_raw(bm, payload, size);
++    const int64_t second = block_manager_write_raw(bm, payload, size);
++    ASSERT_TRUE(first >= 0 && second > first);
++    uint64_t end = 0;
++    ASSERT_EQ(block_manager_get_size(bm, &end), 0);
++
++    uint64_t at = 0;
++    ASSERT_EQ(block_manager_find_valid_block(NULL, 0, &at), -1);
++    ASSERT_EQ(block_manager_find_valid_block(bm, 0, NULL), -1);
++    ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)first, &at), 0);
++    ASSERT_EQ(at, (uint64_t)first);
++    ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)first + 1, &at), 0);
++    ASSERT_EQ(at, (uint64_t)second);
++    ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)second + 1, &at), 1);
++    ASSERT_EQ(block_manager_find_valid_block(bm, end, &at), 1);
++
++    /* each byte the checksum covers or guards, damaged in turn: the block after it is found */
++    for (uint32_t i = 0; i < BLOCK_MANAGER_BLOCK_HEADER_SIZE + size; i++)
++    {
++        uint8_t byte_val;
++        ASSERT_TRUE(pread(bm->fd, &byte_val, 1, (off_t)first + (off_t)i) == 1);
++        const uint8_t damaged = (uint8_t)(byte_val ^ 0xFFU);
++        ASSERT_TRUE(pwrite(bm->fd, &damaged, 1, (off_t)first + (off_t)i) == 1);
++        ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)first, &at), 0);
++        ASSERT_EQ(at, (uint64_t)second);
++        ASSERT_TRUE(pwrite(bm->fd, &byte_val, 1, (off_t)first + (off_t)i) == 1);
++    }
++
++    /* a block that is all there but damaged is not a valid one */
++    const uint8_t zero = 0;
++    ASSERT_TRUE(pwrite(bm->fd, &zero, 1, (off_t)second + BLOCK_MANAGER_BLOCK_HEADER_SIZE) == 1);
++    ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)first + 1, &at), 1);
++
++#ifndef _WIN32
++    /* a file that cannot be read holds neither answer */
++    const int saved = dup(bm->fd);
++    const int unreadable = open("/dev/null", O_WRONLY);
++    ASSERT_TRUE(saved >= 0 && unreadable >= 0);
++    ASSERT_TRUE(dup2(unreadable, bm->fd) >= 0);
++    ASSERT_EQ(block_manager_find_valid_block(bm, (uint64_t)first, &at), -1);
++    ASSERT_TRUE(dup2(saved, bm->fd) >= 0);
++    (void)close(saved);
++    (void)close(unreadable);
++#endif
++
++    ASSERT_TRUE(block_manager_close(bm) == 0);
++    (void)remove(test_file);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -826,6 +886,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_cursor_skip_corrupt_partial_write, tests_passed);
+     RUN_TEST(test_cursor_skip_corrupt_refuses_data_corruption, tests_passed);
+     RUN_TEST(test_cursor_resync_past_hole, tests_passed);
++    RUN_TEST(test_find_valid_block, tests_passed);
+     RUN_TEST(test_cursor_resync_refuses_data_corruption, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 5f6b0d1..a11bf44 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -3528,6 +3528,177 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
++/* tables flushed under the manifest a test goes on to damage, and the first key written after */
++#define ENGINE_TEST_DAMAGE_TABLES   3 /* few enough that no compaction merges them */
++#define ENGINE_TEST_DAMAGE_LATE_KEY 100
++
++#define ENGINE_TEST_LOG_MAX       8192
++#define ENGINE_TEST_LOG_BLOCKS    32
++#define ENGINE_TEST_MANIFEST_PATH ENGINE_TEST_DB_DIR PATH_SEPARATOR "MANIFEST"
++#define ENGINE_TEST_MASK          0xff
++#define ENGINE_TEST_HEALED_NAME   "cf_0000000000" /* what a rebuild names the first family */
++
++/* the manifest's bytes and where its blocks start, read without the library */
++typedef struct
++{
++    unsigned char bytes[ENGINE_TEST_LOG_MAX];
++    size_t len;
++    size_t at[ENGINE_TEST_LOG_BLOCKS + 1];
++    int blocks;
++} engine_manifest_image_t;
++
++static void engine_manifest_write(const unsigned char *bytes, const size_t len)
++{
++    FILE *f = fopen(ENGINE_TEST_MANIFEST_PATH, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(bytes, 1, len, f), len);
++    ASSERT_EQ(fclose(f), 0);
++}
++
++static void engine_manifest_read(engine_manifest_image_t *image)
++{
++    FILE *f = fopen(ENGINE_TEST_MANIFEST_PATH, "rb");
++    ASSERT_TRUE(f != NULL);
++    image->len = fread(image->bytes, 1, sizeof(image->bytes), f);
++    ASSERT_EQ(fclose(f), 0);
++    ASSERT_TRUE(image->len < sizeof(image->bytes));
++    image->blocks = 0;
++    size_t at = BLOCK_MANAGER_HEADER_SIZE;
++    while (at < image->len)
++    {
++        ASSERT_TRUE(image->blocks < ENGINE_TEST_LOG_BLOCKS);
++        image->at[image->blocks++] = at;
++        at += (size_t)block_manager_framed_size(decode_uint32_le_compat(image->bytes + at));
++    }
++    ASSERT_EQ(at, image->len);
++    image->at[image->blocks] = at;
++}
++
++/* tables flushed one at a time, with no log left that still holds their keys, and the manifest the
++ * clean close left */
++static void engine_make_flushed_database(char *db_path, engine_manifest_image_t *image)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_with_cf(db_path, &db, &cf);
++    for (int i = 0; i < ENGINE_TEST_DAMAGE_TABLES; i++)
++    {
++        engine_put(db, cf, i);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_DAMAGE_TABLES);
++    engine_manifest_read(image);
++    ASSERT_TRUE(image->blocks >= ENGINE_TEST_DAMAGE_TABLES + 1);
++}
++
++/* open, and require every key in [first, first + count) of the family under one of its two names */
++static void engine_require_keys(char *db_path, const char *name, const char *healed_name,
++                                const int first, const int count)
++{
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, name);
++    if (!cf && healed_name) cf = tidesdb_get_column_family(db, healed_name);
++    ASSERT_TRUE(cf != NULL);
++    for (int i = first; i < first + count; i++)
++    {
++        char key[16], val[16];
++        snprintf(key, sizeof(key), "key%05d", i);
++        snprintf(val, sizeof(val), "val%05d", i);
++        engine_assert_committed(db, cf, key, val);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++}
++
++/* one damaged byte in each field of a block that valid blocks follow. every table the manifest
++ * named stays on disk and reads back, at the open that meets the damage and at the one after it */
++void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_manifest_image_t image;
++    engine_make_flushed_database(db_path, &image);
++    const int damaged[] = {0, 1, image.blocks - 2};
++    const size_t payload = BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++
++    int cases = 0, lost = 0;
++    for (size_t b = 0; b < sizeof(damaged) / sizeof(damaged[0]); b++)
++    {
++        const size_t size = image.at[damaged[b] + 1] - image.at[damaged[b]];
++        /* the low and the high byte of the size, the checksum, the payload, and both halves of the
++         * footer */
++        const size_t fields[] = {
++            0,       BLOCK_MANAGER_SIZE_FIELD_SIZE - 1,    BLOCK_MANAGER_SIZE_FIELD_SIZE,
++            payload, size - BLOCK_MANAGER_FOOTER_SIZE - 1, size - BLOCK_MANAGER_FOOTER_SIZE,
++            size - 1};
++        for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++)
++        {
++            if (cases++ > 0) engine_make_flushed_database(db_path, &image);
++            image.bytes[image.at[damaged[b]] + fields[f]] ^= ENGINE_TEST_MASK;
++            engine_manifest_write(image.bytes, image.len);
++
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            const int kept = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++            if (kept != ENGINE_TEST_DAMAGE_TABLES)
++            {
++                fprintf(stderr, "block %d of %d byte %zu: %d of %d tables kept\n", damaged[b],
++                        image.blocks, fields[f], kept, ENGINE_TEST_DAMAGE_TABLES);
++                lost++;
++                continue;
++            }
++            engine_require_keys(db_path, "kv", ENGINE_TEST_HEALED_NAME, 0,
++                                ENGINE_TEST_DAMAGE_TABLES);
++            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_DAMAGE_TABLES);
++        }
++    }
++    ASSERT_EQ(lost, 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++/* a crash that cut the last append short is recovered without a rebuild, which would rename the
++ * family, and stays recovered once the database has gone on committing: the tables named before the
++ * tail and the ones flushed after it are all there at the open after that */
++void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int survivors = ENGINE_TEST_DAMAGE_TABLES - 1;
++    /* one byte short, half gone, and a whole last block under a checksum that does not hold */
++    for (int tail = 0; tail < 3; tail++)
++    {
++        engine_manifest_image_t image;
++        engine_make_flushed_database(db_path, &image);
++        /* the log as it stood when the last flush committed, before the block the close added */
++        const size_t last = image.at[image.blocks - 2];
++        size_t len = image.at[image.blocks - 1];
++        if (tail == 0) len -= 1;
++        if (tail == 1) len = last + (len - last) / 2;
++        if (tail == 2) image.bytes[last + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^= ENGINE_TEST_MASK;
++        engine_manifest_write(image.bytes, len);
++
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        ASSERT_TRUE(cf != NULL);
++        engine_put(db, cf, ENGINE_TEST_DAMAGE_LATE_KEY);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++        for (int open = 0; open < 2; open++)
++        {
++            engine_require_keys(db_path, "kv", NULL, 0, survivors);
++            engine_require_keys(db_path, "kv", NULL, ENGINE_TEST_DAMAGE_LATE_KEY, 1);
++            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
++        }
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
+ void test_engine_create_completes_under_sustained_flush(void)
+ {
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+@@ -8003,6 +8174,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_create_cf_refuses_an_id_past_the_key_prefix, tests_passed);
+     RUN_TEST(test_engine_open_sweeps_orphaned_sstables, tests_passed);
+     RUN_TEST(test_engine_open_keeps_sstables_when_manifest_self_healed, tests_passed);
++    RUN_TEST(test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table, tests_passed);
++    RUN_TEST(test_engine_commits_after_a_torn_manifest_tail_are_kept, tests_passed);
+     RUN_TEST(test_engine_runtime_config_rejects_an_unbacked_encoding, tests_passed);
+     RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
+     RUN_TEST(test_engine_range_tombstone_lives_as_long_as_a_table_carries_it, tests_passed);
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index f57451c..3d42f67 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -13,6 +13,7 @@
+ #include <fcntl.h>
+ #include <sys/prctl.h>
+ #include <sys/stat.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -1100,6 +1101,286 @@ void test_manifest_self_heals_on_corruption(void)
+     remove(test_path);
+ }
+ 
++/* a log of one block per commit, each naming one table, kept in memory so a test can write it back
++ * damaged a different way each time */
++#define TEST_DAMAGE_PATH     "." PATH_SEPARATOR "test_damaged_manifest"
++#define TEST_DAMAGE_BLOCKS   5
++#define TEST_DAMAGE_LOG_MAX  8192
++#define TEST_DAMAGE_FIRST_ID 10
++#define TEST_DAMAGE_LATE_ID  90 /* tables committed after the damaged log was opened */
++#define TEST_DAMAGE_LATE     2
++
++typedef struct
++{
++    unsigned char bytes[TEST_DAMAGE_LOG_MAX];
++    size_t len;
++    size_t at[TEST_DAMAGE_BLOCKS + 1]; /* where each block starts, and where the last one ends */
++} test_damage_log_t;
++
++static void test_damage_write(const unsigned char *bytes, const size_t len)
++{
++    FILE *f = tdb_fopen(TEST_DAMAGE_PATH, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(bytes, 1, len, f), len);
++    ASSERT_EQ(fclose(f), 0);
++}
++
++static size_t test_damage_read(unsigned char *bytes, const size_t cap)
++{
++    FILE *f = tdb_fopen(TEST_DAMAGE_PATH, "rb");
++    ASSERT_TRUE(f != NULL);
++    const size_t len = fread(bytes, 1, cap, f);
++    ASSERT_EQ(fclose(f), 0);
++    ASSERT_TRUE(len < cap);
++    return len;
++}
++
++static void test_damage_build(test_damage_log_t *log)
++{
++    remove(TEST_DAMAGE_PATH);
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 1, "kv", NULL, 0), 0);
++    for (int i = 0; i < TEST_DAMAGE_BLOCKS; i++)
++    {
++        uint64_t end = 0;
++        ASSERT_EQ(block_manager_get_size(manifest->bm, &end), 0);
++        log->at[i] = (size_t)end;
++        ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, (uint64_t)(TEST_DAMAGE_FIRST_ID + i),
++                                               100, 4096, MANIFEST_NO_PARTITION),
++                  0);
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_DAMAGE_PATH, 0), 0);
++    }
++    tidesdb_manifest_close(manifest);
++    log->len = test_damage_read(log->bytes, sizeof(log->bytes));
++    log->at[TEST_DAMAGE_BLOCKS] = log->len;
++}
++
++static int test_damage_named(tidesdb_manifest_t *manifest, const int first, const int count)
++{
++    int named = 0;
++    for (int i = 0; i < count; i++)
++        named += tidesdb_manifest_has_sstable(manifest, 1, 1, (uint64_t)(first + i));
++    return named;
++}
++
++/* open the log at the path, commit to it, and reopen it: an ordinary crash recovery, which rebuilds
++ * nothing at either open and loses neither the tables the log already named nor the ones committed
++ * after it */
++static void test_damage_require_tail(const char *what, const size_t where, const int survivors)
++{
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++    ASSERT_TRUE(manifest != NULL);
++    int named = test_damage_named(manifest, TEST_DAMAGE_FIRST_ID, TEST_DAMAGE_BLOCKS);
++    if (tidesdb_manifest_self_healed(manifest) || named != survivors)
++        fprintf(stderr, "%s at %zu: self-healed %d, named %d of %d\n", what, where,
++                tidesdb_manifest_self_healed(manifest), named, survivors);
++    ASSERT_EQ(tidesdb_manifest_self_healed(manifest), 0);
++    ASSERT_EQ(named, survivors);
++    ASSERT_EQ(manifest->num_entries, survivors);
++    for (int i = 0; i < TEST_DAMAGE_LATE; i++)
++    {
++        ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, (uint64_t)(TEST_DAMAGE_LATE_ID + i),
++                                               100, 4096, MANIFEST_NO_PARTITION),
++                  0);
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_DAMAGE_PATH, 0), 0);
++    }
++    /* what a kill here would leave is the file as it stands, so it is kept to read back after the
++     * log as a clean close left it */
++    unsigned char killed[TEST_DAMAGE_LOG_MAX];
++    const size_t killed_len = test_damage_read(killed, sizeof(killed));
++    tidesdb_manifest_close(manifest);
++    for (int pass = 0; pass < 2; pass++)
++    {
++        if (pass == 1) test_damage_write(killed, killed_len);
++        tidesdb_manifest_t *reloaded = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++        ASSERT_TRUE(reloaded != NULL);
++        named = test_damage_named(reloaded, TEST_DAMAGE_FIRST_ID, TEST_DAMAGE_BLOCKS);
++        const int late = test_damage_named(reloaded, TEST_DAMAGE_LATE_ID, TEST_DAMAGE_LATE);
++        if (tidesdb_manifest_self_healed(reloaded) || named != survivors ||
++            late != TEST_DAMAGE_LATE)
++            fprintf(stderr, "%s at %zu, reopened: self-healed %d, named %d of %d and %d of %d\n",
++                    what, where, tidesdb_manifest_self_healed(reloaded), named, survivors, late,
++                    TEST_DAMAGE_LATE);
++        ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++        ASSERT_EQ(named, survivors);
++        ASSERT_EQ(late, TEST_DAMAGE_LATE);
++        ASSERT_EQ(reloaded->num_entries, survivors + TEST_DAMAGE_LATE);
++        tidesdb_manifest_close(reloaded);
++    }
++    remove(TEST_DAMAGE_PATH);
++}
++
++/* a damaged byte anywhere in a block that valid blocks follow is never a torn tail: an append-only
++ * log does not write past one. read as a tail, it drops every table named after it, and the sweep
++ * that follows the open unlinks their files. a footer is not needed to read a block forward, so
++ * damage there costs nothing and needs no self-heal */
++void test_manifest_damage_that_valid_blocks_follow_self_heals(void)
++{
++    static const unsigned char masks[] = {0x01, 0xff};
++    static const int damaged[] = {0, TEST_DAMAGE_BLOCKS / 2, TEST_DAMAGE_BLOCKS - 2};
++    test_damage_log_t log;
++    test_damage_build(&log);
++
++    int missed = 0;
++    for (size_t b = 0; b < sizeof(damaged) / sizeof(damaged[0]); b++)
++    {
++        const size_t start = log.at[damaged[b]];
++        const size_t footer = log.at[damaged[b] + 1] - BLOCK_MANAGER_FOOTER_SIZE;
++        for (size_t at = start; at < footer + BLOCK_MANAGER_FOOTER_SIZE; at++)
++        {
++            for (size_t m = 0; m < sizeof(masks); m++)
++            {
++                unsigned char bytes[TEST_DAMAGE_LOG_MAX];
++                memcpy(bytes, log.bytes, log.len);
++                bytes[at] ^= masks[m];
++                test_damage_write(bytes, log.len);
++
++                tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++                ASSERT_TRUE(manifest != NULL);
++                const int healed = tidesdb_manifest_self_healed(manifest);
++                const int named =
++                    test_damage_named(manifest, TEST_DAMAGE_FIRST_ID, TEST_DAMAGE_BLOCKS);
++                tidesdb_manifest_close(manifest);
++                if (at >= footer)
++                {
++                    ASSERT_EQ(healed, 0);
++                    ASSERT_EQ(named, TEST_DAMAGE_BLOCKS);
++                    continue;
++                }
++                /* what the rebuild starts from is the blocks before the damaged one */
++                ASSERT_EQ(named, damaged[b]);
++                if (healed) continue;
++                if (missed++ < 8)
++                    fprintf(stderr, "block %d byte %zu ^ %02x: %d of %d tables dropped, no heal\n",
++                            damaged[b], at - start, masks[m], TEST_DAMAGE_BLOCKS - named,
++                            TEST_DAMAGE_BLOCKS);
++            }
++        }
++    }
++    if (missed) fprintf(stderr, "%d damaged logs opened as a torn tail\n", missed);
++    ASSERT_EQ(missed, 0);
++    remove(TEST_DAMAGE_PATH);
++}
++
++/* an append a crash cut short, at every length it can be cut to */
++void test_manifest_a_last_block_cut_short_is_a_torn_tail(void)
++{
++    test_damage_log_t log;
++    test_damage_build(&log);
++    for (size_t len = log.at[TEST_DAMAGE_BLOCKS - 1]; len < log.len; len++)
++    {
++        test_damage_write(log.bytes, len);
++        test_damage_require_tail("cut short", len - log.at[TEST_DAMAGE_BLOCKS - 1],
++                                 TEST_DAMAGE_BLOCKS - 1);
++    }
++}
++
++/* the other tails an open tolerates: bytes that are no block, a hole, and a whole last block whose
++ * checksum does not hold. what comes after the open must not turn any of them into damage in the
++ * middle of the log */
++void test_manifest_appends_after_a_tolerated_tail_survive(void)
++{
++    static const size_t lengths[] = {1, 3, 4, 7, 8, 15, 16, 17, 64, 500, 1500};
++    static const unsigned char fills[] = {0x00, 0x01, 0xa5, 0xff};
++    test_damage_log_t log;
++    test_damage_build(&log);
++
++    for (size_t l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++)
++    {
++        for (size_t f = 0; f < sizeof(fills); f++)
++        {
++            unsigned char bytes[TEST_DAMAGE_LOG_MAX];
++            memcpy(bytes, log.bytes, log.len);
++            ASSERT_TRUE(log.len + lengths[l] < sizeof(bytes));
++            memset(bytes + log.len, fills[f], lengths[l]);
++            test_damage_write(bytes, log.len + lengths[l]);
++            test_damage_require_tail(fills[f] ? "garbage" : "hole", lengths[l], TEST_DAMAGE_BLOCKS);
++        }
++    }
++
++    const size_t last = log.at[TEST_DAMAGE_BLOCKS - 1];
++    for (size_t at = last; at < log.len - BLOCK_MANAGER_FOOTER_SIZE; at++)
++    {
++        unsigned char bytes[TEST_DAMAGE_LOG_MAX];
++        memcpy(bytes, log.bytes, log.len);
++        bytes[at] ^= 0xff;
++        test_damage_write(bytes, log.len);
++        test_damage_require_tail("damaged last block", at - last, TEST_DAMAGE_BLOCKS - 1);
++    }
++}
++
++#ifdef __linux__
++/* reads of the library's that are to fail with EIO, by the file offset they cover; -1 fails none.
++ * this definition takes the library's calls, and the rest go on to the kernel */
++static _Atomic(int64_t) test_failing_read_at = -1;
++static _Atomic(int) test_failing_truncates = 0;
++
++ssize_t pread(int fd, void *buf, size_t count, off_t offset)
++{
++    const int64_t bad = atomic_load(&test_failing_read_at);
++    if (bad >= 0 && offset <= bad && bad < offset + (int64_t)count)
++    {
++        errno = EIO;
++        return -1;
++    }
++    return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
++}
++
++int ftruncate(int fd, off_t length)
++{
++    if (atomic_load(&test_failing_truncates))
++    {
++        errno = EIO;
++        return -1;
++    }
++    return (int)syscall(SYS_ftruncate, fd, length);
++}
++#endif
++
++/* a block that could not be read says nothing about what it holds. it is neither a tail to drop nor
++ * damage to rebuild over, so the open fails and the log stays as it was */
++void test_manifest_a_failed_read_is_not_a_torn_tail(void)
++{
++#ifdef __linux__
++    test_damage_log_t log;
++    test_damage_build(&log);
++    for (int b = 0; b < TEST_DAMAGE_BLOCKS; b++)
++    {
++        test_damage_write(log.bytes, log.len);
++        atomic_store(&test_failing_read_at, (int64_t)log.at[b]);
++        tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++        atomic_store(&test_failing_read_at, -1);
++        const int opened = manifest != NULL;
++        if (opened)
++        {
++            fprintf(stderr, "block %d unreadable: opened with %d of %d tables\n", b,
++                    test_damage_named(manifest, TEST_DAMAGE_FIRST_ID, TEST_DAMAGE_BLOCKS),
++                    TEST_DAMAGE_BLOCKS);
++            tidesdb_manifest_close(manifest);
++        }
++        ASSERT_EQ(opened, 0);
++        unsigned char after[TEST_DAMAGE_LOG_MAX];
++        ASSERT_EQ(test_damage_read(after, sizeof(after)), log.len);
++        ASSERT_EQ(memcmp(after, log.bytes, log.len), 0);
++    }
++    test_damage_require_tail("read again", 0, TEST_DAMAGE_BLOCKS);
++#endif
++}
++
++/* a tail that cannot be cut off is left behind by a snapshot instead, never appended past */
++void test_manifest_a_tail_that_cannot_be_cut_is_not_appended_past(void)
++{
++#ifdef __linux__
++    test_damage_log_t log;
++    test_damage_build(&log);
++    test_damage_write(log.bytes, log.len - 1);
++    atomic_store(&test_failing_truncates, 1);
++    test_damage_require_tail("uncut tail", 1, TEST_DAMAGE_BLOCKS - 1);
++    atomic_store(&test_failing_truncates, 0);
++#endif
++}
++
+ void test_manifest_cf_registry(void)
+ {
+     tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_MANIFEST_PATH);
+@@ -2211,6 +2492,11 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_large_uint64_roundtrip, tests_passed);
+     RUN_TEST(test_manifest_binary_format_roundtrip, tests_passed);
+     RUN_TEST(test_manifest_self_heals_on_corruption, tests_passed);
++    RUN_TEST(test_manifest_damage_that_valid_blocks_follow_self_heals, tests_passed);
++    RUN_TEST(test_manifest_a_last_block_cut_short_is_a_torn_tail, tests_passed);
++    RUN_TEST(test_manifest_appends_after_a_tolerated_tail_survive, tests_passed);
++    RUN_TEST(test_manifest_a_failed_read_is_not_a_torn_tail, tests_passed);
++    RUN_TEST(test_manifest_a_tail_that_cannot_be_cut_is_not_appended_past, tests_passed);
+     RUN_TEST(test_manifest_cf_registry, tests_passed);
+     RUN_TEST(test_manifest_cf_isolation, tests_passed);
+     RUN_TEST(test_manifest_an_abandoned_half_batch_lands_on_the_next_commit, tests_passed);

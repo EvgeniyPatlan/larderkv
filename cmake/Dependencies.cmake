@@ -102,7 +102,11 @@ set(TIDESDB_PATCHES
   # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
   # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
+  # a damaged byte in the middle of the manifest self-heals instead of passing for a torn tail, which dropped
+  # the tables named after it and let the open delete them; a real torn tail is cut off, so the commits
+  # appended after it are not lost; and a manifest that cannot be read fails the open
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-midlog-corruption.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
