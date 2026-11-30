@@ -1,19 +1,21 @@
 diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
-index 7bdcce9..464b140 100644
+index 7bdcce9..9f1fbca 100644
 --- a/src/manifest/manifest.h
 +++ b/src/manifest/manifest.h
-@@ -144,6 +144,10 @@ typedef struct
+@@ -144,6 +144,12 @@ typedef struct
   * @param pending_len bytes used in the pending buffer
   * @param pending_cap allocated capacity of the pending buffer
   * @param records_since_snapshot records appended since the last snapshot; drives rollover
-+ * @param needs_snapshot set when a commit failed. the failure dropped the whole pending batch,
-+ * groups other jobs staged and have not committed yet among it, while the set kept them, so the log
-+ * no longer describes the set and the next commit rewrites it as a snapshot instead of appending.
-+ * read and written only under the write lock
++ * @param needs_snapshot set when a commit could not land its batch or re-point the log. a batch
++ * that did not land was dropped whole, groups other jobs staged and have not committed yet among
++ * it, while the set kept them, so the log no longer describes the set and the next commit rewrites
++ * it as a snapshot instead of appending. once open has published the manifest it is read and
++ * written only under the write lock; open itself sets it up, and may roll over, before anyone else
++ * has a handle
   * @param self_healed set when open discarded a corrupt or unreadable log. the set it carries is
   * then incomplete or empty, which is why recovery readopts the sstables on disk rather than
   * trusting it
-@@ -175,6 +179,7 @@ typedef struct
+@@ -175,6 +181,7 @@ typedef struct
      size_t pending_len;
      size_t pending_cap;
      int records_since_snapshot;
@@ -22,7 +24,7 @@ index 7bdcce9..464b140 100644
      tdb_wprwlock_t lock;
      _Atomic(int) active_ops;
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 0eecdf2..9effc49 100644
+index 0eecdf2..9c3ac9f 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
 @@ -262,6 +262,8 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
@@ -95,20 +97,25 @@ index 0eecdf2..9effc49 100644
              tdb_wprwlock_unlock(&manifest->lock);
              atomic_fetch_sub(&manifest->active_ops, 1);
              return -1;
-@@ -564,6 +599,12 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
-             result = manifest_rollover_locked(manifest, durable_sync);
-     }
+@@ -554,8 +589,15 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+      * fails cleanly on, so there is nothing to report from here */
+     (void)manifest_pending_reset(manifest);
  
-+    /* a failed write or barrier lost every record the reset above dropped, other jobs' groups among
-+     * them, and may have torn a block or left a hole the next append would land past. the set still
-+     * holds all of it, so the next commit writes it whole rather than appending to this log. a
-+     * rollover that failed after a good append owes nothing, but the snapshot it missed is due */
+-    /* roll the log over once it grows past a small multiple of the live set, keeping replay bounded
+-     */
++    /* a batch that never landed is gone with that reset, other jobs' groups among it, and its write
++     * may have torn a block or left a hole the next append would land past. the set still holds all
++     * of it, so the next commit writes it whole rather than appending to this log */
 +    if (result != 0) manifest->needs_snapshot = 1;
 +
-     tdb_wprwlock_unlock(&manifest->lock);
-     atomic_fetch_sub(&manifest->active_ops, 1);
-     return result;
-@@ -602,7 +643,16 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
++    /* roll the log over once it grows past a small multiple of the live set, keeping replay
++     * bounded. one that fails owes nothing: the batch is on disk, and wherever it stopped the log
++     * at the path is either the old one or the whole snapshot, so appends go on and the bound makes
++     * the next commit try again. a caller told of the failure appends its rollback meanwhile */
+     if (result == 0)
+     {
+         int bound = manifest->num_entries * MANIFEST_ROLLOVER_LIVE_MULTIPLE;
+@@ -602,7 +644,16 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
              manifest->path[0] ? manifest->path : "(unknown)", atomic_load(&manifest->active_ops));
      }
  
@@ -127,10 +134,10 @@ index 0eecdf2..9effc49 100644
      {
          (void)block_manager_close(manifest->bm);
 diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
-index 46c938a..f8760e2 100644
+index 46c938a..c3deddd 100644
 --- a/test/alloc_fault__tests.c
 +++ b/test/alloc_fault__tests.c
-@@ -422,6 +422,63 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+@@ -422,6 +422,142 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
      free(group);
  }
  
@@ -191,19 +198,99 @@ index 46c938a..f8760e2 100644
 +    remove(AF_OWED_PATH);
 +}
 +
++#define AF_ROLL_PATH     "." PATH_SEPARATOR "af_roll_manifest"
++#define AF_ROLL_DIR_MODE 0755
++
++/* refuse each allocation a commit and the rollover it makes due perform, then commit a second group
++ * with the rollover blocked. a commit whose append landed leaves the log taking appends at
++ * whichever point its rollover failed -- the old log still open, or closed and the snapshot already
++ * renamed over it -- so the second group is on disk. only a batch that was dropped owes a snapshot
++ */
++void test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable(void)
++{
++    const tidesdb_manifest_change_t add[] = {{.op = MANIFEST_OP_ADD_P,
++                                              .cf_id = 1,
++                                              .level = 1,
++                                              .id = 20,
++                                              .num_entries = 10,
++                                              .size_bytes = 4096,
++                                              .partition = MANIFEST_NO_PARTITION},
++                                             {.op = MANIFEST_OP_ADD_P,
++                                              .cf_id = 1,
++                                              .level = 1,
++                                              .id = 30,
++                                              .num_entries = 10,
++                                              .size_bytes = 4096,
++                                              .partition = MANIFEST_NO_PARTITION}};
++    char temp[MANIFEST_PATH_LEN];
++    snprintf(temp, sizeof(temp), "%s.tmp.%lu.%d", AF_ROLL_PATH, (unsigned long)TDB_THREAD_ID(),
++             TDB_GETPID());
++
++    uint64_t reach = 0;
++    int appendable = 0;
++    int closed = 0;
++    for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
++    {
++        alloc_fault_arm(0);
++        remove(AF_ROLL_PATH);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(AF_ROLL_PATH);
++        ASSERT_TRUE(m != NULL);
++        while (m->records_since_snapshot < MANIFEST_ROLLOVER_MIN_RECORDS)
++            ASSERT_EQ(tidesdb_manifest_commit(m, AF_ROLL_PATH, 0), 0);
++        ASSERT_EQ(tidesdb_manifest_stage_changes(m, &add[0], 1), 0);
++
++        alloc_fault_arm(nth);
++        const int rc = tidesdb_manifest_commit(m, AF_ROLL_PATH, 0);
++        if (nth == 0)
++        {
++            reach = alloc_fault_count();
++            ASSERT_EQ(rc, 0);
++        }
++        alloc_fault_arm(0);
++        const int owed = m->needs_snapshot;
++        if (rc != 0 && !owed) appendable++;
++        if (rc != 0 && !owed && !m->bm) closed++;
++
++        ASSERT_EQ(mkdir(temp, AF_ROLL_DIR_MODE), 0);
++        ASSERT_EQ(tidesdb_manifest_stage_changes(m, &add[1], 1), 0);
++        (void)tidesdb_manifest_commit(m, AF_ROLL_PATH, 0);
++        tidesdb_manifest_close(m);
++        ASSERT_EQ(rmdir(temp), 0);
++
++        tidesdb_manifest_t *reloaded = tidesdb_manifest_open(AF_ROLL_PATH);
++        ASSERT_TRUE(reloaded != NULL);
++        ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++        if (!owed)
++        {
++            ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 20));
++            ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 30));
++        }
++        tidesdb_manifest_close(reloaded);
++    }
++    printf(
++        "due rollover sweep: %llu allocations, %d failure(s) left the log appendable, %d of them "
++        "closed\n",
++        (unsigned long long)reach, appendable, closed);
++    /* the snapshot buffer and the temp log with the old log open, the reopen with it closed */
++    ASSERT_TRUE(appendable > closed);
++    ASSERT_TRUE(closed > 0);
++    remove(AF_ROLL_PATH);
++}
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -429,6 +486,7 @@ int main(int argc, char **argv)
+@@ -429,6 +565,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_alloc_failure_through_a_compaction_keeps_every_commit, tests_passed);
      RUN_TEST(test_alloc_failure_leaves_a_range_tombstone_set_intact, tests_passed);
      RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
 +    RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 5ad6d93..c05a9b7 100644
+index 5ad6d93..72eeabe 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -9,6 +9,11 @@
@@ -218,7 +305,7 @@ index 5ad6d93..c05a9b7 100644
  static int tests_passed = 0;
  static int tests_failed = 0;
  
-@@ -1585,6 +1590,160 @@ void test_manifest_cf_id_high_water_survives_snapshot(void)
+@@ -1585,6 +1590,291 @@ void test_manifest_cf_id_high_water_survives_snapshot(void)
      remove(TEST_MANIFEST_PATH);
  }
  
@@ -376,16 +463,150 @@ index 5ad6d93..c05a9b7 100644
 +#endif
 +}
 +
++#ifdef __linux__
++/* a directory standing where this thread's rollover writes its temp log, so the rollover fails on
++ * the open while the log's own descriptor still takes appends -- what a full descriptor table does
++ */
++static void test_rollover_temp_path(const char *path, char *out, const size_t out_size)
++{
++    const int n = snprintf(out, out_size, "%s.tmp.%lu.%d", path, (unsigned long)TDB_THREAD_ID(),
++                           TDB_GETPID());
++    ASSERT_TRUE(n > 0 && (size_t)n < out_size);
++}
++
++/* one record short of a rollover, so the next commit that carries anything makes one due */
++static void test_fill_to_rollover_bound(tidesdb_manifest_t *manifest, const char *path)
++{
++    while (manifest->records_since_snapshot < MANIFEST_ROLLOVER_MIN_RECORDS)
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, path, 0), 0);
++    ASSERT_EQ(manifest->records_since_snapshot, MANIFEST_ROLLOVER_MIN_RECORDS);
++}
++
++/* a merge of 10 into 12, and what a caller told its commit failed stages to take that back */
++static void test_stage_merge(tidesdb_manifest_t *manifest)
++{
++    const tidesdb_manifest_change_t merge[] = {test_change(MANIFEST_OP_REMOVE, 1, 10),
++                                               test_change(MANIFEST_OP_ADD_P, 2, 12)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, merge, 2), 0);
++}
++
++static void test_stage_merge_rollback(tidesdb_manifest_t *manifest)
++{
++    const tidesdb_manifest_change_t back[] = {test_change(MANIFEST_OP_ADD_P, 1, 10),
++                                              test_change(MANIFEST_OP_REMOVE, 2, 12)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, back, 2), 0);
++}
++
++static void test_require_merge_rolled_back(const char *path)
++{
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 11));
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 2, 12));
++    ASSERT_EQ(reloaded->num_entries, 2);
++    tidesdb_manifest_close(reloaded);
++}
++#endif
++
++/* a commit whose append landed but whose due rollover then failed lost nothing, so the log keeps
++ * taking appends. its caller is told it failed and stages the reverse, and that has to reach the
++ * disk while the rollover is still failing, or the disk names only what the caller withdrew */
++void test_manifest_a_failed_periodic_rollover_leaves_the_log_appendable(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_failed_rollover_manifest";
++    char temp[MANIFEST_PATH_LEN];
++    test_rollover_temp_path(test_path, temp, sizeof(temp));
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_fill_to_rollover_bound(manifest, test_path);
++
++    ASSERT_EQ(mkdir(temp, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++    test_stage_merge(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 1), -1);
++    test_stage_merge_rollback(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 1), -1);
++    /* closed with the rollover still blocked, so only an append can have carried the rollback */
++    tidesdb_manifest_close(manifest);
++    ASSERT_EQ(rmdir(temp), 0);
++
++    test_require_merge_rolled_back(test_path);
++    remove(test_path);
++#endif
++}
++
++/* the rollover a commit could not make stays due, and the next commit that can makes it */
++void test_manifest_a_failed_periodic_rollover_is_retried(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_retried_rollover_manifest";
++    char temp[MANIFEST_PATH_LEN];
++    test_rollover_temp_path(test_path, temp, sizeof(temp));
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_fill_to_rollover_bound(manifest, test_path);
++
++    ASSERT_EQ(mkdir(temp, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++    test_stage_merge(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), -1);
++    const ino_t before = test_manifest_inode(test_path);
++    ASSERT_EQ(rmdir(temp), 0);
++    test_stage_merge_rollback(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    ASSERT_TRUE(test_manifest_inode(test_path) != before);
++    ASSERT_EQ(manifest->records_since_snapshot, 0);
++    tidesdb_manifest_close(manifest);
++
++    test_require_merge_rolled_back(test_path);
++    remove(test_path);
++#endif
++}
++
++/* a rename that fails has already closed the log, and here the reopen after it fails too. the log
++ * is still the one the next open reads, so the next commit opens it again and appends */
++void test_manifest_a_failed_rollover_rename_leaves_the_log_appendable(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_failed_rename_manifest";
++    const char *aside = "." PATH_SEPARATOR "test_failed_rename_manifest_aside";
++    char temp[MANIFEST_PATH_LEN];
++    test_rollover_temp_path(test_path, temp, sizeof(temp));
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_fill_to_rollover_bound(manifest, test_path);
++
++    /* a directory at the manifest path refuses both the rename over it and the reopen */
++    ASSERT_EQ(rename(test_path, aside), 0);
++    ASSERT_EQ(mkdir(test_path, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++    test_stage_merge(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 1), -1);
++    ASSERT_TRUE(manifest->bm == NULL);
++    ASSERT_EQ(rmdir(test_path), 0);
++    ASSERT_EQ(rename(aside, test_path), 0);
++
++    ASSERT_EQ(mkdir(temp, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++    test_stage_merge_rollback(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 1), -1);
++    tidesdb_manifest_close(manifest);
++    ASSERT_EQ(rmdir(temp), 0);
++
++    test_require_merge_rolled_back(test_path);
++    remove(test_path);
++#endif
++}
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -1630,6 +1789,9 @@ int main(int argc, char **argv)
+@@ -1630,6 +1920,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_manifest_cf_config_blob, tests_passed);
      RUN_TEST(test_manifest_cf_id_high_water_survives_drop, tests_passed);
      RUN_TEST(test_manifest_cf_id_high_water_survives_snapshot, tests_passed);
 +    RUN_TEST(test_manifest_a_failed_commit_keeps_other_jobs_staged_changes, tests_passed);
 +    RUN_TEST(test_manifest_commits_append_again_after_the_recovering_snapshot, tests_passed);
 +    RUN_TEST(test_manifest_close_writes_the_snapshot_a_failed_commit_owes, tests_passed);
++    RUN_TEST(test_manifest_a_failed_periodic_rollover_leaves_the_log_appendable, tests_passed);
++    RUN_TEST(test_manifest_a_failed_periodic_rollover_is_retried, tests_passed);
++    RUN_TEST(test_manifest_a_failed_rollover_rename_leaves_the_log_appendable, tests_passed);
  
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
  
