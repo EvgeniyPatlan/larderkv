@@ -243,10 +243,12 @@ run_w7_phase() {
   wl_run_w7 "$phase" _run_cb || return
   memtier "$base.warmup" --test-time="$WARMUP" "${RUN_ARGS[@]}" || true
   cli INFO >"$OUT/$base.info0" 2>&1 || true
+  # the files are created here: a sampler stopped right after its fork has not opened them yet
+  : >"$OUT/$base.stats.jsonl"; : >"$OUT/$base.client.jsonl"
   # the warm-up's dirty pages are written back now, not charged to the timed window
   sync
-  stats_sampler "$SERVER_CONTAINER" >"$OUT/$base.stats.jsonl" & spid=$!
-  stats_sampler "$mc" >"$OUT/$base.client.jsonl" & cpid=$!
+  stats_sampler "$SERVER_CONTAINER" >>"$OUT/$base.stats.jsonl" & spid=$!
+  stats_sampler "$mc" >>"$OUT/$base.client.jsonl" & cpid=$!
   : >"$ds"
   diskstats_sampler >>"$ds" & dpid=$!
   cg_io_snapshot >"$OUT/$base.io0"

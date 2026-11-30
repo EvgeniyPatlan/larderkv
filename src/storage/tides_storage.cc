@@ -594,6 +594,37 @@ Result<StorageStats> TidesStorage::Stats() {
   out.writes_throttled = db.writes_throttled;
   out.writes_blocked = db.writes_blocked;
   out.write_stall_us = db.write_stall_us;
+  out.vlog = {db.vlog_file_size,
+              db.vlog_value_count,
+              db.vlog_stored_bytes,
+              db.vlog_live_bytes,
+              db.vlog_dead_bytes,
+              db.vlog_segment_count,
+              db.vlog_segments_retired,
+              db.vlog_index_capacity,
+              db.vlog_index_tombstones,
+              db.vlog_index_resizes,
+              db.vlog_index_resize_us_max,
+              db.vlog_purge_passes,
+              db.vlog_purge_us_max,
+              db.vlog_purge_hold_us_max,
+              static_cast<uint64_t>(db.vlog_gc_active),
+              db.vlog_gc_queued,
+              db.vlog_gc_finished,
+              db.vlog_gc_running_us,
+              db.vlog_gc_us_last,
+              db.vlog_gc_us_max,
+              db.vlog_bytes_written,
+              db.vlog_segments_drainable,
+              db.vlog_drainable_live_bytes,
+              db.vlog_respill_values,
+              db.vlog_respill_bytes,
+              db.vlog_respill_us,
+              db.vlog_respill_read_us,
+              db.vlog_respill_append_us,
+              db.vlog_respill_lock_us};
+  out.compaction_pending =
+      db.compaction_pending_count > 0 ? static_cast<uint64_t>(db.compaction_pending_count) : 0;
   tidesdb_cache_stats_t cache{};
   if (int rc = tidesdb_get_cache_stats(impl_->db, &cache); rc != TDB_SUCCESS)
     return FromTdb(rc, "get_cache_stats");
@@ -617,6 +648,20 @@ Result<StorageStats> TidesStorage::Stats() {
                            {}};
     out.cf[CfIndex(cf)].btree_block_size = st.config.btree_klog_block_size;
     out.cf[CfIndex(cf)].compression_start_level = st.config.compression_start_level;
+    out.cf[CfIndex(cf)].sched = {{"compacting", static_cast<uint64_t>(st.sched_compacting)},
+                                 {"claim_age_us", st.sched_claim_age_us},
+                                 {"claims", st.sched_claims},
+                                 {"busy", st.sched_busy},
+                                 {"memo_skips", st.sched_memo_skips},
+                                 {"plans_empty", st.sched_plans_empty},
+                                 {"plans", st.sched_plans},
+                                 {"jobs_queued", st.sched_jobs_queued},
+                                 {"jobs_started", st.sched_jobs_started},
+                                 {"jobs_finished", st.sched_jobs_finished},
+                                 {"jobs_failed", st.sched_jobs_failed},
+                                 {"job_running_us", st.sched_job_running_us},
+                                 {"job_us_last", st.sched_job_us_last},
+                                 {"job_us_max", st.sched_job_us_max}};
     for (int l = 0; l < st.num_levels && l < TDB_MAX_LEVELS; ++l) {
       out.cf[CfIndex(cf)].levels.emplace_back(st.level_num_sstables[l], st.level_sizes[l]);
     }

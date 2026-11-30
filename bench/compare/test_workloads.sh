@@ -146,7 +146,7 @@ check quick-verify-after-large "$(wl_verify_cmds | wc -l)" 5
 # ---- run.sh helpers, sourced without running (Docker is stubbed) ----
 # shellcheck source=run.sh
 source "$HERE/run.sh"
-T=$(mktemp -d); trap 'chmod -R u+rwx "$T"; rm -rf "$T"' EXIT
+T=$(mktemp -d); trap '[[ $BASHPID != "$$" ]] || rm -rf "$T"' EXIT  # only the main shell, not a sampler subshell
 OUT=$T/out; mkdir -p "$OUT"; TS="test"; SERVER_CONTAINER="none"
 
 # I1: a failing memtier must fail the load and stop the loop
@@ -217,8 +217,15 @@ sync() { :; }
 mkdir -p "$T/d1/sub"; echo a >"$T/d1/sub/f1"; echo b >"$T/d1/f2"
 check evict-host-rc "$(evict_cache "$T/d1" && echo 0)" 0
 check evict-host-no-docker "${#DOCKER_CALLS[@]}" 0
-chmod 000 "$T/d1/f2"
-evict_cache "$T/d1"
+# a dd that cannot read f2: chmod 000 would not do, root (as in docker-ci) reads it anyway
+mkdir -p "$T/fakebin"
+cat >"$T/fakebin/dd" <<'DD'
+#!/bin/sh
+case "$*" in *"if=$EVICT_DENY "*) exit 1 ;; esac
+exec /bin/dd "$@"
+DD
+chmod +x "$T/fakebin/dd"
+PATH="$T/fakebin:$PATH" EVICT_DENY="$T/d1/f2" evict_cache "$T/d1"
 check evict-container "$(has "${DOCKER_CALLS[0]:-}" "larderkv-bench-evict-test")" yes
 check evict-container-nocache "$(has "${DOCKER_CALLS[0]:-}" "iflag=nocache count=0")" yes
 check evict-container-no-net "$(has "${DOCKER_CALLS[0]:-}" "--network none")" yes

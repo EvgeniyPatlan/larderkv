@@ -10,7 +10,8 @@ source "$HERE/uc_cases_run.sh"
 fail=0
 check() { if [[ $2 != "$3" ]]; then echo "FAIL $1: got [$2] want [$3]"; fail=1; else echo "ok   $1"; fi; }
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# only the main shell: a sampler subshell killed right after its fork runs the inherited trap too
+trap '[[ $BASHPID != "$$" ]] || rm -rf "$TMP"' EXIT
 
 EV=() START_LEVELS=() MT_LOG=() LD_LOG=() MT_CNAMES=() MT_FAIL="" DBSIZE_REPLY=999999999
 # shellcheck disable=SC2034  # read by the memtier stub through ${!var}
@@ -221,7 +222,8 @@ UC_DBSIZE_TRIES=3 U2_IDLE_MARK=1 SCAN_TRACK=1
 EV=()
 uc_dispatch U2 2>/dev/null
 check u2-three-configs "$(evs)" "larderkv:start larderkv:churn kvrocks:start kvrocks:churn kvrocks-cron:start kvrocks-cron:churn"
-check u2-sampler-spans-idle "$(grep -v '^args' "$U2_LOG" | tr '\n' ' ')" \
+# the sampler starts in the background, so its first line may land just after the churn's
+check u2-sampler-spans-idle "$(grep -v '^args' "$U2_LOG" | tr '\n' ' ' | sed -E 's/(churn-[a-z-]+) sampler-start/sampler-start \1/g')" \
   "sampler-start churn-larderkv idle sampler-stopped sampler-start churn-kvrocks idle sampler-stopped sampler-start churn-kvrocks-cron idle sampler-stopped "
 check u2-churn-seconds "$(grep -m1 '^args' "$U2_LOG" | grep -o -- '--test-time=[0-9]*')" "--test-time=7"
 check u2-files "$(count_files "$OUT/U2/kvrocks-cron/rep1" du.csv du-end dbsize-end churn.json churn.status)" 5

@@ -1,0 +1,517 @@
+diff --git a/include/db.h b/include/db.h
+index aa675e0..fbeb10c 100644
+--- a/include/db.h
++++ b/include/db.h
+@@ -606,6 +606,14 @@ typedef struct
+  * tables referencing them would free most of a file. read against vlog_dead_bytes this says how
+  * much of the garbage is currently actionable, and a figure that stays high is reclamation falling
+  * behind
++ * @param vlog_index_capacity buckets in the value log's in-memory id index, each 48 bytes. it holds
++ * vlog_value_count entries, dead values in a segment not yet retired included
++ * @param vlog_index_tombstones index buckets a retired segment's entries left deleted
++ * @param vlog_index_resizes resizes of the id index since this handle opened
++ * @param vlog_index_resize_us_max longest resize, which holds the index locked for writing
++ * @param vlog_purge_passes index purges, one per reclaim that retired a segment
++ * @param vlog_purge_us_max longest purge from start to finish
++ * @param vlog_purge_hold_us_max longest single hold of the index lock by a purge
+  * @param writes_throttled commits the L0 admission policy made dwell before admitting
+  * @param writes_blocked commits the L0 admission policy made wait for the flush queue to drain
+  * @param write_stall_us total microseconds commits were held in L0 admission, dwell plus wait
+@@ -651,6 +659,13 @@ typedef struct tidesdb_db_stats_t
+     uint64_t vlog_reclaim_passes;
+     uint64_t vlog_segments_retired;
+     uint64_t vlog_segments_drainable;
++    uint64_t vlog_index_capacity;
++    uint64_t vlog_index_tombstones;
++    uint64_t vlog_index_resizes;
++    uint64_t vlog_index_resize_us_max;
++    uint64_t vlog_purge_passes;
++    uint64_t vlog_purge_us_max;
++    uint64_t vlog_purge_hold_us_max;
+     uint64_t writes_throttled;
+     uint64_t writes_blocked;
+     uint64_t write_stall_us;
+diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+index 62575c5..8daaadd 100644
+--- a/src/engine/engine_stats.c
++++ b/src/engine/engine_stats.c
+@@ -278,6 +278,13 @@ static void engine_db_vlog_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
+         out->vlog_reclaim_passes = vs.reclaim_passes;
+         out->vlog_segments_retired = vs.segments_retired;
+         out->vlog_segments_drainable = vs.segments_drainable;
++        out->vlog_index_capacity = vs.index_capacity;
++        out->vlog_index_tombstones = vs.index_tombstones;
++        out->vlog_index_resizes = vs.index_resizes;
++        out->vlog_index_resize_us_max = vs.index_resize_us_max;
++        out->vlog_purge_passes = vs.purge_passes;
++        out->vlog_purge_us_max = vs.purge_us_max;
++        out->vlog_purge_hold_us_max = vs.purge_hold_us_max;
+     }
+ }
+ 
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index 01fde48..ae66e3b 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -14,6 +14,7 @@
+ 
+ #include "base/errors.h" /* TDB_SUCCESS from the encoding stage runners */
+ #include "base/log.h"
++#include "base/waitstat.h" /* tdb_monotonic_us for the resize timing */
+ #include "sstable/vlog_internal.h"
+ 
+ /* mix a 64-bit id into a bucket hash (splitmix64 finalizer) */
+@@ -27,6 +28,34 @@ static inline uint64_t vlog_hash_id(uint64_t id)
+     return id;
+ }
+ 
++/* deletion shifts entries back rather than leaving tombstones, so the index only ever holds what it
++ * maps: a tombstone cleared nothing until the next resize, and on a store that retires segments
++ * steadily the tombstones alone pushed the map past its load factor and doubled it -- 57M of them
++ * beside 43M entries took a 134M-bucket map to 268M, 6.4 GB more, in a 6.5 s resize under the lock */
++void vlog_index_remove_at(vlog_t *v, size_t slot)
++{
++    const size_t mask = v->bucket_cap - 1;
++    size_t hole = slot;
++    size_t j = slot;
++    for (;;)
++    {
++        j = (j + 1) & mask;
++        const vlog_index_entry_t *e = &v->buckets[j];
++        if (e->state == VLOG_BUCKET_EMPTY) break;
++        /* a tombstone from before this change moves like an entry: it keeps the run unbroken */
++        const size_t home = (size_t)vlog_hash_id(e->id) & mask;
++        /* the entry at j may fill the hole only if its home is not cyclically inside (hole, j] --
++         * otherwise a lookup starting at its home would reach the empty hole first and stop */
++        const int home_after_hole =
++            hole <= j ? (home > hole && home <= j) : (home > hole || home <= j);
++        if (e->state != VLOG_BUCKET_DELETED && home_after_hole) continue;
++        v->buckets[hole] = *e;
++        hole = j;
++    }
++    memset(&v->buckets[hole], 0, sizeof(v->buckets[hole]));
++    v->buckets[hole].state = VLOG_BUCKET_EMPTY;
++}
++
+ size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
+ {
+     const size_t mask = v->bucket_cap - 1;
+@@ -59,12 +88,13 @@ size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
+ /**
+  * vlog_index_resize
+  * grows the bucket array and reinserts live entries, dropping tombstones
+- * @param v vlog handle
++ * @param v vlog handle, index_rw held for writing
+  * @param new_cap new power-of-two capacity
+  * @return VLOG_OK or VLOG_ERR_MEMORY
+  */
+ static int vlog_index_resize(vlog_t *v, size_t new_cap)
+ {
++    const uint64_t started = tdb_monotonic_us();
+     vlog_index_entry_t *old = v->buckets;
+     const size_t old_cap = v->bucket_cap;
+     vlog_index_entry_t *fresh = calloc(new_cap, sizeof(*fresh));
+@@ -74,6 +104,7 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
+     v->bucket_cap = new_cap;
+     v->bucket_count = 0;
+     v->bucket_tomb = 0;
++    v->bucket_epoch++;
+ 
+     for (size_t i = 0; i < old_cap; i++)
+     {
+@@ -85,6 +116,9 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
+         v->bucket_count++;
+     }
+     free(old);
++    const uint64_t took = tdb_monotonic_us() - started;
++    v->index_resizes++;
++    if (took > v->index_resize_us_max) v->index_resize_us_max = took;
+     return VLOG_OK;
+ }
+ 
+@@ -673,6 +707,13 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
+     out->used_bytes = v->used_bytes;
+     out->stored_bytes = v->stored_bytes;
+     out->value_count = v->bucket_count;
++    out->index_capacity = v->bucket_cap;
++    out->index_tombstones = v->bucket_tomb;
++    out->index_resizes = v->index_resizes;
++    out->index_resize_us_max = v->index_resize_us_max;
++    out->purge_passes = v->purge_passes;
++    out->purge_us_max = v->purge_us_max;
++    out->purge_hold_us_max = v->purge_hold_us_max;
+     pthread_rwlock_unlock(&v->index_rw);
+ 
+     out->file_size = total;
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index c2e4cfd..b28beee 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -143,6 +143,15 @@ typedef struct
+  * @param segments_drainable sealed segments holding so little live data that rewriting the tables
+  *        referencing them would free most of a file, as of the last reclaim. dead_bytes says how
+  *        much there is to reclaim and this says how much of it is currently actionable
++ * @param index_capacity buckets in the id index, each sizeof(vlog_index_entry_t) bytes of memory.
++ *        value_count of them hold an entry, live or not: an entry stays until its whole segment is
++ *        retired, so a dead value in a segment that still holds a live one keeps its bucket
++ * @param index_tombstones buckets a retired segment's entries left deleted, cleared by a resize
++ * @param index_resizes resizes of the id index, lifetime
++ * @param index_resize_us_max longest resize, which runs with the index locked for writing
++ * @param purge_passes index purges, one per reclaim that retired a segment, lifetime
++ * @param purge_us_max longest purge from start to finish, the gaps it yields the lock in included
++ * @param purge_hold_us_max longest single hold of the index lock by a purge
+  */
+ typedef struct
+ {
+@@ -158,6 +167,13 @@ typedef struct
+     uint64_t reclaim_passes;
+     uint64_t segments_retired;
+     uint64_t segments_drainable;
++    uint64_t index_capacity;
++    uint64_t index_tombstones;
++    uint64_t index_resizes;
++    uint64_t index_resize_us_max;
++    uint64_t purge_passes;
++    uint64_t purge_us_max;
++    uint64_t purge_hold_us_max;
+ } vlog_stats_t;
+ 
+ /* how many distinct encoding chains the store accounts for separately, and so the most
+diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+index a0b3bbd..61d5d60 100644
+--- a/src/sstable/vlog_internal.h
++++ b/src/sstable/vlog_internal.h
+@@ -68,6 +68,10 @@
+ #define VLOG_INDEX_INITIAL_CAP 64
+ #define VLOG_INDEX_LOAD_NUM    3
+ #define VLOG_INDEX_LOAD_DEN    4
++/* buckets a purge visits per hold of index_rw. the whole map is several GB on a store of tens of
++ * millions of values, and one pass over it under the write lock held every reader out for half a second
++ * or more per retired segment; a chunk this size is held for well under a millisecond */
++#define VLOG_PURGE_CHUNK_BUCKETS 65536
+ 
+ /**
+  * vlog_segment_t
+@@ -155,6 +159,10 @@ typedef struct
+  * @param bucket_cap capacity of buckets, a power of two
+  * @param bucket_count occupied buckets
+  * @param bucket_tomb deleted buckets awaiting a resize
++ * @param index_resizes, index_resize_us_max, purge_passes, purge_us_max, purge_hold_us_max what
++ *        vlog_get_stats reports under the same names, written with index_rw held for writing
++ * @param bucket_epoch bumped each time buckets is replaced, under index_rw held for writing, so a
++ *        purge that drops the lock between chunks can tell its position no longer names the same array
+  * @param used_bytes uncompressed length the indexed values represent
+  * @param stored_bytes framed length those same values occupy on disk. read against used_bytes it is
+  *        what the encoding pipeline actually bought, measured on the values the store still holds
+@@ -198,6 +206,12 @@ struct vlog
+     size_t bucket_cap;
+     size_t bucket_count;
+     size_t bucket_tomb;
++    uint64_t bucket_epoch;
++    uint64_t index_resizes;
++    uint64_t index_resize_us_max;
++    uint64_t purge_passes;
++    uint64_t purge_us_max;
++    uint64_t purge_hold_us_max;
+     uint64_t used_bytes;
+     uint64_t stored_bytes;
+     uint64_t chain_keys[VLOG_MAX_CHAINS];
+@@ -335,6 +349,16 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+  */
+ size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free);
+ 
++/**
++ * vlog_index_remove_at
++ * empties an occupied bucket without leaving a tombstone, shifting the entries after it in its probe
++ * run back so every one stays reachable from its home bucket. the bucket may then hold an entry that
++ * sat later in the run, so a caller walking the map visits it again
++ * @param v vlog handle, index_rw held for writing
++ * @param slot the occupied bucket to empty
++ */
++void vlog_index_remove_at(vlog_t *v, size_t slot);
++
+ /**
+  * vlog_chain_account
+  * moves a value's bytes into or out of its chain's totals
+diff --git a/src/sstable/vlog_reclaim.c b/src/sstable/vlog_reclaim.c
+index 6e65a76..2704c66 100644
+--- a/src/sstable/vlog_reclaim.c
++++ b/src/sstable/vlog_reclaim.c
+@@ -7,6 +7,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
+ #include "base/log.h"
++#include "base/waitstat.h" /* tdb_monotonic_us for the purge timing */
+ #include "sstable/vlog.h"
+ #include "sstable/vlog_internal.h"
+ 
+@@ -95,28 +96,67 @@ static uint64_t vlog_build_floor(vlog_t *v)
+ }
+ 
+ /**
+- * vlog_index_purge_segment
+- * drops every index entry resolving into a segment, called as it is unlinked. the entries name
+- * values nothing references, so removing them frees the map of a store's entire history of dead
+- * values -- which is what kept the index growing without bound
++ * vlog_index_purge_segments
++ * drops every index entry resolving into one of the marked segments, called before they are
++ * unlinked. the entries name values nothing references, so removing them frees the map of a store's
++ * entire history of dead values -- which is what kept the index growing without bound.
++ * one pass serves every segment a reclaim retires, and the write lock is held for a chunk of buckets
++ * at a time. the map is several GB on a store of tens of millions of values: a pass per segment under
++ * one hold kept every reader of a value out for half a second or more per segment, and a compaction
++ * that emptied dozens of segments stopped the store for tens of seconds. between chunks the lock is
++ * released, so a resize may replace the array; the epoch says so and the pass starts over, since a
++ * resize keeps every entry still marked live and the marked segments take no new entries
+  * @param v vlog handle
+- * @param slot the segment's table slot
++ * @param doomed per slot, nonzero for a segment whose entries go
+  */
+-static void vlog_index_purge_segment(vlog_t *v, uint32_t slot)
++static void vlog_index_purge_segments(vlog_t *v, const uint8_t *doomed)
+ {
++    size_t i = 0;
++    const uint64_t started = tdb_monotonic_us();
++    uint64_t hold_max = 0;
+     pthread_rwlock_wrlock(&v->index_rw);
+-    for (size_t i = 0; i < v->bucket_cap; i++)
++    uint64_t held = tdb_monotonic_us();
++    uint64_t epoch = v->bucket_epoch;
++    for (;;)
+     {
+-        if (v->buckets[i].state != VLOG_BUCKET_OCCUPIED) continue;
+-        if (v->buckets[i].segment != slot) continue;
+-        v->used_bytes -= v->buckets[i].value_len;
+-        v->stored_bytes -= v->buckets[i].disk_len;
+-        vlog_chain_account(v, v->buckets[i].chain, -(int64_t)v->buckets[i].value_len,
+-                           -(int64_t)v->buckets[i].disk_len, -1);
+-        v->buckets[i].state = VLOG_BUCKET_DELETED;
+-        v->bucket_count--;
+-        v->bucket_tomb++;
++        const size_t end =
++            v->bucket_cap - i > VLOG_PURGE_CHUNK_BUCKETS ? i + VLOG_PURGE_CHUNK_BUCKETS : v->bucket_cap;
++        for (; i < end; i++)
++        {
++            /* a removal shifts later entries of the run back into bucket i, so i is checked again
++             * until it holds one this pass keeps. entries only ever move into the hole, which starts
++             * at i, so nothing not yet visited lands behind the walk; one that wraps from the start
++             * of the map to its end was visited already and is visited again, harmlessly */
++            for (;;)
++            {
++                vlog_index_entry_t *e = &v->buckets[i];
++                if (e->state != VLOG_BUCKET_OCCUPIED || !doomed[e->segment]) break;
++                v->used_bytes -= e->value_len;
++                v->stored_bytes -= e->disk_len;
++                vlog_chain_account(v, e->chain, -(int64_t)e->value_len, -(int64_t)e->disk_len, -1);
++                v->bucket_count--;
++                vlog_index_remove_at(v, i);
++            }
++        }
++        if (i >= v->bucket_cap) break;
++        const uint64_t hold = tdb_monotonic_us() - held;
++        if (hold > hold_max) hold_max = hold;
++        pthread_rwlock_unlock(&v->index_rw);
++        /* the waiting readers and writers get the lock before this pass takes it back */
++        cpu_yield();
++        pthread_rwlock_wrlock(&v->index_rw);
++        held = tdb_monotonic_us();
++        if (v->bucket_epoch != epoch)
++        {
++            epoch = v->bucket_epoch;
++            i = 0;
++        }
+     }
++    const uint64_t now = tdb_monotonic_us();
++    if (now - held > hold_max) hold_max = now - held;
++    v->purge_passes++;
++    if (now - started > v->purge_us_max) v->purge_us_max = now - started;
++    if (hold_max > v->purge_hold_us_max) v->purge_hold_us_max = hold_max;
+     pthread_rwlock_unlock(&v->index_rw);
+ }
+ 
+@@ -156,6 +196,10 @@ int vlog_reclaim(vlog_t *v)
+     /* counted so a pass that frees nothing can say which condition held it back, since the three
+      * reasons want different fixes and the totals alone cannot tell them apart */
+     uint32_t sealed = 0, empty = 0, held_by_floor = 0;
++    /* the segments this pass retires are chosen first, purged from the index in one pass, then
++     * unlinked: a purge per segment walked the whole index once for each of them */
++    uint8_t doomed[VLOG_MAX_SEGMENTS] = {0};
++    uint32_t doomed_n = 0;
+     for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
+     {
+         /* read per iteration rather than once for the pass. an appender that fills the active
+@@ -176,15 +220,23 @@ int vlog_reclaim(vlog_t *v)
+             }
+         }
+         if (!vlog_segment_reclaimable(v, i, active, floor)) continue;
++        doomed[i] = 1;
++        doomed_n++;
++    }
+ 
+-        /* the index is purged first. an entry left behind would resolve into a slot about to hold a
+-         * different file, and a read of a dead id would then return another value's bytes rather
+-         * than failing */
+-        vlog_index_purge_segment(v, i);
+-        if (vlog_segment_retire(v, i) != VLOG_OK) continue;
+-
+-        atomic_fetch_add_explicit(&v->segments_retired, 1, memory_order_relaxed);
+-        drained++;
++    if (doomed_n > 0)
++    {
++        /* the index is purged first. an entry left behind would resolve into a slot about to hold
++         * a different file, and a read of a dead id would then return another value's bytes rather
++         * than failing. a segment chosen above stays reclaimable: it is sealed, nothing references
++         * it, and the floor was taken before any builder now in flight could write below it */
++        vlog_index_purge_segments(v, doomed);
++        for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
++        {
++            if (!doomed[i] || vlog_segment_retire(v, i) != VLOG_OK) continue;
++            atomic_fetch_add_explicit(&v->segments_retired, 1, memory_order_relaxed);
++            drained++;
++        }
+     }
+ 
+     TDB_DEBUG_LOG(TDB_LOG_INFO,
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index 4d7957b..ffeecf3 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -894,6 +894,128 @@ void test_stats_counters_are_per_handle(void)
+     vlog_close(v);
+ }
+ 
++/* the index reports its size and what its resizes and purges cost, so a store can tell how much memory
++ * the map of its values takes and how long it held readers out */
++#define V_STEADY_TARGET (64 * 1024)
++#define V_INDEX_VALUES  5000
++void test_stats_report_the_index_and_its_purges(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_STEADY_TARGET);
++    uint64_t ids[V_INDEX_VALUES];
++    uint8_t *val = pattern(V_SMALL, 23);
++    for (int i = 0; i < V_INDEX_VALUES; i++) ids[i] = put(v, val, V_SMALL);
++
++    vlog_stats_t st;
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    ASSERT_EQ(st.index_capacity, v->bucket_cap);
++    ASSERT_EQ(st.value_count, (uint64_t)V_INDEX_VALUES);
++    ASSERT_TRUE(st.index_resizes > 0); /* 5,000 entries outgrow the 64-bucket start */
++    ASSERT_EQ(st.purge_passes, 0);
++
++    reclaim_keeping(v, ids + V_INDEX_VALUES - 10, 10);
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    ASSERT_EQ(st.purge_passes, 1); /* every segment the reclaim retired, in one pass */
++    ASSERT_EQ(st.index_tombstones, 0); /* removal shifts entries back instead of leaving tombstones */
++    ASSERT_TRUE(st.value_count < (uint64_t)V_INDEX_VALUES);
++    ASSERT_TRUE(st.purge_us_max >= st.purge_hold_us_max);
++    free(val);
++    vlog_close(v);
++}
++
++/* removal shifts the entries after a purged one back along their probe run. retiring every other
++ * segment, round after round, deletes from the middle of runs all over the map: every value kept must
++ * still resolve, every dropped one must be gone, and no tombstone may be left behind */
++#define V_SHIFT_PER_ROUND 6000
++#define V_SHIFT_ROUNDS    6
++void test_purge_without_tombstones_keeps_every_kept_value_reachable(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_STEADY_TARGET);
++    const size_t cap_ids = (size_t)V_SHIFT_PER_ROUND * V_SHIFT_ROUNDS;
++    uint64_t *ids = malloc(sizeof(*ids) * cap_ids);
++    uint8_t *alive = calloc(cap_ids, 1);
++    uint64_t *keep = malloc(sizeof(*keep) * cap_ids);
++    uint8_t *val = pattern(V_SMALL, 24);
++    size_t n = 0;
++    for (int r = 0; r < V_SHIFT_ROUNDS; r++)
++    {
++        for (int i = 0; i < V_SHIFT_PER_ROUND; i++)
++        {
++            ids[n] = put(v, val, V_SMALL);
++            alive[n++] = 1;
++        }
++        /* keep what lives in an even-numbered segment, drop the rest */
++        size_t kept = 0;
++        for (size_t i = 0; i < n; i++)
++        {
++            if (!alive[i]) continue;
++            uint64_t segment = 0, bytes = 0;
++            ASSERT_TRUE(vlog_segment_of(v, ids[i], &segment, &bytes) == VLOG_OK);
++            if (segment % 2 == 0 || segment % 7 == (uint64_t)r) keep[kept++] = ids[i];
++        }
++        reclaim_keeping(v, keep, kept);
++
++        vlog_stats_t st;
++        ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++        ASSERT_EQ(st.index_tombstones, 0);
++        size_t k = 0;
++        for (size_t i = 0; i < n; i++)
++        {
++            if (!alive[i]) continue;
++            if (k < kept && keep[k] == ids[i])
++            {
++                assert_reads(v, ids[i], val, V_SMALL);
++                k++;
++                continue;
++            }
++            /* a dropped value is gone unless its segment survived for a kept neighbour or is active */
++            uint64_t segment = 0, bytes = 0;
++            if (vlog_segment_of(v, ids[i], &segment, &bytes) != VLOG_OK)
++            {
++                assert_gone(v, ids[i]);
++                alive[i] = 0;
++            }
++        }
++        ASSERT_EQ(k, kept);
++        ASSERT_TRUE(st.value_count >= kept);
++    }
++    free(val);
++    free(keep);
++    free(alive);
++    free(ids);
++    vlog_close(v);
++}
++
++/* a reclaim that retires many segments at once purges them from the index in one pass, holding the
++ * write lock a chunk of buckets at a time. a map larger than one chunk exercises the release and
++ * re-acquire between chunks: every dead value must be gone and every kept one still readable */
++#define V_PURGE_VALUES 60000
++#define V_PURGE_KEEP   1000
++void test_reclaim_purges_many_segments_across_chunks(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_STEADY_TARGET);
++    uint64_t *ids = malloc(sizeof(*ids) * V_PURGE_VALUES);
++    uint8_t *val = pattern(V_SMALL, 22);
++    for (int i = 0; i < V_PURGE_VALUES; i++) ids[i] = put(v, val, V_SMALL);
++    ASSERT_TRUE(v->bucket_cap > VLOG_PURGE_CHUNK_BUCKETS);
++
++    const size_t before = segment_count(v);
++    reclaim_keeping(v, ids + V_PURGE_VALUES - V_PURGE_KEEP, V_PURGE_KEEP);
++    ASSERT_TRUE(segment_count(v) + 10 < before); /* many segments went in the one pass */
++
++    vlog_stats_t st;
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    ASSERT_TRUE(v->bucket_count <= (size_t)V_PURGE_KEEP * 2); /* only the kept values' segments stay */
++    for (int i = 0; i < V_PURGE_VALUES - V_PURGE_KEEP * 2; i += 97) assert_gone(v, ids[i]);
++    for (int i = V_PURGE_VALUES - V_PURGE_KEEP; i < V_PURGE_VALUES; i++)
++        assert_reads(v, ids[i], val, V_SMALL);
++    free(val);
++    free(ids);
++    vlog_close(v);
++}
++
+ void test_reclaim_of_an_all_dead_segment_moves_nothing(void)
+ {
+     fresh_dir();
+@@ -1328,6 +1450,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_stats_report_reclaim_activity, tests_passed);
+     RUN_TEST(test_stats_counters_are_per_handle, tests_passed);
+     RUN_TEST(test_reclaim_of_an_all_dead_segment_moves_nothing, tests_passed);
++    RUN_TEST(test_stats_report_the_index_and_its_purges, tests_passed);
++    RUN_TEST(test_reclaim_purges_many_segments_across_chunks, tests_passed);
++    RUN_TEST(test_purge_without_tombstones_keeps_every_kept_value_reachable, tests_passed);
+     RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
+     RUN_TEST(test_list_segments_reports_each, tests_passed);
+     RUN_TEST(test_sync_succeeds, tests_passed);

@@ -39,6 +39,8 @@ log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 
 bench_cleanup() {
   local c j
+  # a background subshell (a sampler) killed right after its fork still runs this trap: only the main shell cleans up
+  [[ $BASHPID == "$$" ]] || return 0
   # background jobs (the stats sampler, a settle wait, W6's DEL memtier) would outlive an interrupted run
   for j in $(jobs -p); do pkill -P "$j" 2>/dev/null; kill "$j" 2>/dev/null; done
   for c in "${CONTAINERS[@]}"; do docker rm -f -v "$c" >/dev/null 2>&1 || true; done
@@ -446,9 +448,11 @@ measure_memtier() {
   local base=$1 stats_pid cpu0 cpu1 info=(INFO persistence) want_info=0; shift
   if [[ ${CUR:-} == larderkv ]]; then want_info=1; fi
   if [[ -n ${MEASURE_INFO:-} ]]; then read -ra info <<<"$MEASURE_INFO"; want_info=1; fi
-  # docker stats gives peak memory; CPU is the cgroup's usage_usec delta over exactly the timed run
+  # docker stats gives peak memory; CPU is the cgroup's usage_usec delta over exactly the timed run. The file is created
+  # here: a sampler stopped right after its fork has not opened it yet.
+  : >"$OUT/$base.stats.jsonl"
   ( while kill -0 $$ 2>/dev/null; do docker stats --no-stream --format '{{json .}}' "$SERVER_CONTAINER"; sleep 2; done ) \
-    >"$OUT/$base.stats.jsonl" 2>/dev/null & stats_pid=$!
+    >>"$OUT/$base.stats.jsonl" 2>/dev/null & stats_pid=$!
   if ((want_info)); then cli "${info[@]}" 2>/dev/null | tr -d '\r' >"$OUT/$base.info0" || true; fi
   cpu0=$(cg_sample) || cpu0=""
   if memtier "$base" "$@"; then
@@ -469,7 +473,8 @@ measure_memtier() {
 meta_common_fields() {
   local kv_digest sha
   kv_digest=$(docker image inspect -f '{{index .RepoDigests 0}}' "$KVROCKS_IMAGE" 2>/dev/null || echo "$KVROCKS_IMAGE")
-  sha=$(git -C "$ROOT" rev-parse --short HEAD)
+  # a source copy without .git (as docker-ci runs the tests) records "unknown" instead of failing the run
+  sha=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null) || sha=unknown
   if ((${DIRTY:-0})); then sha+=-dirty; fi
   printf '%s\n' "larderkv_sha=$sha" "kvrocks_image=$kv_digest" "larderkv_image=${LARDERKV_IMAGE:-}" "memtier_image=$MEMTIER_IMAGE" \
     "server_cpus=$SERVER_CPUS" "server_cores=$(server_cores)" "server_mem=$SERVER_MEM" "#server_nofile=$SERVER_NOFILE" \

@@ -65,7 +65,44 @@ set(TIDESDB_PATCHES
   # its floor until no reader pins it rather than only until its flush installs. a reclaim counted
   # only installed tables, so a scan holding a table whose values a compaction had just rewritten
   # elsewhere read unlinked segments and failed with TDB_ERR_IO
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-reader-floor.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-reader-floor.patch"
+  # a value-log reclaim purges every segment it retires from the id index in one pass, holding the index
+  # lock a chunk of buckets at a time, and removes entries by shifting their probe run back instead of
+  # leaving tombstones. a pass per segment under one hold kept every value read out for 0.3-0.75 s per
+  # segment, and the tombstones alone doubled the index (134M to 268M buckets, +6.4 GB, a 6.5 s resize
+  # under the lock). the index's size, resizes and purge timings are reported in tidesdb_db_stats_t
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-purge-chunked.patch"
+  # the backstop compaction scheduler's view of each family and of the value-log reclaim, for stats:
+  # how often a tick claimed a family, found it busy, skipped it on the memo or planned nothing, the
+  # jobs it queued and how they ended, and how long the current claim, job and reclaim have run
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-compaction-sched-stats.patch"
+  # a merge rewriting a value out of a draining value-log segment copies its stored block under a new id
+  # when the value was stored through the family's chain, instead of decoding and re-encoding it, and zstd
+  # keeps a compression context per thread. under zstd one such merge took 194 s instead of ~40 s, the log
+  # grew 1.5 GB/min meanwhile and outgrew the 30 GB cgroup
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-copy.patch"
+  # how much those rewrites cost, for stats: values and bytes rewritten out of draining segments, the
+  # time spent on them, and the live bytes the drainable segments still hold
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-stats.patch"
+  # a merge's rewrites publish their index entries 256 at a time under one write lock, not one per
+  # value: every GET reads through that lock, and the per-value wait was most of a rewrite's cost
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-respill-batch-index.patch"
+  # a merge stages its input removals and output adds as one manifest group: the pending batch is
+  # shared, so a flush committing in between made the removals durable without the outputs, and a
+  # kill -9 then lost every key the inputs held
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-atomic-groups.patch"
+  # the flush wait suite checks a checkpoint by the commits acked before it, not by the generation
+  # active at the call: a checkpoint finding that memtable empty rightly seals nothing, so a commit
+  # landing there after it returns left the generation queued and the old check failed under tsan
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-checkpoint-wait-empty-active.patch"
+  # a failed manifest commit dropped the whole shared pending batch, other jobs' staged groups with
+  # it, while the set kept them; the next commit now rewrites the log as a snapshot of the whole set
+  # (and a close tries once), so those jobs' later commits no longer report success over lost changes
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-failed-commit-snapshot.patch"
+  # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
+  # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
+  # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

@@ -1,0 +1,396 @@
+diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+--- a/src/sstable/sstable_builder.c
++++ b/src/sstable/sstable_builder.c
+@@ -66,6 +66,11 @@
+     sstable_vlog_ref_t *vlog_refs;
+     uint32_t vlog_ref_count;
+     uint32_t vlog_ref_cap;
++
++    /* index entries of values this build respilled and has not yet published; flushed before the
++     * table can be installed. nothing can read those values until then, so they go into the index
++     * a batch at a time rather than one write lock per value */
++    vlog_put_batch_t respill_batch;
+ };
+ 
+ /**
+@@ -76,6 +81,9 @@
+  * @param vlog_id the value's logical id
+  * @return TDB_SUCCESS, or TDB_ERR_MEMORY when the histogram could not grow
+  */
++static int sstable_builder_note_segment(sstable_builder_t *builder, uint64_t segment,
++                                        uint64_t bytes);
++
+ static int sstable_builder_note_value(sstable_builder_t *builder, uint64_t vlog_id)
+ {
+     uint64_t segment = 0;
+@@ -86,7 +94,21 @@
+          * there is nothing to attribute. a read of it would fail the same way */
+         return TDB_SUCCESS;
+     }
++    return sstable_builder_note_segment(builder, segment, bytes);
++}
+ 
++/**
++ * sstable_builder_note_segment
++ * records that one separated value of this table, of bytes framed bytes, lives in a value-log
++ * segment; for a respilled value, whose id is not in the index yet
++ * @param builder the builder
++ * @param segment the segment's number
++ * @param bytes the value's framed bytes
++ * @return TDB_SUCCESS, or TDB_ERR_MEMORY when the histogram could not grow
++ */
++static int sstable_builder_note_segment(sstable_builder_t *builder, uint64_t segment,
++                                        uint64_t bytes)
++{
+     size_t lo = 0;
+     size_t hi = builder->vlog_ref_count;
+     while (lo < hi)
+@@ -336,12 +358,18 @@
+     {
+         /* copied rather than decoded and re-encoded when its chain is the family's, so the rewrite
+          * costs a read and an append rather than two codec passes per value */
+-        uint64_t new_id = 0, disk = 0;
+-        if (vlog_respill(builder->vlog, vlog_id, builder->value_ids, builder->value_id_count,
+-                         &new_id, &disk) == VLOG_OK)
++        uint64_t new_id = 0, disk = 0, segment = 0;
++        const int rc = vlog_respill_batched(builder->vlog, vlog_id, builder->value_ids,
++                                            builder->value_id_count, &builder->respill_batch,
++                                            &new_id, &disk, &segment);
++        /* out of memory, which includes a batch that could not be published. the build stops:
++         * carrying the old reference on would leave a queued value nothing names, which is
++         * harmless, but a table naming a value whose entry never went in would read as lost */
++        if (rc == VLOG_ERR_MEMORY) return TDB_ERR_MEMORY;
++        if (rc == VLOG_OK)
+         {
+             builder->vlog_bytes += disk;
+-            const int noted = sstable_builder_note_value(builder, new_id);
++            const int noted = sstable_builder_note_segment(builder, segment, disk);
+             if (noted != TDB_SUCCESS) return noted;
+             return sstable_builder_emit(builder, key, key_size, NULL, value_size, new_id, seq, ttl,
+                                         flags);
+@@ -605,6 +633,11 @@
+ {
+     if (!builder || !out) return TDB_ERR_INVALID_ARGS;
+ 
++    /* the values this build respilled become readable once the table is installed, which the
++     * caller does after this returns, so their entries go in now */
++    if (builder->vlog && vlog_put_batch_flush(builder->vlog, &builder->respill_batch) != VLOG_OK)
++        return TDB_ERR_MEMORY;
++
+     btree_t *tree = NULL;
+     if (btree_builder_finish(builder->btree_builder, &tree) != 0) return TDB_ERR_MEMORY;
+     btree_builder_free(builder->btree_builder);
+@@ -661,6 +694,9 @@
+ void sstable_builder_free(sstable_builder_t *builder)
+ {
+     if (!builder) return;
++    /* a build abandoned before its finish leaves values nothing names; their entries still go in,
++     * as they did when every respill published its own, so the index matches the segments */
++    if (builder->vlog) (void)vlog_put_batch_flush(builder->vlog, &builder->respill_batch);
+     /* free the sub-builders only if a finish did not already consume them; klog_bm is borrowed and
+      * left to the caller on an unfinished build, or already moved into the sstable on a finished
+      * one */
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -655,8 +655,77 @@
+     return rc;
+ }
+ 
++int vlog_put_batch_flush(vlog_t *v, vlog_put_batch_t *batch)
++{
++    if (!v || !batch) return VLOG_ERR_INVALID;
++    if (batch->count == 0) return VLOG_OK;
++
++    /* the wait is what batching saves, so it is still counted: one wait per batch now, where it
++     * was one per value */
++    const uint64_t asked = tdb_monotonic_us();
++    pthread_rwlock_wrlock(&v->index_rw);
++    atomic_fetch_add_explicit(&v->respill_lock_us, tdb_monotonic_us() - asked,
++                              memory_order_relaxed);
++    uint32_t done = 0;
++    int rc = VLOG_OK;
++    for (; done < batch->count; done++)
++    {
++        const vlog_pending_put_t *p = &batch->puts[done];
++        rc = vlog_index_put(v, p->id, p->slot, p->offset, p->value_len, p->disk_len, p->chain);
++        if (rc != VLOG_OK) break;
++    }
++    pthread_rwlock_unlock(&v->index_rw);
++
++    /* what did not go in stays queued, so a retry or the builder's teardown can publish it */
++    memmove(batch->puts, batch->puts + done, (batch->count - done) * sizeof(*batch->puts));
++    batch->count -= done;
++    return rc;
++}
++
++/* the copied block's entry queued rather than published; the batch is flushed once full */
++static int vlog_append_queued(vlog_t *v, const uint64_t id, const uint8_t *payload,
++                              const size_t payload_len, const uint64_t value_len,
++                              const uint64_t chain, vlog_put_batch_t *batch, vlog_id_t *out_id,
++                              uint64_t *out_disk_bytes, uint64_t *out_segment)
++{
++    /* a full batch the last call could not publish is retried first, so the queue never overflows */
++    if (batch->count == VLOG_PUT_BATCH_MAX)
++    {
++        const int flushed = vlog_put_batch_flush(v, batch);
++        if (flushed != VLOG_OK) return flushed;
++    }
++
++    uint32_t slot = 0;
++    uint64_t offset = 0;
++    const uint64_t framed = block_manager_framed_size((uint32_t)payload_len);
++    const uint64_t t0 = tdb_monotonic_us();
++    const int rc = vlog_segment_append(v, payload, payload_len, &slot, &offset);
++    atomic_fetch_add_explicit(&v->respill_append_us, tdb_monotonic_us() - t0,
++                              memory_order_relaxed);
++    if (rc != VLOG_OK) return rc;
++    atomic_fetch_add_explicit(&v->bytes_written, framed, memory_order_relaxed);
++
++    batch->puts[batch->count++] = (vlog_pending_put_t){.id = id,
++                                                       .offset = offset,
++                                                       .value_len = value_len,
++                                                       .disk_len = framed,
++                                                       .chain = chain,
++                                                       .slot = slot};
++    /* the number rather than the slot, as vlog_segment_of gives it. the slot cannot be reused
++     * meanwhile: the builder's floor keeps the segment from being retired */
++    *out_segment = v->segments[slot].number;
++    *out_id = id;
++    if (out_disk_bytes) *out_disk_bytes = framed;
++
++    /* the value is written either way; a failed publish is reported so the build is not installed,
++     * and the entries stay queued */
++    if (batch->count == VLOG_PUT_BATCH_MAX) return vlog_put_batch_flush(v, batch);
++    return VLOG_OK;
++}
++
+ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count,
+-                             vlog_id_t *out_id, uint64_t *out_disk_bytes)
++                             vlog_put_batch_t *batch, vlog_id_t *out_id, uint64_t *out_disk_bytes,
++                             uint64_t *out_segment)
+ {
+     if (!v || id == VLOG_ID_INVALID || !out_id || id_count < 0 ||
+         id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
+@@ -703,7 +772,12 @@
+      * so it is decoded and encoded afresh, as a respill always was */
+     if (stored_count != id_count ||
+         (id_count > 0 && memcmp(src + VLOG_BLK_HDR_SIZE, ids, (size_t)id_count) != 0))
+-        return vlog_respill_decoded(v, id, ids, id_count, out_id, out_disk_bytes);
++    {
++        int rc = vlog_respill_decoded(v, id, ids, id_count, out_id, out_disk_bytes);
++        uint64_t ignored = 0;
++        if (rc == VLOG_OK && out_segment) rc = vlog_segment_of(v, *out_id, out_segment, &ignored);
++        return rc;
++    }
+ 
+     /* the same chain, so the stored bytes are already what an encode would produce: the block is
+      * copied under a fresh id and the codec is not run at all. a merge rewriting the values of a
+@@ -714,21 +788,25 @@
+     memcpy(payload, src, payload_len);
+     const uint64_t new_id = atomic_fetch_add(&v->next_id, 1);
+     encode_uint64_le_compat(payload, new_id);
+-    const int rc = vlog_append_indexed_timed(v, new_id, payload, payload_len, value_len,
+-                                             vlog_chain_key(ids, id_count), out_id,
+-                                             out_disk_bytes, 1);
++    const uint64_t chain = vlog_chain_key(ids, id_count);
++    const int rc = batch ? vlog_append_queued(v, new_id, payload, payload_len, value_len, chain,
++                                              batch, out_id, out_disk_bytes, out_segment)
++                         : vlog_append_indexed_timed(v, new_id, payload, payload_len, value_len,
++                                                     chain, out_id, out_disk_bytes, 1);
+     free(payload);
+     return rc;
+ }
+ 
+-int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog_id_t *out_id,
+-                 uint64_t *out_disk_bytes)
++/* timed and counted so a merge that runs long can be told apart: many values rewritten, or few
++ * rewritten slowly because their blocks had to come from the device */
++static int vlog_respill_counted(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count,
++                                vlog_put_batch_t *batch, vlog_id_t *out_id,
++                                uint64_t *out_disk_bytes, uint64_t *out_segment)
+ {
+-    /* timed and counted so a merge that runs long can be told apart: many values rewritten, or
+-     * few rewritten slowly because their blocks had to come from the device */
+     const uint64_t started = tdb_monotonic_us();
+     uint64_t disk = 0;
+-    const int rc = vlog_respill_once(v, id, ids, id_count, out_id, &disk);
++    const int rc =
++        vlog_respill_once(v, id, ids, id_count, batch, out_id, &disk, out_segment);
+     if (out_disk_bytes) *out_disk_bytes = disk;
+     if (rc == VLOG_OK && v)
+     {
+@@ -740,6 +818,20 @@
+     return rc;
+ }
+ 
++int vlog_respill_batched(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count,
++                         vlog_put_batch_t *batch, vlog_id_t *out_id, uint64_t *out_disk_bytes,
++                         uint64_t *out_segment)
++{
++    if (!batch || !out_segment) return VLOG_ERR_INVALID;
++    return vlog_respill_counted(v, id, ids, id_count, batch, out_id, out_disk_bytes, out_segment);
++}
++
++int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog_id_t *out_id,
++                 uint64_t *out_disk_bytes)
++{
++    return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
++}
++
+ int vlog_sync(vlog_t *v)
+ {
+     if (!v) return VLOG_ERR_INVALID;
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -338,6 +338,66 @@
+ int vlog_respill(vlog_t *vlog, vlog_id_t id, const uint8_t *ids, int id_count,
+                  vlog_id_t *out_id, uint64_t *out_disk_bytes);
+ 
++/* how many respilled values a builder appends before it publishes their index entries */
++#define VLOG_PUT_BATCH_MAX 256
++
++/* one respilled value's index entry, written to its segment but not yet in the index */
++typedef struct
++{
++    uint64_t id;
++    uint64_t offset;
++    uint64_t value_len;
++    uint64_t disk_len;
++    uint64_t chain;
++    uint32_t slot;
++} vlog_pending_put_t;
++
++/**
++ * vlog_put_batch_t
++ * the index entries of values a builder respilled and has not yet published. every read of a value
++ * takes the index lock for reading, and a merge emptying a draining segment otherwise took it for
++ * writing once per value -- under a steady stream of reads each of those waits cost more than the
++ * copy itself. the values are not reachable until the table naming them is installed, so their
++ * entries can wait and go in together under one hold. zero-initialised is empty; owned by one
++ * builder and used from its thread only
++ */
++typedef struct
++{
++    vlog_pending_put_t puts[VLOG_PUT_BATCH_MAX];
++    uint32_t count;
++} vlog_put_batch_t;
++
++/**
++ * vlog_respill_batched
++ * vlog_respill, but a copied block's index entry is queued on batch rather than published, and the
++ * batch is flushed once full. the caller must flush the batch before anything can read the new id,
++ * that is before the table naming it is installed. a value that had to be re-encoded is published
++ * at once, as vlog_respill does
++ * @param vlog handle
++ * @param id the value's current logical id
++ * @param ids the encoding ids the new copy is to be stored through, in order
++ * @param id_count how many ids, 0 for verbatim
++ * @param batch the builder's pending entries
++ * @param out_id receives the new id
++ * @param out_disk_bytes optional, receives the framed on-disk bytes of the new block
++ * @param out_segment receives the number of the segment the new block landed in
++ * @return as vlog_respill. VLOG_ERR_MEMORY may also mean a full batch could not be published, in
++ *         which case its entries stay queued and the build must not be installed
++ */
++int vlog_respill_batched(vlog_t *vlog, vlog_id_t id, const uint8_t *ids, int id_count,
++                         vlog_put_batch_t *batch, vlog_id_t *out_id, uint64_t *out_disk_bytes,
++                         uint64_t *out_segment);
++
++/**
++ * vlog_put_batch_flush
++ * publishes every queued entry under one hold of the index lock and empties the batch
++ * @param vlog handle
++ * @param batch the builder's pending entries
++ * @return VLOG_OK, VLOG_ERR_INVALID, or VLOG_ERR_MEMORY when the index could not grow, in which case
++ *         the entries not yet published stay queued
++ */
++int vlog_put_batch_flush(vlog_t *vlog, vlog_put_batch_t *batch);
++
+ /**
+  * vlog_evict_idle_segments
+  * gives back the descriptors of sealed segments nothing is reading, leaving the segments usable --
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -346,6 +346,71 @@
+     vlog_close(v);
+ }
+ 
++/* a batched respill writes the copy at once but publishes its index entry only when the batch is
++ * flushed -- by the caller, or by the respill that fills it -- and the stats count what it wrote */
++void test_respill_batched_publishes_on_flush(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++
++    uint8_t *a = runs(V_LARGE, 7);
++    vlog_id_t orig = 0, copied = 0;
++    uint64_t orig_disk = 0, copied_disk = 0, segment = 0, expect_segment = 0, ignored = 0;
++    ASSERT_TRUE(vlog_write(v, a, V_LARGE, NULL, 0, &orig, &orig_disk) == VLOG_OK);
++
++    vlog_put_batch_t *batch = calloc(1, sizeof(*batch));
++    ASSERT_TRUE(batch != NULL);
++    ASSERT_TRUE(vlog_respill_batched(v, orig, NULL, 0, batch, &copied, &copied_disk, &segment) ==
++                VLOG_OK);
++    ASSERT_TRUE(copied != orig);
++    ASSERT_EQ(copied_disk, orig_disk);
++    ASSERT_EQ(batch->count, 1u);
++    uint8_t *got = NULL;
++    size_t got_len = 0;
++    ASSERT_TRUE(vlog_read(v, copied, &got, &got_len) == VLOG_ERR_NOT_FOUND);
++
++    ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK);
++    ASSERT_EQ(batch->count, 0u);
++    assert_reads(v, copied, a, V_LARGE);
++    ASSERT_TRUE(vlog_segment_of(v, copied, &expect_segment, &ignored) == VLOG_OK);
++    ASSERT_EQ(segment, expect_segment);
++    ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK); /* an empty batch is a no-op */
++
++    /* the respill that fills the batch publishes the whole of it */
++    vlog_id_t ids[VLOG_PUT_BATCH_MAX];
++    for (int i = 0; i < VLOG_PUT_BATCH_MAX; i++)
++        ASSERT_TRUE(vlog_respill_batched(v, orig, NULL, 0, batch, &ids[i], NULL, &segment) ==
++                    VLOG_OK);
++    ASSERT_EQ(batch->count, 0u);
++    assert_reads(v, ids[0], a, V_LARGE);
++    assert_reads(v, ids[VLOG_PUT_BATCH_MAX - 1], a, V_LARGE);
++
++    vlog_stats_t st;
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    ASSERT_EQ(st.respill_values, (uint64_t)VLOG_PUT_BATCH_MAX + 1);
++    ASSERT_EQ(st.respill_bytes, ((uint64_t)VLOG_PUT_BATCH_MAX + 1) * orig_disk);
++
++    /* an entry still queued when the store closes is not lost: the reopen rebuilds it from the
++     * block */
++    vlog_id_t queued = 0;
++    ASSERT_TRUE(vlog_respill_batched(v, orig, NULL, 0, batch, &queued, NULL, &segment) ==
++                VLOG_OK);
++    vlog_close(v);
++    v = open_store(TDB_COMPRESS_NONE, 0);
++    assert_reads(v, queued, a, V_LARGE);
++
++    vlog_id_t out = 0;
++    ASSERT_TRUE(vlog_respill_batched(v, orig, NULL, 0, NULL, &out, NULL, &segment) ==
++                VLOG_ERR_INVALID);
++    ASSERT_TRUE(vlog_respill_batched(v, orig, NULL, 0, batch, &out, NULL, NULL) ==
++                VLOG_ERR_INVALID);
++    ASSERT_TRUE(vlog_put_batch_flush(NULL, batch) == VLOG_ERR_INVALID);
++
++    free(batch);
++    free(a);
++    vlog_close(v);
++}
++
+ void test_compression_compressible(void)
+ {
+     fresh_dir();
+@@ -1503,6 +1568,7 @@
+     RUN_TEST(test_concurrent_reads_writes_and_reclaim, tests_passed);
+     RUN_TEST(test_reclaim_never_retires_a_segment_a_roll_is_publishing, tests_passed);
+     RUN_TEST(test_respill_copies_a_block_under_its_own_chain, tests_passed);
++    RUN_TEST(test_respill_batched_publishes_on_flush, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }

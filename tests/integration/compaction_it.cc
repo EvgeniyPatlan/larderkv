@@ -147,6 +147,23 @@ TEST(CompactionIT, InfoReportsCompactionBytes) {
     EXPECT_GE(Info(*c, std::string("cf_") + name + "_flush_bytes_written"), 0) << name;
   EXPECT_TRUE(std::regex_match(InfoStr(*c, "cf_subkey_levels"), std::regex(R"(L1=\d+/\d+(,L\d+=\d+/\d+)*)")))
       << InfoStr(*c, "cf_subkey_levels");
+  // The engine's background scheduler ticks claim every idle family, and what they did is reported per
+  // family.
+  EXPECT_GE(WaitAtLeast(*c, "cf_subkey_sched_claims", 1), 1);
+  EXPECT_GE(Info(*c, "cf_subkey_sched_jobs_queued"), Info(*c, "cf_subkey_sched_jobs_started"));
+  EXPECT_GE(Info(*c, "cf_subkey_sched_jobs_started"), Info(*c, "cf_subkey_sched_jobs_finished"));
+  EXPECT_LE(Info(*c, "cf_meta_sched_compacting"), 1);
+  EXPECT_LE(Info(*c, "storage_vlog_gc_active"), 1);
+  // Rewrites out of draining value-log segments are reported, and every one is an append.
+  EXPECT_GE(Info(*c, "storage_vlog_bytes_written"), Info(*c, "storage_vlog_respill_bytes"));
+  EXPECT_GE(Info(*c, "storage_vlog_respill_values"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_read_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_append_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_respill_lock_us"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_segments_drainable"), 0);
+  EXPECT_GE(Info(*c, "storage_vlog_drainable_live_bytes"), 0);
+  EXPECT_GE(Info(*c, "storage_compaction_pending"), 0);
 }
 
 }  // namespace

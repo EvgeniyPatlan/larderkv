@@ -1,0 +1,87 @@
+{
+ "source": "Percona-Lab/kv-compress-bench RESULTS.md @ 292c1c0, 'Stores, 40 GB' table",
+ "host": "Xeon E-2286G (6 cores, turbo off), 32 GB RAM (31 usable), SATA SSD, kernel 7.0; server on 6 CPUs, no container",
+ "columns": [
+  "Valkey + zram lz4",
+  "Kvrocks shipped (snappy)",
+  "Kvrocks lz4",
+  "Kvrocks zstd",
+  "Lavik",
+  "TidesKV lz4, sync none",
+  "TidesKV zstd, sync none"
+ ],
+ "rows": {
+  "uniform": [
+   "107.2k",
+   "91.7k",
+   "115.5k",
+   "87.7k",
+   "75.6k",
+   "217.4k",
+   "165.1k"
+  ],
+  "zipfian 0.99": [
+   "138.5k",
+   "146.5k",
+   "158.9k",
+   "128.2k",
+   "77.6k",
+   "230.0k",
+   "148.3k"
+  ],
+  "hotspot 10%/90%": [
+   "140.4k",
+   "104.9k",
+   "125.5k",
+   "87.3k",
+   "69.4k",
+   "162.6k",
+   "177.7k"
+  ],
+  "normal (sd 5%)": [
+   "146.7k",
+   "116.2k",
+   "133.9k",
+   "111.5k",
+   "74.2k",
+   "201.9k",
+   "176.7k"
+  ],
+  "uniform @ 50k ops/s p99 / p99.9 \u00b5s": [
+   "99 / 205",
+   "579 / 2820",
+   "201 / 556",
+   "2206 / 8139",
+   "98763 / 251527",
+   "7801405 / 8640266",
+   "131 / 155"
+  ],
+  "zipfian @ 50k ops/s p99 / p99.9 \u00b5s": [
+   "70 / 110",
+   "186 / 295",
+   "167 / 207",
+   "191 / 450",
+   "42631 / 104268",
+   "104 / 119",
+   "142 / 177"
+  ],
+  "server CPU \u00b5s/op (uniform)": [
+   "9.3",
+   "64.9",
+   "51.5",
+   "68.0",
+   "50.8",
+   "27.5",
+   "35.3"
+  ],
+  "stall seconds, all 6 points": [
+   "0",
+   "0",
+   "0",
+   "0",
+   "17",
+   "29",
+   "4"
+  ]
+ }
+}

@@ -41,6 +41,7 @@ Fields PersistenceFields(const ServerStats& s) {
               {"tombstones", std::to_string(s.storage_tombstones)},
               {"flushes", std::to_string(s.storage_flushes)},
               {"compactions", std::to_string(s.storage_compactions)},
+              {"storage_compaction_pending", std::to_string(s.storage_compaction_pending)},
               {"storage_memtable_queue_bytes", std::to_string(s.storage_memtable_queue_bytes)},
               {"storage_writes_throttled", std::to_string(s.storage_writes_throttled)},
               {"storage_writes_blocked", std::to_string(s.storage_writes_blocked)},
@@ -49,6 +50,8 @@ Fields PersistenceFields(const ServerStats& s) {
               {"storage_block_cache_entries", std::to_string(s.storage_block_cache_entries)},
               {"background_compactions", std::to_string(s.background_compactions)},
               {"background_compaction_failures", std::to_string(s.background_compaction_failures)}};
+  for (const auto& [name, value] : s.storage_vlog)
+    f.emplace_back("storage_vlog_" + name, std::to_string(value));
   for (const auto& io : s.storage_cf_io) {
     const std::string p = "cf_" + io.name + "_";
     f.insert(f.end(), {{p + "flush_bytes_written", std::to_string(io.flush_bytes_written)},
@@ -56,6 +59,8 @@ Fields PersistenceFields(const ServerStats& s) {
                        {p + "compaction_bytes_written", std::to_string(io.compaction_bytes_written)},
                        {p + "user_bytes_written", std::to_string(io.user_bytes_written)},
                        {p + "levels", io.levels}});
+    const std::string sched = p + "sched_";
+    for (const auto& [name, value] : io.sched) f.emplace_back(sched + name, std::to_string(value));
   }
   if (!s.loading) return f;
   f.insert(f.end(), {{"loading_start_time", std::to_string(s.loading_start_time)},
