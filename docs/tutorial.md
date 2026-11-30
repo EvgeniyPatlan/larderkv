@@ -379,8 +379,9 @@ Use `full` for data you cannot lose, `interval` for most workloads, and `none` f
 - TidesDB writes the file and the cause to standard error: an I/O error, a file that is damaged, a missing file, or not enough memory or file descriptors.
 - An I/O error, missing memory or too few descriptors can be temporary: fix the cause (disk, limits, permissions) and start again. For a damaged or missing file, restore it, or the whole directory, from a backup, or do a full sync from another node into an empty directory.
 - A torn record at the end of a log, which a crash can leave, does not stop the start.
-- **Do not delete `MANIFEST` to get past it.** It is the only file that holds the column family names. Without it they are rebuilt under other names, LarderKV creates its families empty, and the data is lost to it.
-- With `sync-mode none` a power loss can leave a table half written, and the server then refuses to start. `full` and `interval` sync a table before the `MANIFEST` names it, so on a disk that keeps what it has synced only `none` is exposed to this. A server crash or `kill -9` does not cause it in any mode.
+- **Do not delete `MANIFEST` to get past it: that destroys the data.** Nothing names the tables any more, so the next start removes every table file and uses up the logs.
+- A store that an older version opened by skipping a table can refuse to start after an upgrade, because that table is now required.
+- With `sync-mode none` a power loss can leave a table half written or missing, and the server then refuses to start. `full` and `interval` sync a table before the `MANIFEST` names it, so on a disk that keeps what it has synced only `none` is exposed to this. A server crash or `kill -9` does not cause it in any mode.
 
 ### Expiry
 

@@ -108,7 +108,8 @@ set(TIDESDB_PATCHES
   # open. A drop removes its tables, and a flush or reclaim their values, only once its commit landed
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch"
   # the same for logs and value log segments: a failed read, allocation or directory listing was taken
-  # for their end, and what lay past it was lost. A torn tail still ends a log as before
+  # for their end, and what lay past it was lost. A torn tail still ends a log as before. And a start
+  # reuses a value log segment with nothing in it instead of adding one each time
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and

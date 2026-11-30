@@ -322,7 +322,7 @@ index 5447ff1..d623d87 100644
  {
      if (!cursor) return NULL;
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index e8d54df..6f96069 100644
+index e8d54df..15d583e 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -8,6 +8,7 @@
@@ -396,26 +396,26 @@ index e8d54df..6f96069 100644
 +        block_manager_block_t *block = NULL;
 +        int read = block_manager_read_block(bm, offset, &block, &size);
 +        if (read == BLOCK_MANAGER_READ_DAMAGED)
-+        {
-+            read = vlog_recover_next(bm, offset, size, fsize, &pos);
-+            if (read == BLOCK_MANAGER_READ_OK) continue;
-+            if (read == BLOCK_MANAGER_READ_DAMAGED) break;
-+        }
-+        if (read == BLOCK_MANAGER_READ_FAILED)
          {
 -            if (block_manager_cursor_resync_past_hole(&cur) == 0) continue;
 -            if (block_manager_cursor_skip_corrupt(&cur) == 0) continue;
 -            break;
++            read = vlog_recover_next(bm, offset, size, fsize, &pos);
++            if (read == BLOCK_MANAGER_READ_OK) continue;
++            if (read == BLOCK_MANAGER_READ_DAMAGED) break;
+         }
++        if (read == BLOCK_MANAGER_READ_FAILED)
++        {
 +            TDB_DEBUG_LOG(TDB_LOG_ERROR, "vlog segment %s could not be read at %llu: %s",
 +                          bm->file_path, (unsigned long long)offset, strerror(errno));
 +            return VLOG_ERR_IO;
-         }
++        }
 +        pos += block_manager_framed_size(size);
 +        block_manager_readahead_note(bm, &ra, offset, pos - offset);
          if (block->size >= VLOG_BLK_HDR_SIZE)
          {
              const uint64_t id = decode_uint64_le_compat(block->data);
-@@ -282,7 +322,6 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
+@@ -282,19 +322,58 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
          }
          block_manager_block_free(block);
          if (rc != VLOG_OK) break;
@@ -423,6 +423,100 @@ index e8d54df..6f96069 100644
      }
      return rc;
  }
+ 
++/**
++ * vlog_segment_unused
++ * whether a segment holds a header and not one byte more, as one an open made for its appends and
++ * never appended to does. its size and header were read when it was opened, so one that could not
++ * be is never taken for this, and neither is one a first record was being written to
++ * @param v vlog handle
++ * @param slot the segment's table slot, open
++ * @return 1 when it holds nothing at all, 0 otherwise
++ */
++static int vlog_segment_unused(const vlog_t *v, uint32_t slot)
++{
++    block_manager_t *bm = atomic_load_explicit(&v->segments[slot].bm, memory_order_acquire);
++    uint64_t size = 0;
++    return bm && block_manager_get_size(bm, &size) == 0 && size == BLOCK_MANAGER_HEADER_SIZE;
++}
++
++/**
++ * vlog_drop_unused
++ * takes away the segments found unused but the one now taking appends. every open made one, so a
++ * store started often enough without a value to separate ran out of descriptors for them. nothing
++ * names a segment without a record in it, and the highest number stays taken, so none comes back
++ * @param v vlog handle, the active segment already chosen
++ * @param unused the slots found unused
++ * @param n how many
++ */
++static void vlog_drop_unused(vlog_t *v, const uint32_t *unused, const size_t n)
++{
++    for (size_t i = 0; i < n; i++)
++        if (unused[i] != atomic_load_explicit(&v->active_slot, memory_order_acquire))
++            (void)vlog_segment_retire(v, unused[i]);
++}
++
+ /**
+  * vlog_adopt_segments
+- * opens every segment already in the store directory, ascending, and rebuilds the index from them
++ * opens every segment already in the store directory, ascending, and rebuilds the index from them.
++ * the ones holding nothing are noted, and their descriptors given back so that however many there
++ * are does not stop the store opening
+  * @param v vlog handle
++ * @param unused receives the slots of the segments holding nothing, VLOG_MAX_SEGMENTS of them fit
++ * @param out_unused receives how many
++ * @param out_last_unused receives whether the highest-numbered segment is one of them, the last
+  * @return VLOG_OK, VLOG_ERR_IO, VLOG_ERR_MEMORY, or VLOG_ERR_FULL
+  */
+-static int vlog_adopt_segments(vlog_t *v)
++static int vlog_adopt_segments(vlog_t *v, uint32_t *unused, size_t *out_unused,
++                               int *out_last_unused)
+ {
++    *out_unused = 0;
++    *out_last_unused = 0;
+     uint64_t *numbers = calloc(VLOG_MAX_SEGMENTS, sizeof(*numbers));
+     if (!numbers) return VLOG_ERR_MEMORY;
+ 
+@@ -307,6 +386,12 @@ static int vlog_adopt_segments(vlog_t *v)
+         uint32_t slot = 0;
+         rc = vlog_segment_open(v, numbers[i], &slot);
+         if (rc == VLOG_OK) rc = vlog_recover_segment(v, slot, &max_id);
++        if (rc != VLOG_OK || !vlog_segment_unused(v, slot)) continue;
++        unused[(*out_unused)++] = slot;
++        if (i + 1 == count)
++            *out_last_unused = 1;
++        else
++            (void)vlog_segment_evict(v, slot);
+     }
+     free(numbers);
+ 
+@@ -347,8 +432,16 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+         return VLOG_ERR_MEMORY;
+     }
+ 
+-    int rc = vlog_adopt_segments(v);
+-    if (rc == VLOG_OK)
++    uint32_t unused[VLOG_MAX_SEGMENTS];
++    size_t n_unused = 0;
++    int last_unused = 0;
++    int rc = vlog_adopt_segments(v, unused, &n_unused, &last_unused);
++    if (rc == VLOG_OK && last_unused)
++    {
++        /* the newest segment holds nothing, so it is as good as a fresh one */
++        atomic_store(&v->active_slot, unused[n_unused - 1]);
++    }
++    else if (rc == VLOG_OK)
+     {
+         /* appends land in a fresh segment rather than extending the newest recovered one, so a
+          * segment sealed before a restart stays immutable across it and reclaim never has to
+@@ -357,6 +450,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+         rc = vlog_segment_open(v, atomic_load(&v->next_number), &slot);
+         if (rc == VLOG_OK) atomic_store(&v->active_slot, slot);
+     }
++    if (rc == VLOG_OK) vlog_drop_unused(v, unused, n_unused);
+     if (rc != VLOG_OK)
+     {
+         vlog_close(v);
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
 index dab0e97..be0a738 100644
 --- a/src/sstable/vlog_segment.c
@@ -600,7 +694,7 @@ index 479bdfb..9b1db8d 100644
   * tidesdb_l0_scan_aborts
   * collect every aborted commit sequence a log names, without applying anything
 diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
-index 0a0ec01..8d87134 100644
+index d48b354..2752427 100644
 --- a/test/alloc_fault__tests.c
 +++ b/test/alloc_fault__tests.c
 @@ -690,7 +690,9 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
@@ -737,10 +831,10 @@ index 0a0ec01..8d87134 100644
 +    return n;
 +}
 +
- /* an allocation refused while the manifest's log is opened says nothing about the file, which
-  * stays. the log holds no block, since a replay's allocations are the replay's to answer for */
- void test_alloc_failure_opening_a_manifest_keeps_the_file(void)
-@@ -801,6 +916,78 @@ void test_alloc_failure_opening_a_manifest_keeps_the_file(void)
+ /* how many adds may be staged beside the drop, enough to fill the batch it would be staged in */
+ #define AF_DROP_STAGED_MAX 200
+ 
+@@ -847,6 +962,78 @@ void test_alloc_failure_opening_a_manifest_keeps_the_file(void)
      (void)remove_directory(AF_DIR);
  }
  
@@ -819,16 +913,16 @@ index 0a0ec01..8d87134 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -812,6 +999,7 @@ int main(int argc, char **argv)
-     RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
+@@ -859,6 +1046,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
+     RUN_TEST(test_alloc_failure_staging_a_drop_is_owed, tests_passed);
      RUN_TEST(test_alloc_failure_opening_a_manifest_keeps_the_file, tests_passed);
 +    RUN_TEST(test_alloc_failure_in_an_open_loses_nothing, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
-index de0946b..c250db5 100644
+index 33f1841..20cc621 100644
 --- a/test/crash_recovery__tests.c
 +++ b/test/crash_recovery__tests.c
 @@ -11,6 +11,7 @@
@@ -839,18 +933,27 @@ index de0946b..c250db5 100644
  #include <fcntl.h>
  #include <stdarg.h>
  #include <sys/stat.h>
-@@ -512,8 +513,9 @@ static __thread int cr_bad_seen = 0;
+@@ -48,6 +49,7 @@ static int tests_failed = 0;
+ #define CR_PHASE_OPEN    "open"
+ #define CR_PHASE_STORE   "store"
+ #define CR_PHASE_DROP    "drop"
++#define CR_PHASE_START   "start"
+ 
+ /* how the open phase's child reports what tidesdb_open returned, distinct from each other and from
+  * the status of a child that failed to start */
+@@ -512,9 +514,10 @@ static __thread int cr_bad_seen = 0;
  static __thread int cr_bad_trips = 0;
  
  /* which of this thread's calls is to fail, counted from 1 and naming the file when a path is given;
 - * 0 for none. the stat of a file and the open of one */
 + * 0 for none. the stat of a file, the listing of a directory, and the open of a file */
  static __thread int cr_bad_fstat = 0;
+ static __thread int cr_bad_lseek = 0; /* and every seek of the file as well */
 +static __thread int cr_bad_opendir = 0;
  static __thread const char *cr_bad_open = NULL;
  /* set to refuse every write to a manifest or the snapshot that would replace it, on any thread */
  static _Atomic(int) cr_no_manifest_writes = 0;
-@@ -542,6 +544,19 @@ int fstat(int fd, struct stat *st)
+@@ -543,6 +546,19 @@ int fstat(int fd, struct stat *st)
      return cr_real_fstat(fd, st);
  }
  
@@ -867,10 +970,10 @@ index de0946b..c250db5 100644
 +    return real(path);
 +}
 +
- int open(const char *path, int flags, ...)
+ off_t lseek(int fd, off_t offset, int whence)
  {
-     mode_t mode = 0;
-@@ -622,6 +637,24 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+     struct stat st;
+@@ -635,6 +651,24 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset)
      return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
  }
  
@@ -895,18 +998,19 @@ index de0946b..c250db5 100644
  static void cr_fault_page(const char *path, const int64_t page)
  {
      struct stat st;
-@@ -645,7 +678,10 @@ static void cr_fault_nth(const char *path, const int nth)
+@@ -658,8 +692,11 @@ static void cr_fault_nth(const char *path, const int nth)
  static void cr_fault_clear(void)
  {
      cr_bad_inode = 0;
 +    cr_bad_readdir_after = -1;
 +    cr_bad_readdir_once = 0;
      cr_bad_fstat = 0;
+     cr_bad_lseek = 0;
 +    cr_bad_opendir = 0;
      cr_bad_open = NULL;
  }
  
-@@ -995,6 +1031,24 @@ void test_open_keeps_a_table_it_could_not_read(void)
+@@ -1009,6 +1046,24 @@ void test_open_keeps_a_table_it_could_not_read(void)
  #endif
  }
  
@@ -931,7 +1035,7 @@ index de0946b..c250db5 100644
  #ifdef __linux__
  static int cr_find_ext(const cr_file_t *files, const int n, const char *ext, const int last)
  {
-@@ -1008,6 +1062,59 @@ static int cr_find_ext(const cr_file_t *files, const int n, const char *ext, con
+@@ -1022,6 +1077,59 @@ static int cr_find_ext(const cr_file_t *files, const int n, const char *ext, con
  }
  #endif
  
@@ -991,10 +1095,68 @@ index de0946b..c250db5 100644
  /* a table that is not whole fails the open, at L1 as below it, whatever its logs hold, and nothing
   * is written: put back as it was, it opens with every key. lengths a torn output can have, none of
   * it, and a byte changed anywhere in its footer or in the range deletes the footer names */
-@@ -1336,6 +1443,49 @@ void test_drop_whose_commit_failed_keeps_the_family(void)
+@@ -1357,6 +1465,107 @@ void test_drop_whose_commit_failed_keeps_the_family(void)
  #endif
  }
  
++#ifdef __linux__
++#define CR_STARTS 25
++
++static int cr_count_ext(const char *ext)
++{
++    cr_file_t now[CR_STORE_FILES];
++    const int m = cr_load_dir(CR_STORE_DIR, now);
++    int count = 0;
++    for (int i = 0; i < m; i++) count += cr_has_ext(now[i].name, ext);
++    cr_free_dir(now, m);
++    return count;
++}
++#endif
++
++/* however often a store is started, whether the start fails, ends in a close or ends in a kill, it
++ * holds no more segments and logs than it started with and one of each to append to */
++void test_starts_do_not_gather_segments_or_logs(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    const int l1 = cr_find_ext(files, n, CR_KLOG_EXT, 1);
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    const int segments = cr_count_ext(CR_VLOG_EXT), logs = cr_count_ext(CR_WAL_EXT);
++    char path[512];
++    cr_path(path, sizeof(path), CR_STORE_DIR, files[l1].name);
++    ASSERT_EQ(remove(path), 0);
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    for (int i = 0; i < CR_STARTS; i++) ASSERT_TRUE(tidesdb_open(&cfg, &db) != TDB_SUCCESS);
++    fprintf(stderr, "failed starts: %d segments of %d, %d logs of %d\n", cr_count_ext(CR_VLOG_EXT),
++            segments, cr_count_ext(CR_WAL_EXT), logs);
++    ASSERT_TRUE(cr_count_ext(CR_VLOG_EXT) <= segments + 1);
++    ASSERT_TRUE(cr_count_ext(CR_WAL_EXT) <= logs + 1);
++
++    cr_write_file(path, files[l1].bytes, files[l1].size);
++    for (int i = 0; i < CR_STARTS; i++)
++    {
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        if (i % 5) continue;
++        ASSERT_EQ(test_spawn_self(cr_exe, CR_CHILD_FLAG, CR_PHASE_START, CR_OPEN_NTH, NULL), 0);
++    }
++    fprintf(stderr, "good starts: %d segments of %d, %d logs of %d\n", cr_count_ext(CR_VLOG_EXT),
++            segments, cr_count_ext(CR_WAL_EXT), logs);
++    ASSERT_TRUE(cr_count_ext(CR_VLOG_EXT) <= segments + 1);
++    ASSERT_TRUE(cr_count_ext(CR_WAL_EXT) <= logs + 1);
++
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(cr_store_wrong(db, CR_CF, CR_STORE_PARTS), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
 +/* which of two records of one name holds data is asked of the logs, and a log that could not be
 + * read has not answered */
 +void test_duplicate_names_wait_for_a_log_they_could_not_read(void)
@@ -1041,7 +1203,7 @@ index de0946b..c250db5 100644
  /* a table left at its preallocated size reads as it did, and is left at that size: an open that
   * goes on to fail has changed nothing */
  void test_table_with_a_preallocated_tail_is_read_and_left_alone(void)
-@@ -1394,6 +1544,49 @@ void test_table_with_a_preallocated_tail_is_read_and_left_alone(void)
+@@ -1415,6 +1624,49 @@ void test_table_with_a_preallocated_tail_is_read_and_left_alone(void)
  #endif
  }
  
@@ -1091,7 +1253,23 @@ index de0946b..c250db5 100644
  /* the child half of a round -- run the named phase at the given crash point and never return. an
   * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
   * doing nothing at all */
-@@ -1429,12 +1622,17 @@ int main(int argc, char **argv)
+@@ -1429,6 +1681,15 @@ static void cr_run_child(const char *phase, uint64_t nth)
+     char store_dir[] = CR_STORE_DIR;
+     if (strcmp(phase, CR_PHASE_STORE) == 0) cr_store_child(store_dir);
+     if (strcmp(phase, CR_PHASE_DROP) == 0) cr_drop_child(dir, nth);
++    if (strcmp(phase, CR_PHASE_START) == 0)
++    {
++        /* started and killed, its flushes given a moment or not */
++        tidesdb_config_t cfg = cr_config(store_dir);
++        tidesdb_t *db = NULL;
++        if (tidesdb_open(&cfg, &db) != TDB_SUCCESS) _exit(1);
++        usleep(20000);
++        _exit(0);
++    }
+ #endif
+     _exit(2);
+ }
+@@ -1450,12 +1711,18 @@ int main(int argc, char **argv)
      RUN_TEST(test_crash_recovery_torn_compaction, tests_passed);
      RUN_TEST(test_open_refused_across_processes_after_a_same_process_refusal, tests_passed);
      RUN_TEST(test_open_keeps_a_table_it_could_not_read, tests_passed);
@@ -1105,15 +1283,26 @@ index de0946b..c250db5 100644
      RUN_TEST(test_open_keeps_a_file_it_could_not_stat, tests_passed);
      RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
      RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
++    RUN_TEST(test_starts_do_not_gather_segments_or_logs, tests_passed);
 +    RUN_TEST(test_duplicate_names_wait_for_a_log_they_could_not_read, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
-index dde90ac..4845ea7 100644
+index dde90ac..54a7b0b 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
-@@ -855,6 +855,52 @@ void test_recover_torn_tail_ignored(void)
+@@ -7,6 +7,9 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
+ 
++#ifndef _WIN32
++#include <sys/resource.h> /* the descriptor limit a store with many segments meets */
++#endif
+ #include "../src/base/errors.h"
+ #include "../src/io/block_manager.h"
+ #include "../src/sstable/vlog.h"
+@@ -855,6 +858,203 @@ void test_recover_torn_tail_ignored(void)
      vlog_close(v);
  }
  
@@ -1163,14 +1352,168 @@ index dde90ac..4845ea7 100644
 +    }
 +}
 +
++/* how many segment files the directory holds, in all and of a header alone */
++static int count_segment_files(int *out_bare)
++{
++    DIR *d = opendir(VDIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    *out_bare = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        if (!strstr(e->d_name, VLOG_SEGMENT_EXT)) continue;
++        char path[512];
++        snprintf(path, sizeof(path), "%s%s%s", VDIR, PATH_SEPARATOR, e->d_name);
++        struct stat st;
++        ASSERT_EQ(stat(path, &st), 0);
++        n++;
++        *out_bare += st.st_size == BLOCK_MANAGER_HEADER_SIZE;
++    }
++    closedir(d);
++    return n;
++}
++
++static void segment_path(const uint64_t number, char *out, const size_t cap)
++{
++    char name[VLOG_SEGMENT_NAME_MAX];
++    ASSERT_EQ(vlog_segment_name(number, name, sizeof(name)), VLOG_OK);
++    snprintf(out, cap, "%s%s%s", VDIR, PATH_SEPARATOR, name);
++}
++
++static void make_bare_segment(const uint64_t number)
++{
++    char path[512];
++    segment_path(number, path, sizeof(path));
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open(&bm, path, BLOCK_MANAGER_SYNC_NONE), 0);
++    ASSERT_EQ(block_manager_close(bm), 0);
++}
++
++#define BARE_ROUNDS 60
++
++/* an open that separates no value leaves no segment behind for the next to add to, and one that
++ * does gets a segment of its own. no id comes twice, whichever of the two came before */
++void test_opens_do_not_gather_unused_segments(void)
++{
++    fresh_dir();
++    vlog_id_t ids[BARE_ROUNDS];
++    uint8_t *vals[BARE_ROUNDS];
++    int written = 0, bare = 0;
++    for (int i = 0; i < BARE_ROUNDS; i++)
++    {
++        vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++        for (int k = 0; k < written; k++) assert_reads(v, ids[k], vals[k], V_SMALL);
++        if (i % 5 == 4)
++        {
++            vals[written] = pattern(V_SMALL, (unsigned)(written + 1));
++            ids[written] = put(v, vals[written], V_SMALL);
++            for (int k = 0; k < written; k++) ASSERT_TRUE(ids[k] != ids[written]);
++            written++;
++        }
++        vlog_close(v);
++        const int files = count_segment_files(&bare);
++        ASSERT_TRUE(bare <= 1);
++        ASSERT_TRUE(files <= written + 1);
++        /* the one there is taken up again, so the numbers do not climb with the opens either */
++        char next[512];
++        segment_path((uint64_t)written + 1, next, sizeof(next));
++        struct stat st;
++        ASSERT_TRUE(stat(next, &st) != 0);
++    }
++    for (int k = 0; k < written; k++) free(vals[k]);
++}
++
++/* a store an older build gathered them in opens whatever the descriptor limit, gives them up, and
++ * keeps the segments with values in them, wherever those are among the numbers */
++void test_gathered_unused_segments_are_given_up(void)
++{
++#ifndef _WIN32
++    for (int last = 0; last < 2; last++)
++    {
++        fresh_dir();
++        vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++        uint8_t *a = pattern(V_SMALL, 1), *b = pattern(V_SMALL, 2);
++        const vlog_id_t ia = put(v, a, V_SMALL);
++        vlog_close(v);
++        for (uint64_t n = 1; n < 300; n++) make_bare_segment(n);
++        char from[512], to[512];
++        segment_path(0, from, sizeof(from));
++        segment_path(last ? 300 : 150, to, sizeof(to));
++        (void)remove(to);
++        ASSERT_EQ(rename(from, to), 0);
++
++        struct rlimit old, low;
++        ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old), 0);
++        low = old;
++        low.rlim_cur = 64;
++        ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &low), 0);
++        v = open_store(TDB_COMPRESS_NONE, 0);
++        assert_reads(v, ia, a, V_SMALL);
++        ASSERT_EQ(segment_count(v), (size_t)2);
++        const vlog_id_t ib = put(v, b, V_SMALL);
++        ASSERT_TRUE(ib != ia);
++        ASSERT_EQ(vlog_reclaim(v), VLOG_OK);
++        assert_reads(v, ib, b, V_SMALL);
++        vlog_close(v);
++        ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old), 0);
++        int bare = 0;
++        ASSERT_TRUE(count_segment_files(&bare) <= 2);
++
++        /* no number below the newest came back, since a table may still name one */
++        ASSERT_EQ(stat(from, &(struct stat){0}), -1);
++        free(a);
++        free(b);
++    }
++#endif
++}
++
++/* a first record that was being written is not a segment that holds nothing: whatever is there of
++ * it is kept, and appends go elsewhere */
++void test_torn_first_record_is_not_appended_over(void)
++{
++    for (size_t extra = 1; extra < 60; extra++)
++        for (int zero = 0; zero < 2; zero++)
++        {
++            fresh_dir();
++            make_bare_segment(0);
++            char path[512];
++            segment_path(0, path, sizeof(path));
++            uint8_t tail[64], now[BLOCK_MANAGER_HEADER_SIZE + 64];
++            for (size_t i = 0; i < extra; i++) tail[i] = zero ? 0 : (uint8_t)(i + 1);
++            FILE *f = fopen(path, "ab");
++            ASSERT_TRUE(f != NULL);
++            ASSERT_EQ(fwrite(tail, 1, extra, f), extra);
++            ASSERT_EQ(fclose(f), 0);
++
++            vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++            uint8_t *a = pattern(V_SMALL, 1);
++            const vlog_id_t ia = put(v, a, V_SMALL);
++            assert_reads(v, ia, a, V_SMALL);
++            vlog_close(v);
++            f = fopen(path, "rb");
++            ASSERT_TRUE(f != NULL);
++            ASSERT_EQ(fread(now, 1, sizeof(now), f), BLOCK_MANAGER_HEADER_SIZE + extra);
++            ASSERT_EQ(fclose(f), 0);
++            ASSERT_EQ(memcmp(now + BLOCK_MANAGER_HEADER_SIZE, tail, extra), 0);
++            v = open_store(TDB_COMPRESS_NONE, 0);
++            assert_reads(v, ia, a, V_SMALL);
++            vlog_close(v);
++            free(a);
++        }
++}
++
  void test_read_detects_corruption(void)
  {
      fresh_dir();
-@@ -1551,6 +1597,7 @@ int main(int argc, char **argv)
+@@ -1551,6 +1751,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_recover_after_reclaim, tests_passed);
      RUN_TEST(test_recover_appends_to_a_fresh_segment, tests_passed);
      RUN_TEST(test_recover_torn_tail_ignored, tests_passed);
 +    RUN_TEST(test_recover_goes_on_past_a_hole_and_a_torn_frame, tests_passed);
++    RUN_TEST(test_opens_do_not_gather_unused_segments, tests_passed);
++    RUN_TEST(test_gathered_unused_segments_are_given_up, tests_passed);
++    RUN_TEST(test_torn_first_record_is_not_appended_over, tests_passed);
      RUN_TEST(test_read_detects_corruption, tests_passed);
      RUN_TEST(test_read_reports_corruption_when_the_chain_cannot_be_resolved, tests_passed);
      RUN_TEST(test_stats_report_reclaim_activity, tests_passed);

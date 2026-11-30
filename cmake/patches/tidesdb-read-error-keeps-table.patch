@@ -334,7 +334,7 @@ index b4370dc..26fb24f 100644
   * convert_sync_mode
   * converts TidesDB sync mode enum values to block manager sync mode enum values
 diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
-index 677fbd5..929eda6 100644
+index 677fbd5..9c4d0df 100644
 --- a/src/io/block_manager_core.c
 +++ b/src/io/block_manager_core.c
 @@ -89,28 +89,29 @@ int write_header(const int fd)
@@ -464,7 +464,28 @@ index 677fbd5..929eda6 100644
      }
  
      /* set current_file_size if not already set by validation */
-@@ -465,8 +479,8 @@ int block_manager_close(block_manager_t *bm)
+@@ -398,7 +412,19 @@ static int block_manager_open_internal(block_manager_t **bm, const char *file_pa
+         {
+             /* if the size is unavailable, use lseek to get current position (end of file) */
+             const off_t pos = lseek(new_bm->fd, 0, SEEK_END);
+-            atomic_store(&new_bm->current_file_size, (pos >= 0) ? (uint64_t)pos : 0);
++            if (pos < 0)
++            {
++                /* with no size there is no telling what it holds, and nothing is not an answer */
++                const int size_errno = errno;
++                TDB_DEBUG_LOG(TDB_LOG_ERROR, "size of %s could not be had, %s", file_path,
++                              strerror(size_errno));
++                close(new_bm->fd);
++                free(new_bm);
++                *bm = NULL;
++                errno = size_errno;
++                return BLOCK_MANAGER_READ_FAILED;
++            }
++            atomic_store(&new_bm->current_file_size, (uint64_t)pos);
+         }
+     }
+ 
+@@ -465,8 +491,8 @@ int block_manager_close(block_manager_t *bm)
      const uint64_t prealloc = atomic_load(&bm->preallocated_size);
      if (prealloc != UINT64_MAX && prealloc > valid_size && bm->fd >= 0)
      {
@@ -475,7 +496,7 @@ index 677fbd5..929eda6 100644
           * warn_unused_result, hence the explicit if. */
          if (ftruncate(bm->fd, (off_t)valid_size) != 0)
          {
-@@ -659,14 +673,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
+@@ -659,14 +685,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
  {
      if (!bm || !file_path) return -1;
      return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
@@ -500,7 +521,7 @@ index 677fbd5..929eda6 100644
  }
  
  int block_manager_open_buffered(block_manager_t **bm, const char *file_path, const int sync_mode,
-@@ -674,7 +696,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
+@@ -674,7 +708,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
  {
      if (!bm || !file_path) return -1;
      int rc = block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
@@ -1155,10 +1176,10 @@ index bfac01c..55a29b4 100644
  int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *cf_name,
                                 const tidesdb_manifest_entry_t *entry, int sync_mode,
 diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
-index 9e03c31..0a0ec01 100644
+index 9e03c31..d48b354 100644
 --- a/test/alloc_fault__tests.c
 +++ b/test/alloc_fault__tests.c
-@@ -688,6 +688,119 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
+@@ -688,6 +688,165 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
      ASSERT_TRUE(failed > 0);
  }
  
@@ -1232,6 +1253,52 @@ index 9e03c31..0a0ec01 100644
 +    return changed;
 +}
 +
++/* how many adds may be staged beside the drop, enough to fill the batch it would be staged in */
++#define AF_DROP_STAGED_MAX 200
++
++/* a drop whose record could not be staged has left the set all the same, so it is owed: whatever
++ * commits next, with the changes staged beside it, has to leave the family out of the file too */
++void test_alloc_failure_staging_a_drop_is_owed(void)
++{
++    char path[512];
++    snprintf(path, sizeof(path), "%s%sMANIFEST", AF_DIR, PATH_SEPARATOR);
++    int refused = 0;
++    for (int staged = 0; staged <= AF_DROP_STAGED_MAX && refused < 3; staged++)
++    {
++        (void)remove_directory(AF_DIR);
++        ASSERT_EQ(mkdir(AF_DIR, 0755), 0);
++        alloc_fault_arm(0);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(path);
++        ASSERT_TRUE(m != NULL);
++        const uint8_t blob[] = {1};
++        ASSERT_EQ(tidesdb_manifest_add_cf(m, 1, "going", blob, sizeof(blob)), 0);
++        ASSERT_EQ(tidesdb_manifest_add_cf(m, 2, "staying", blob, sizeof(blob)), 0);
++        ASSERT_EQ(tidesdb_manifest_commit(m, path, 1), 0);
++        for (int i = 0; i < staged; i++)
++            ASSERT_EQ(
++                tidesdb_manifest_add_sstable(m, 2, 1, (uint64_t)i + 1, 1, 1, MANIFEST_NO_PARTITION),
++                0);
++        alloc_fault_arm(1);
++        const int rc = tidesdb_manifest_drop_cf(m, 1);
++        alloc_fault_arm(0);
++        ASSERT_EQ(tidesdb_manifest_owes_snapshot(m), rc != 0);
++        refused += rc != 0;
++        ASSERT_EQ(tidesdb_manifest_commit(m, path, 1), 0);
++        tidesdb_manifest_close(m);
++
++        m = tidesdb_manifest_open(path);
++        ASSERT_TRUE(m != NULL);
++        uint64_t id = 0;
++        ASSERT_TRUE(tidesdb_manifest_cf_id_by_name(m, "going", &id) != 0);
++        ASSERT_EQ(tidesdb_manifest_cf_id_by_name(m, "staying", &id), 0);
++        ASSERT_EQ(tidesdb_manifest_copy_entries(m, 2, NULL, 0), staged);
++        tidesdb_manifest_close(m);
++    }
++    printf("staged drop sweep: %d refused\n", refused);
++    ASSERT_TRUE(refused > 0);
++    (void)remove_directory(AF_DIR);
++}
++
 +/* an allocation refused while the manifest's log is opened says nothing about the file, which
 + * stays. the log holds no block, since a replay's allocations are the replay's to answer for */
 +void test_alloc_failure_opening_a_manifest_keeps_the_file(void)
@@ -1278,10 +1345,11 @@ index 9e03c31..0a0ec01 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -698,6 +811,7 @@ int main(int argc, char **argv)
+@@ -698,6 +857,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
++    RUN_TEST(test_alloc_failure_staging_a_drop_is_owed, tests_passed);
 +    RUN_TEST(test_alloc_failure_opening_a_manifest_keeps_the_file, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
@@ -1498,7 +1566,7 @@ index ab2950a..3bd618b 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
 diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
-index 1296bd1..de0946b 100644
+index 1296bd1..33f1841 100644
 --- a/test/crash_recovery__tests.c
 +++ b/test/crash_recovery__tests.c
 @@ -9,10 +9,23 @@
@@ -1535,7 +1603,7 @@ index 1296bd1..de0946b 100644
  
  /* how the open phase's child reports what tidesdb_open returned, distinct from each other and from
   * the status of a child that failed to start */
-@@ -465,6 +480,920 @@ void test_open_refused_across_processes_after_a_same_process_refusal(void)
+@@ -465,6 +480,941 @@ void test_open_refused_across_processes_after_a_same_process_refusal(void)
      (void)remove_directory(CR_DIR);
  }
  
@@ -1573,6 +1641,7 @@ index 1296bd1..de0946b 100644
 +/* which of this thread's calls is to fail, counted from 1 and naming the file when a path is given;
 + * 0 for none. the stat of a file and the open of one */
 +static __thread int cr_bad_fstat = 0;
++static __thread int cr_bad_lseek = 0; /* and every seek of the file as well */
 +static __thread const char *cr_bad_open = NULL;
 +/* set to refuse every write to a manifest or the snapshot that would replace it, on any thread */
 +static _Atomic(int) cr_no_manifest_writes = 0;
@@ -1599,6 +1668,18 @@ index 1296bd1..de0946b 100644
 +        }
 +    }
 +    return cr_real_fstat(fd, st);
++}
++
++off_t lseek(int fd, off_t offset, int whence)
++{
++    struct stat st;
++    if (cr_bad_lseek && cr_bad_inode != 0 && cr_real_fstat(fd, &st) == 0 &&
++        (uint64_t)st.st_ino == cr_bad_inode)
++    {
++        errno = EIO;
++        return -1;
++    }
++    return (off_t)syscall(SYS_lseek, fd, offset, whence);
 +}
 +
 +int open(const char *path, int flags, ...)
@@ -1705,6 +1786,7 @@ index 1296bd1..de0946b 100644
 +{
 +    cr_bad_inode = 0;
 +    cr_bad_fstat = 0;
++    cr_bad_lseek = 0;
 +    cr_bad_open = NULL;
 +}
 +
@@ -2210,6 +2292,13 @@ index 1296bd1..de0946b 100644
 +            bad += nth == 1 ? r.bad : r.lost;
 +            met += r.tripped;
 +            if (!r.tripped) break;
++
++            /* a size that no call gives is not one of nothing */
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_page(path, -1);
++            cr_bad_fstat = nth;
++            cr_bad_lseek = 1;
++            bad += cr_fault_round("fstat and lseek", files[i].name, nth, files, n, CR_CF).bad;
 +        }
 +    }
 +    fprintf(stderr, "fstat: %d met, %d bad\n", met, bad);
@@ -2456,7 +2545,7 @@ index 1296bd1..de0946b 100644
  /* the child half of a round -- run the named phase at the given crash point and never return. an
   * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
   * doing nothing at all */
-@@ -475,6 +1404,11 @@ static void cr_run_child(const char *phase, uint64_t nth)
+@@ -475,6 +1425,11 @@ static void cr_run_child(const char *phase, uint64_t nth)
      if (strcmp(phase, CR_PHASE_WAL) == 0) cr_wal_child(dir, nth);
      if (strcmp(phase, CR_PHASE_COMPACT) == 0) cr_compact_child(dir, nth);
      if (strcmp(phase, CR_PHASE_OPEN) == 0) cr_open_child(dir);
@@ -2468,7 +2557,7 @@ index 1296bd1..de0946b 100644
      _exit(2);
  }
  
-@@ -494,6 +1428,13 @@ int main(int argc, char **argv)
+@@ -494,6 +1449,13 @@ int main(int argc, char **argv)
      RUN_TEST(test_crash_recovery_torn_wal_append, tests_passed);
      RUN_TEST(test_crash_recovery_torn_compaction, tests_passed);
      RUN_TEST(test_open_refused_across_processes_after_a_same_process_refusal, tests_passed);
