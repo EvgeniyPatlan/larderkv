@@ -1,0 +1,1490 @@
+diff --git a/doc/05-internals/manifest.md b/doc/05-internals/manifest.md
+index 06aa1e5..1c5fe1b 100644
+--- a/doc/05-internals/manifest.md
++++ b/doc/05-internals/manifest.md
+@@ -117,7 +117,9 @@ durable, then **atomically renamed** over it. A crash before the rename leaves t
+ manifest intact; after it, the new one. There is no window where the file is partially
+ replaced. The temp name carries a thread id and pid so two concurrent rollovers cannot collide,
+ and under a syncing mode the parent directory is fsynced too — otherwise the rename itself
+-could be lost while both files survive.
++could be lost while both files survive. If that fsync fails the commit fails with it, and the
++next commit writes the snapshot again: until a rename is known to hold, an append to the new file
++could be lost with it.
+ 
+ :::caution[A rollover replaces the file, so a reader outside the log needs a hold]
+ "Append-only" describes the common path, not every path. A rollover renames a different file
+diff --git a/src/compaction/compaction_commit.c b/src/compaction/compaction_commit.c
+index 8af654d..ad92ee9 100644
+--- a/src/compaction/compaction_commit.c
++++ b/src/compaction/compaction_commit.c
+@@ -86,6 +86,13 @@ static int ce_rollback_commit(const compaction_ctx_t *cx, const compaction_job_t
+     return TDB_SUCCESS;
+ }
+ 
++/* a commit that gave up before its group was staged: nothing names the outputs and nothing will, so
++ * the discard that closes each handle takes its file with it */
++static void ce_mark_unnamed_outputs(ce_sink_t *sink)
++{
++    for (int i = 0; i < sink->n_outputs; i++) sstable_mark_for_deletion(sink->outputs[i]);
++}
++
+ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t *const *inputs,
+               const uint64_t *in_sizes, int n_inputs, ce_sink_t *sink)
+ {
+@@ -100,6 +107,7 @@ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t
+     {
+         if (in_levels != in_stack) free(in_levels);
+         free(changes);
++        ce_mark_unnamed_outputs(sink);
+         return TDB_ERR_MEMORY;
+     }
+ 
+@@ -125,6 +133,7 @@ int ce_commit(const compaction_ctx_t *cx, const compaction_job_t *job, sstable_t
+     if (staged != 0)
+     {
+         /* none of the group reached the catalogue, so there is nothing to put back */
++        ce_mark_unnamed_outputs(sink);
+         if (in_levels != in_stack) free(in_levels);
+         return TDB_ERR_IO;
+     }
+diff --git a/src/engine/engine_cf_ops.c b/src/engine/engine_cf_ops.c
+index 307d720..5b1262a 100644
+--- a/src/engine/engine_cf_ops.c
++++ b/src/engine/engine_cf_ops.c
+@@ -6,6 +6,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
++#include <errno.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -193,6 +194,20 @@ static int engine_klog_path(char *dst, size_t cap, const char *cf_dir, uint64_t
+     return (n < 0 || (size_t)n >= cap) ? -1 : 0;
+ }
+ 
++/* unlink the copies a clone made before it failed. the manifest names none of them, so nothing but
++ * the group that would have named them knows they are there */
++static void engine_clone_remove_copies(const cf_t *dst, const tidesdb_manifest_change_t *copies,
++                                       const int count)
++{
++    for (int i = 0; i < count; i++)
++    {
++        char path[CF_DIR_PATH_LEN];
++        if (engine_klog_path(path, sizeof(path), dst->dir, dst->cf_id, copies[i].id) != 0) continue;
++        if (remove(path) != 0 && errno != ENOENT)
++            TDB_DEBUG_LOG(TDB_LOG_WARN, "could not unlink %s of a failed clone", path);
++    }
++}
++
+ /* copy every source sstable into the destination under a fresh id, sharing the value-log offsets
+  * the klog bytes already hold, and register each in the manifest; commits once at the end. the
+  * caller holds the compaction claim on both families and takes no rotation lock -- the claim is
+@@ -218,6 +233,7 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+     const int got = matched < count ? matched : count;
+ 
+     int rc = TDB_SUCCESS;
++    int started = 0; /* copies begun, the last of them partial when its copy failed */
+     for (int i = 0; i < got && rc == TDB_SUCCESS; i++)
+     {
+         const uint64_t new_id =
+@@ -230,7 +246,6 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+             rc = TDB_ERR_IO;
+             break;
+         }
+-        rc = engine_copy_file(src_path, dst_path, entries[i].size_bytes);
+         const tidesdb_manifest_change_t c = {.op = MANIFEST_OP_ADD_P,
+                                              .cf_id = dst->cf_id,
+                                              .level = entries[i].level,
+@@ -238,7 +253,8 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+                                              .num_entries = entries[i].num_entries,
+                                              .size_bytes = entries[i].size_bytes,
+                                              .partition = entries[i].partition};
+-        changes[i] = c;
++        changes[started++] = c;
++        rc = engine_copy_file(src_path, dst_path, entries[i].size_bytes);
+     }
+     free(entries);
+ 
+@@ -246,6 +262,10 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+      * cannot make part of the clone durable, nor one whose copy failed partway */
+     if (rc == TDB_SUCCESS && tidesdb_manifest_stage_changes(db->manifest, changes, got) != 0)
+         rc = TDB_ERR_IO;
++    /* until the group is staged nothing names the copies, so the drop that undoes the clone, which
++     * unlinks what the manifest names, cannot reach them. past it they are that drop's: a commit
++     * that failed may still have left the log naming them */
++    if (rc != TDB_SUCCESS) engine_clone_remove_copies(dst, changes, started);
+     free(changes);
+ 
+     /* the clone takes on the source's files, and a table carries the intervals it was built with,
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 2720714..7afb0a1 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -415,7 +415,8 @@ static void flush_skip_run(uint32_t cf_index, skip_list_cursor_t *cur)
+  * @param outputs the built outputs
+  * @param from the first output the group covers
+  * @param n_out the number of outputs
+- * @param op MANIFEST_OP_ADD_P or MANIFEST_OP_REMOVE
++ * @param op MANIFEST_OP_ADD_P or MANIFEST_OP_REMOVE, the remove being a retract of the add and so
++ * already done for an output whose family was dropped in between
+  * @return 0 when the whole group is staged, -1 with nothing staged
+  */
+ static int flush_stage_outputs(const flush_ctx_t *fx, const flush_output_t *outputs, const int from,
+@@ -434,7 +435,9 @@ static int flush_stage_outputs(const flush_ctx_t *fx, const flush_output_t *outp
+                                              .partition = MANIFEST_NO_PARTITION};
+         changes[i - from] = c;
+     }
+-    const int rc = tidesdb_manifest_stage_changes(fx->manifest, changes, n_out - from);
++    const int rc = op == MANIFEST_OP_REMOVE
++                       ? tidesdb_manifest_stage_rollback(fx->manifest, changes, n_out - from)
++                       : tidesdb_manifest_stage_changes(fx->manifest, changes, n_out - from);
+     free(changes);
+     return rc;
+ }
+@@ -479,8 +482,13 @@ static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outpu
+     if (n_out == 0) return TDB_SUCCESS;
+ 
+     /* every family's output is named in one group or none is, so nothing is left to take back
+-     * when it fails; the next open sweeps the unnamed files as orphans */
+-    if (flush_stage_outputs(fx, outputs, 0, n_out, MANIFEST_OP_ADD_P) != 0) return TDB_ERR_IO;
++     * when it fails. nothing will ever name the files either, since the retry builds its own, so
++     * each goes when the caller closes the handle holding it */
++    if (flush_stage_outputs(fx, outputs, 0, n_out, MANIFEST_OP_ADD_P) != 0)
++    {
++        for (int i = 0; i < n_out; i++) sstable_mark_for_deletion(outputs[i].sst);
++        return TDB_ERR_IO;
++    }
+ 
+     const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 9f1fbca..8d4e20e 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -144,12 +144,15 @@ typedef struct
+  * @param pending_len bytes used in the pending buffer
+  * @param pending_cap allocated capacity of the pending buffer
+  * @param records_since_snapshot records appended since the last snapshot; drives rollover
+- * @param needs_snapshot set when a commit could not land its batch or re-point the log. a batch
+- * that did not land was dropped whole, groups other jobs staged and have not committed yet among
+- * it, while the set kept them, so the log no longer describes the set and the next commit rewrites
+- * it as a snapshot instead of appending. once open has published the manifest it is read and
+- * written only under the write lock; open itself sets it up, and may roll over, before anyone else
+- * has a handle
++ * @param needs_snapshot set when a commit could not land its batch or re-point the log, or when a
++ * durable rollover's rename landed but could not be made durable. a batch that did not land was
++ * dropped whole, groups other jobs staged and have not committed yet among it, while the set kept
++ * them, so the log no longer describes the set and the next commit rewrites it as a snapshot
++ * instead of appending. once open has published the manifest it is read and written only under the
++ * write lock; open itself sets it up, and may roll over, before anyone else has a handle
++ * @param rename_unsynced set when the last rollover's rename could not be made durable. a durable
++ * commit then writes a snapshot, since a power loss may take the file it would append to off the
++ * path. locked as needs_snapshot is
+  * @param self_healed set when open discarded a corrupt or unreadable log. the set it carries is
+  * then incomplete or empty, which is why recovery readopts the sstables on disk rather than
+  * trusting it
+@@ -182,6 +185,7 @@ typedef struct
+     size_t pending_cap;
+     int records_since_snapshot;
+     int needs_snapshot;
++    int rename_unsynced;
+     int self_healed;
+     tdb_wprwlock_t lock;
+     _Atomic(int) active_ops;
+@@ -354,6 +358,21 @@ typedef struct
+ int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
+                                    const tidesdb_manifest_change_t *changes, int count);
+ 
++/**
++ * tidesdb_manifest_stage_rollback
++ * stages a group that takes an earlier one back, as tidesdb_manifest_stage_changes does except that
++ * a remove of a table the set does not hold is already done rather than a failure, as it is to a
++ * replay. a column family dropped between the two groups takes its own tables out of the set, and
++ * refusing the rollback for them would leave the other families' tables named
++ * @param manifest manifest to modify
++ * @param changes the group, applied in order
++ * @param count the number of changes; 0 is nothing to do
++ * @return 0 on success, -1 as tidesdb_manifest_stage_changes does, a move of a missing table
++ *         included, with the set and the pending batch left exactly as they were
++ */
++int tidesdb_manifest_stage_rollback(tidesdb_manifest_t *manifest,
++                                    const tidesdb_manifest_change_t *changes, int count);
++
+ /**
+  * tidesdb_manifest_copy_entries
+  * copies the sstable entries belonging to one column family into out under the read lock
+diff --git a/src/manifest/manifest_api.c b/src/manifest/manifest_api.c
+index f4ba9e7..fe60024 100644
+--- a/src/manifest/manifest_api.c
++++ b/src/manifest/manifest_api.c
+@@ -256,9 +256,9 @@ static int manifest_find_any_level_unlocked(const tidesdb_manifest_t *manifest,
+ }
+ 
+ /* apply one change of a group to the set and the pending batch; the caller holds the write lock
+- * and puts both back if this fails */
++ * and puts both back if this fails. is_rollback makes a remove of a missing table nothing to do */
+ static int manifest_stage_change_unlocked(tidesdb_manifest_t *manifest,
+-                                          const tidesdb_manifest_change_t *c)
++                                          const tidesdb_manifest_change_t *c, const int is_rollback)
+ {
+     switch (c->op)
+     {
+@@ -270,7 +270,8 @@ static int manifest_stage_change_unlocked(tidesdb_manifest_t *manifest,
+                 return -1;
+             break;
+         case MANIFEST_OP_REMOVE:
+-            if (!manifest_remove_entry_unlocked(manifest, c->cf_id, c->level, c->id)) return -1;
++            if (!manifest_remove_entry_unlocked(manifest, c->cf_id, c->level, c->id))
++                return is_rollback ? 0 : -1;
+             break;
+         case MANIFEST_OP_MOVE:
+         {
+@@ -293,8 +294,10 @@ static int manifest_stage_change_unlocked(tidesdb_manifest_t *manifest,
+     return 0;
+ }
+ 
+-int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
+-                                   const tidesdb_manifest_change_t *changes, const int count)
++/* stage a group under one hold of the lock, as tidesdb_manifest_stage_changes documents */
++static int manifest_stage_group(tidesdb_manifest_t *manifest,
++                                const tidesdb_manifest_change_t *changes, const int count,
++                                const int is_rollback)
+ {
+     if (!manifest || count < 0 || (count > 0 && !changes)) return -1;
+     if (count == 0) return 0;
+@@ -322,12 +325,12 @@ int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
+     }
+ 
+     for (int i = 0; rc == 0 && i < count; i++)
+-        rc = manifest_stage_change_unlocked(manifest, &changes[i]);
++        rc = manifest_stage_change_unlocked(manifest, &changes[i], is_rollback);
+ 
+     if (rc != 0 && (saved || saved_entries == 0))
+     {
+         /* entries never shrinks, so the old count still fits. the index maps slots the group
+-         * reshuffled, so it goes and the next mutation rebuilds it */
++         * reshuffled, so it goes and the next add of a new entry rebuilds it */
+         if (saved_entries > 0)
+             memcpy(manifest->entries, saved, (size_t)saved_entries * sizeof(*saved));
+         manifest->num_entries = saved_entries;
+@@ -347,6 +350,18 @@ int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
+     return rc;
+ }
+ 
++int tidesdb_manifest_stage_changes(tidesdb_manifest_t *manifest,
++                                   const tidesdb_manifest_change_t *changes, const int count)
++{
++    return manifest_stage_group(manifest, changes, count, 0);
++}
++
++int tidesdb_manifest_stage_rollback(tidesdb_manifest_t *manifest,
++                                    const tidesdb_manifest_change_t *changes, const int count)
++{
++    return manifest_stage_group(manifest, changes, count, 1);
++}
++
+ void tidesdb_manifest_update_sequence(tidesdb_manifest_t *manifest, uint64_t sequence)
+ {
+     if (!manifest) return;
+diff --git a/src/manifest/manifest_internal.h b/src/manifest/manifest_internal.h
+index 9811dca..fff7b3d 100644
+--- a/src/manifest/manifest_internal.h
++++ b/src/manifest/manifest_internal.h
+@@ -73,7 +73,8 @@ int manifest_index_find(const tidesdb_manifest_t *manifest, uint64_t cf_id, int
+ 
+ /**
+  * manifest_index_invalidate
+- * drop the index, so the next mutation rebuilds it. used where entries are rewritten wholesale
++ * drop the index, so every lookup walks the entries until the next add of a new entry rebuilds it.
++ * used where entries are rewritten wholesale
+  * @param manifest the manifest whose index to drop
+  */
+ void manifest_index_invalidate(tidesdb_manifest_t *manifest);
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index 9c3ac9f..ec9a78d 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -214,7 +214,8 @@ static int manifest_write_snapshot_temp(tidesdb_manifest_t *manifest, uint8_t *b
+  * a path change, re-points the manifest to the new path. caller holds the write lock
+  * @param manifest the manifest to snapshot
+  * @param durable_sync non-zero to fsync the snapshot and its directory before returning
+- * @return 0 on success, -1 on failure
++ * @return 0 on success, -1 on failure. one that failed after the rename landed leaves the manifest
++ *         owing a snapshot when the rename may not be durable
+  */
+ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int durable_sync)
+ {
+@@ -238,7 +239,7 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+         manifest->bm = NULL;
+     }
+ 
+-    if (atomic_rename_file(temp_path, manifest->path) != 0)
++    if (tdb_replace_file(temp_path, manifest->path) != 0)
+     {
+         remove(temp_path);
+         /* the snapshot never landed, so the log still standing at the path is the live one. it is
+@@ -250,8 +251,15 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+     }
+     /* the platform helper rather than a local copy -- it flushes the directory on windows too,
+      * takes the last separator of either kind, and heap-allocates for a path longer than its stack
+-     * buffer instead of truncating and flushing whatever that left */
+-    if (durable_sync) tdb_fsync_parent_dir(manifest->path);
++     * buffer instead of truncating and flushing whatever that left. a rename that is not durable is
++     * one a power loss can undo, which puts the old log back at the path and takes with it the
++     * snapshot and every append made to it since. so no durable commit may succeed on either until
++     * a snapshot's rename is known to hold. the next one writes the snapshot over rather than only
++     * flushing again, because a flush that failed can clear the error and succeed with nothing
++     * written, and a fresh rename is a fresh change to flush */
++    manifest->rename_unsynced = tdb_fsync_parent_dir(manifest->path) != 0;
++    const int rename_held = !manifest->rename_unsynced || !durable_sync;
++    if (!rename_held) manifest->needs_snapshot = 1;
+ 
+     /* reopen the log on the (possibly new) path so subsequent commits append to the snapshot */
+     if (block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE,
+@@ -262,6 +270,7 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+     }
+ 
+     manifest->records_since_snapshot = 0;
++    if (!rename_held) return -1;
+     /* the snapshot is the whole set, so whatever a failed commit dropped is in it */
+     manifest->needs_snapshot = 0;
+     return manifest_pending_reset(manifest);
+@@ -365,6 +374,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     manifest->pending_cap = 0;
+     manifest->records_since_snapshot = 0;
+     manifest->needs_snapshot = 0;
++    manifest->rename_unsynced = 0;
+     manifest->self_healed = 0;
+     atomic_init(&manifest->active_ops, 0);
+     /* the struct is malloc'd, so every field is set here or holds what the allocator left */
+@@ -529,7 +539,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+         return result;
+     }
+ 
+-    if (manifest->needs_snapshot)
++    /* a rollover that claimed no durability owes nothing when its rename was not made durable, but
++     * a durable commit -- a checkpoint of a database that otherwise syncs nothing -- cannot append
++     * to the file it left */
++    if (manifest->needs_snapshot || (durable_sync && manifest->rename_unsynced))
+     {
+         result = manifest_commit_owed_snapshot_locked(manifest, durable_sync);
+         tdb_wprwlock_unlock(&manifest->lock);
+@@ -595,9 +608,11 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+     if (result != 0) manifest->needs_snapshot = 1;
+ 
+     /* roll the log over once it grows past a small multiple of the live set, keeping replay
+-     * bounded. one that fails owes nothing: the batch is on disk, and wherever it stopped the log
+-     * at the path is either the old one or the whole snapshot, so appends go on and the bound makes
+-     * the next commit try again. a caller told of the failure appends its rollback meanwhile */
++     * bounded. one that fails owes nothing unless the rollover said so: the batch is on disk, and
++     * wherever it stopped the log at the path is either the old one or the whole snapshot, so
++     * appends go on and the bound makes the next commit try again. a caller told of the failure
++     * appends its rollback meanwhile. the exception is a rename that landed without being made
++     * durable, where an append would go to a file a power loss may take off the path */
+     if (result == 0)
+     {
+         int bound = manifest->num_entries * MANIFEST_ROLLOVER_LIVE_MULTIPLE;
+diff --git a/src/platform/platform_fs_sys.h b/src/platform/platform_fs_sys.h
+index caf7cde..6c54575 100644
+--- a/src/platform/platform_fs_sys.h
++++ b/src/platform/platform_fs_sys.h
+@@ -419,33 +419,40 @@ static inline int remove_directory(const char *path)
+  * fsync the parent directory of path so a rename's directory entry is durable on a crash. the
+  * directory portion is copied into a heap buffer when it does not fit the stack one, so a very long
+  * path flushes rather than silently skipping the fsync (a fixed stack buffer with a length guard
+- * used to drop the flush for paths longer than the buffer). best-effort -- a directory that cannot
+- * be opened or an allocation failure just skips the flush, which is the pre-existing behavior for
+- * an unfsyncable directory.
++ * used to drop the flush for paths longer than the buffer).
++ *
++ * a filesystem that has no fsync for directories says so, and there is nothing a caller could wait
++ * for there, so that alone is not a failure. on windows the flush is best-effort and always reports
++ * success: a directory handle often cannot be flushed at all, and the rename it would cover is
++ * made with MOVEFILE_WRITE_THROUGH, which does not return before the move is on the disk
+  * @param path a file path whose parent directory should be flushed
++ * @return 0 when the directory is flushed or cannot be, -1 when it could not be opened, the flush
++ *         failed or memory ran out, so a rename in it may not survive a power loss
+  */
+-static inline void tdb_fsync_parent_dir(const char *path)
++static inline int tdb_fsync_parent_dir(const char *path)
+ {
+     const char *last_sep = strrchr(path, '/');
+ #ifdef _WIN32
+     const char *last_bsep = strrchr(path, '\\');
+     if (last_bsep && (!last_sep || last_bsep > last_sep)) last_sep = last_bsep;
+ #endif
+-    if (!last_sep) return;
+-
+-    const size_t dir_len = (size_t)(last_sep - path);
++    /* a bare name sits in the working directory, and a name right under the root has the separator
++     * itself for a directory */
++    const char *dir = last_sep ? path : ".";
++    const size_t dir_len = !last_sep || last_sep == path ? 1 : (size_t)(last_sep - path);
+     char stack_buf[4096];
+     char *dir_path = stack_buf;
+     char *heap_buf = NULL;
+     if (dir_len >= sizeof(stack_buf))
+     {
+         heap_buf = (char *)malloc(dir_len + 1);
+-        if (!heap_buf) return;
++        if (!heap_buf) return -1;
+         dir_path = heap_buf;
+     }
+-    memcpy(dir_path, path, dir_len);
++    memcpy(dir_path, dir, dir_len);
+     dir_path[dir_len] = '\0';
+ 
++    int rc = 0;
+ #ifdef _WIN32
+     HANDLE dir_handle = CreateFile(dir_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+@@ -456,25 +463,33 @@ static inline void tdb_fsync_parent_dir(const char *path)
+     }
+ #else
+     const int dir_fd = open(dir_path, O_RDONLY);
+-    if (dir_fd >= 0)
++    if (dir_fd < 0)
++        rc = -1;
++    else
+     {
+-        fsync(dir_fd);
++        int synced;
++        do
++        {
++            synced = fsync(dir_fd);
++        } while (synced != 0 && errno == EINTR);
++        if (synced != 0 && errno != EINVAL && errno != ENOTSUP) rc = -1;
+         close(dir_fd);
+     }
+ #endif
+     free(heap_buf);
++    return rc;
+ }
+ 
+ /**
+- * atomic_rename_file
+- * atomically renames a file from old_path to new_path
+- * on POSIX systems, rename() is atomic and replaces existing files
+- * on windows rename() fails if the target exists, so it is removed first
++ * tdb_replace_file
++ * atomically renames a file over another, leaving it to the caller to make the rename durable. a
++ * caller whose durability rests on it flushes the directory itself and reads the result, since a
++ * failure the kernel has reported once is not reported again to the next flush
+  * @param old_path the current path of the file
+  * @param new_path the new path for the file
+  * @return 0 on success, -1 on failure
+  */
+-static inline int atomic_rename_file(const char *old_path, const char *new_path)
++static inline int tdb_replace_file(const char *old_path, const char *new_path)
+ {
+     if (!old_path || !new_path) return -1;
+ 
+@@ -486,27 +501,35 @@ static inline int atomic_rename_file(const char *old_path, const char *new_path)
+         errno = GetLastError();
+         return -1;
+     }
+-
+-    /* flush parent directory to ensure rename is durable */
+-    tdb_fsync_parent_dir(new_path);
+-
+     return 0;
+ #else
+     /* POSIX rename() is atomic and replaces existing files */
+-    if (rename(old_path, new_path) != 0)
+-    {
+-        return -1;
+-    }
++    return rename(old_path, new_path) == 0 ? 0 : -1;
++#endif
++}
++
++/**
++ * atomic_rename_file
++ * atomically renames a file from old_path to new_path
++ * on POSIX systems, rename() is atomic and replaces existing files
++ * on windows rename() fails if the target exists, so it is removed first
++ * the directory is flushed afterwards but a failure of that is not reported, so this is for a
++ * caller that loses nothing if a power loss undoes the rename
++ * @param old_path the current path of the file
++ * @param new_path the new path for the file
++ * @return 0 once the rename has landed, -1 if it did not
++ */
++static inline int atomic_rename_file(const char *old_path, const char *new_path)
++{
++    if (tdb_replace_file(old_path, new_path) != 0) return -1;
+ 
+     /* sync the parent directory so the rename metadata is durable
+      * this is critical for crash safety on non-journaling filesystems
+      * https://groups.google.com/g/comp.unix.programmer/c/AM2V83RCOVE?pli=1
+      * https://man7.org/linux/man-pages/man2/rename.2.html
+      */
+-    tdb_fsync_parent_dir(new_path);
+-
++    (void)tdb_fsync_parent_dir(new_path);
+     return 0;
+-#endif
+ }
+ /**
+  * tdb_get_cpu_count
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index c3deddd..9e03c31 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -11,6 +11,8 @@
+ 
+ #include "../include/db.h"
+ #include "../src/base/alloc_fault.h"
++#include "../src/base/errors.h"
++#include "../src/flush/flush.h"
+ #include "../src/manifest/manifest.h"
+ #include "../src/range_tombstone/range_tombstone.h"
+ #include "test_utils.h"
+@@ -382,6 +384,7 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+                       0);
+         ASSERT_EQ(tidesdb_manifest_commit(m, AF_GROUP_PATH, 0), 0);
+         const size_t pending_before = m->pending_len;
++        const int records_before = m->records_since_snapshot;
+ 
+         alloc_fault_arm(nth);
+         const int rc = tidesdb_manifest_stage_changes(m, group, AF_GROUP_BASE + AF_GROUP_OUTPUTS);
+@@ -401,6 +404,7 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+         {
+             ASSERT_EQ(m->num_entries, AF_GROUP_BASE);
+             ASSERT_EQ(m->pending_len, pending_before);
++            ASSERT_EQ(m->records_since_snapshot, records_before);
+             for (int i = 0; i < AF_GROUP_BASE; i++)
+                 ASSERT_TRUE(tidesdb_manifest_has_sstable(m, 1, 1, (uint64_t)i + 1));
+             ASSERT_FALSE(tidesdb_manifest_has_sstable(m, 1, 2, 1000 + AF_GROUP_BASE));
+@@ -558,6 +562,132 @@ void test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable(void)
+     remove(AF_ROLL_PATH);
+ }
+ 
++/* ===== a flush install refused one allocation at a time ===== */
++#define AF_FLUSH_DIR       "." PATH_SEPARATOR "af_flush_db"
++#define AF_FLUSH_DIR_MODE  0755
++#define AF_FLUSH_MAX_LEVEL 12
++#define AF_FLUSH_PROB      0.25f
++#define AF_FLUSH_BUFFER    (64 * 1024)
++#define AF_FLUSH_QDEPTH    8
++#define AF_FLUSH_NO_SPILL  (1u << 20)
++#define AF_FLUSH_FIRST_ID  100
++
++static int af_klogs_on_disk(const char *dir)
++{
++    DIR *d = opendir(dir);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len > 5 && strcmp(e->d_name + len - 5, ".klog") == 0) n++;
++    }
++    closedir(d);
++    return n;
++}
++
++/* one install with its nth allocation refused, requiring that every key log left on disk is one the
++ * catalogue names
++ * @param nth the allocation to refuse, 0 for none
++ * @param out_reach receives how many allocations the install made
++ * @return what the install returned
++ */
++static int af_flush_install_round(const uint64_t nth, uint64_t *out_reach)
++{
++    alloc_fault_arm(0);
++    (void)remove_directory(AF_FLUSH_DIR);
++    ASSERT_EQ(mkdir(AF_FLUSH_DIR, AF_FLUSH_DIR_MODE), 0);
++    const vlog_config_t vc = {.sync_mode = BLOCK_MANAGER_SYNC_NONE, .segment_target_bytes = 0};
++    vlog_t *vlog = NULL;
++    ASSERT_EQ(vlog_open(AF_FLUSH_DIR, &vc, &vlog), VLOG_OK);
++    cache_t *cache = cache_create(NULL);
++    fd_manager_t fdm;
++    ASSERT_EQ(fd_manager_init(&fdm, 0), 0);
++    char manifest_path[] = AF_FLUSH_DIR PATH_SEPARATOR "MANIFEST";
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(manifest_path);
++    ASSERT_TRUE(cache != NULL && manifest != NULL);
++
++    tidesdb_column_family_config_t cfg;
++    memset(&cfg, 0, sizeof(cfg));
++    cfg.level_size_ratio = 10;
++    cfg.min_levels = 3;
++    cfg.btree_klog_block_size = 4096;
++    cf_t *cfs[AF_CF_COUNT];
++    tidesdb_l0_t *l0 = tidesdb_l0_create(AF_FLUSH_BUFFER, AF_FLUSH_QDEPTH, AF_FLUSH_MAX_LEVEL,
++                                         AF_FLUSH_PROB, NULL, NULL);
++    tidesdb_l0_set_active(
++        l0, tidesdb_memtable_create(NULL, 0, 0, AF_FLUSH_MAX_LEVEL, AF_FLUSH_PROB, NULL, NULL));
++    for (int f = 0; f < AF_CF_COUNT; f++)
++    {
++        snprintf(cfg.name, sizeof(cfg.name), "%s", AF_CF_NAMES[f]);
++        ASSERT_EQ(cf_create(AF_FLUSH_DIR, (uint64_t)f, &cfg, NULL, vlog, cache, &fdm, NULL, NULL,
++                            &cfs[f]),
++                  0);
++        ASSERT_EQ(tidesdb_manifest_add_cf(manifest, (uint64_t)f, AF_CF_NAMES[f], NULL, 0), 0);
++        ASSERT_EQ(tidesdb_l0_apply(l0, (uint32_t)f, (const uint8_t *)"k", 1, (const uint8_t *)"v",
++                                   1, -1, (uint64_t)f + 1, 0),
++                  TDB_SUCCESS);
++    }
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, manifest_path, 0), 0);
++    ASSERT_EQ(tidesdb_l0_rotate(l0, tidesdb_memtable_create(NULL, 1, 1, AF_FLUSH_MAX_LEVEL,
++                                                            AF_FLUSH_PROB, NULL, NULL)),
++              TDB_SUCCESS);
++    tidesdb_memtable_t *immutable = tidesdb_l0_dequeue_immutable(l0);
++
++    _Atomic(uint64_t) next_id;
++    atomic_init(&next_id, AF_FLUSH_FIRST_ID);
++    flush_ctx_t fx = {.l0 = l0,
++                      .cfs = cfs,
++                      .n_cfs = AF_CF_COUNT,
++                      .manifest = manifest,
++                      .manifest_path = manifest_path,
++                      .next_sstable_id = &next_id,
++                      .fdm = &fdm,
++                      .sync_mode = BLOCK_MANAGER_SYNC_NONE,
++                      .value_threshold = AF_FLUSH_NO_SPILL};
++    flush_job_t *job = NULL;
++    ASSERT_EQ(flush_build(&fx, immutable, &job), TDB_SUCCESS);
++    ASSERT_EQ(af_klogs_on_disk(AF_FLUSH_DIR), AF_CF_COUNT);
++
++    alloc_fault_arm(nth);
++    const int rc = flush_install(&fx, job);
++    *out_reach = alloc_fault_count();
++    alloc_fault_arm(0);
++
++    const int on_disk = af_klogs_on_disk(AF_FLUSH_DIR);
++    if (on_disk != manifest->num_entries)
++        fprintf(stderr, "allocation %llu refused, rc=%d: %d klogs on disk, %d named\n",
++                (unsigned long long)nth, rc, on_disk, manifest->num_entries);
++    ASSERT_EQ(on_disk, manifest->num_entries);
++
++    if (rc != TDB_SUCCESS) tidesdb_l0_retire_immutable(l0, immutable);
++    for (int f = 0; f < AF_CF_COUNT; f++) cf_free(cfs[f]);
++    tidesdb_l0_destroy(l0);
++    tidesdb_manifest_close(manifest);
++    fd_manager_destroy(&fdm);
++    cache_destroy(cache);
++    vlog_close(vlog);
++    (void)remove_directory(AF_FLUSH_DIR);
++    return rc;
++}
++
++/* a flush that could not be installed leaves no file nothing names, wherever it stopped: before its
++ * group was staged, where nothing is named and every output is dead weight, or after, where the
++ * retract says which are */
++void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
++{
++    uint64_t reach = 0;
++    uint64_t ignored = 0;
++    ASSERT_EQ(af_flush_install_round(0, &reach), TDB_SUCCESS);
++    int failed = 0;
++    for (uint64_t nth = 1; nth <= reach; nth++)
++        if (af_flush_install_round(nth, &ignored) != TDB_SUCCESS) failed++;
++    printf("flush install sweep: %llu allocations, %d refusal(s) failed the install\n",
++           (unsigned long long)reach, failed);
++    ASSERT_TRUE(failed > 0);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -567,6 +697,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/compaction_exec__tests.c b/test/compaction_exec__tests.c
+index 7369eca..b36c50d 100644
+--- a/test/compaction_exec__tests.c
++++ b/test/compaction_exec__tests.c
+@@ -1424,6 +1424,155 @@ void test_compaction_read_failure_in_level_run_is_io(void)
+         }
+ }
+ 
++/* ===== a merge's manifest group against commits from another path =====
++ *
++ * a commit carries whatever is pending when it runs, whoever staged it. one landing while a merge
++ * had staged its removals but not its outputs made the removals durable alone, and a crash before
++ * the merge's own commit lost every key the inputs held. a thread commits as fast as it can while
++ * merges run and requires that each of its commits carried a merge whole or not at all */
++#define CE_SPLIT_ROUNDS  40
++#define CE_SPLIT_INPUTS  6
++#define CE_SPLIT_MAX     256
++#define CE_SPLIT_SPIN_US 10
++
++typedef struct
++{
++    ce_db_t *db;
++    const uint64_t *inputs;
++    uint64_t first_output_id;
++    _Atomic(int) stop;
++    _Atomic(int) commits;
++    _Atomic(int) split;
++} ce_split_t;
++
++/* the named entries of this round's inputs and outputs, in one snapshot of the set */
++static int ce_split_whole(ce_split_t *s)
++{
++    tidesdb_manifest_entry_t entries[CE_SPLIT_MAX];
++    const int n = tidesdb_manifest_copy_entries(s->db->manifest, 0, entries, CE_SPLIT_MAX);
++    ASSERT_TRUE(n <= CE_SPLIT_MAX);
++    int in = 0, out = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (entries[i].id >= s->first_output_id) out++;
++        for (int k = 0; k < CE_SPLIT_INPUTS; k++)
++            if (entries[i].id == s->inputs[k]) in++;
++    }
++    return (in == CE_SPLIT_INPUTS && out == 0) || (in == 0 && out == 1);
++}
++
++static void *ce_split_committer(void *arg)
++{
++    ce_split_t *s = (ce_split_t *)arg;
++    while (!atomic_load_explicit(&s->stop, memory_order_acquire))
++    {
++        if (tidesdb_manifest_commit(s->db->manifest, s->db->manifest_path, 0) != 0 ||
++            !ce_split_whole(s))
++            atomic_fetch_add(&s->split, 1);
++        atomic_fetch_add_explicit(&s->commits, 1, memory_order_release);
++    }
++    return NULL;
++}
++
++void test_compaction_a_concurrent_commit_never_splits_a_merge(void)
++{
++    ce_db_t db;
++    ce_db_open(&db);
++    int split = 0;
++    uint64_t generation = 1;
++    for (int round = 0; round < CE_SPLIT_ROUNDS; round++)
++    {
++        uint64_t inputs[CE_SPLIT_INPUTS];
++        for (int i = 0; i < CE_SPLIT_INPUTS; i++)
++        {
++            char key[16];
++            snprintf(key, sizeof(key), "k%03d.%d", round, i);
++            const ce_entry_t e[] = {{key, "v", generation, 0}};
++            inputs[i] = ce_flush(&db, e, 1, generation);
++            generation++;
++        }
++
++        ce_split_t s = {.db = &db, .inputs = inputs, .first_output_id = atomic_load(&db.next_id)};
++        atomic_init(&s.stop, 0);
++        atomic_init(&s.commits, 0);
++        atomic_init(&s.split, 0);
++        pthread_t committer;
++        ASSERT_EQ(pthread_create(&committer, NULL, ce_split_committer, &s), 0);
++        /* the merge starts once the commits are running, so they span all of it */
++        while (atomic_load_explicit(&s.commits, memory_order_acquire) == 0)
++            usleep(CE_SPLIT_SPIN_US);
++        ce_compact(&db, inputs, CE_SPLIT_INPUTS, 2, 0, UINT64_MAX);
++        atomic_store_explicit(&s.stop, 1, memory_order_release);
++        pthread_join(committer, NULL);
++        split += atomic_load(&s.split);
++        ASSERT_TRUE(ce_split_whole(&s));
++    }
++    if (split != 0) fprintf(stderr, "%d commit(s) carried part of a merge\n", split);
++    ASSERT_EQ(split, 0);
++
++    /* and what is on disk is one output per merge and none of the inputs */
++    tidesdb_manifest_t *again = tidesdb_manifest_open(db.manifest_path);
++    ASSERT_TRUE(again != NULL);
++    ASSERT_EQ(tidesdb_manifest_copy_entries(again, 0, NULL, 0), CE_SPLIT_ROUNDS);
++    tidesdb_manifest_close(again);
++    ce_db_close(&db);
++}
++
++static int ce_klogs_on_disk(void)
++{
++    DIR *d = opendir(CE_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len > 5 && strcmp(e->d_name + len - 5, ".klog") == 0) n++;
++    }
++    closedir(d);
++    return n;
++}
++
++/* a merge whose group cannot be staged names nothing, so its finished outputs go with it. the group
++ * is refused here by a job whose two inputs are one table, installed twice: its second removal
++ * finds the first already took the name */
++void test_compaction_a_refused_group_leaves_no_outputs(void)
++{
++    ce_db_t db;
++    ce_db_open(&db);
++    const ce_entry_t a[] = {{"a", "v-a", 1, 0}};
++    const uint64_t id = ce_flush(&db, a, 1, 1);
++
++    level_set_snapshot_entry_t only;
++    ASSERT_EQ(level_set_snapshot(db.cf->levels, &only, 1), 1);
++    ASSERT_EQ(level_set_install(db.cf->levels, only.sst, LEVEL_SET_L1, only.size_bytes), 0);
++    if (sstable_unref(only.sst)) sstable_close(only.sst);
++    ASSERT_EQ(ce_klogs_on_disk(), 1);
++
++    const uint64_t inputs[2] = {id, id};
++    const compaction_job_t job = {
++        .input_ids = inputs, .n_inputs = 2, .target_level = 2, .split = COMPACTION_SPLIT_NONE};
++    const compaction_ctx_t cx = {.cf = db.cf,
++                                 .manifest = db.manifest,
++                                 .manifest_path = db.manifest_path,
++                                 .next_sstable_id = &db.next_id,
++                                 .gc_floor = UINT64_MAX,
++                                 .sync_mode = BLOCK_MANAGER_SYNC_NONE,
++                                 .value_threshold = db.value_threshold};
++    const uint64_t next_before = atomic_load(&db.next_id);
++    ASSERT_EQ(compaction_exec(&cx, &job), TDB_ERR_IO);
++    ASSERT_EQ(atomic_load(&db.next_id), next_before + 1); /* it did build an output */
++
++    /* the input is still named and on disk, and the output is neither */
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(db.manifest, 0, 1, id));
++    ASSERT_EQ(tidesdb_manifest_copy_entries(db.manifest, 0, NULL, 0), 1);
++    const int left = ce_klogs_on_disk();
++    if (left != 1) fprintf(stderr, "a refused merge left %d klogs on disk, not 1\n", left);
++    ASSERT_EQ(left, 1);
++    ce_assert_read(db.cf, 1, "a", "v-a");
++    ce_db_close(&db);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -1453,6 +1602,9 @@ int main(int argc, char **argv)
+     RUN_TEST_HANDLE_BALANCED(test_compaction_overlapping_deep_tables_keep_their_own_sources,
+                              tests_passed);
+     RUN_TEST_HANDLE_BALANCED(test_compaction_read_failure_in_level_run_is_io, tests_passed);
++    RUN_TEST_HANDLE_BALANCED(test_compaction_a_concurrent_commit_never_splits_a_merge,
++                             tests_passed);
++    RUN_TEST_HANDLE_BALANCED(test_compaction_a_refused_group_leaves_no_outputs, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 7c83a26..aac18b2 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -4797,6 +4797,72 @@ void test_engine_clone_carries_range_tombstones(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
++/* the key log of the table flushed last, in a directory holding one family's */
++static void engine_last_klog(const char *dir, char *out, const size_t out_size)
++{
++    char last[ENGINE_TEST_PATH_MAX] = {0};
++    DIR *d = opendir(dir);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len <= 5 || strcmp(e->d_name + len - 5, ".klog") != 0) continue;
++        /* ids are zero padded, so the larger name is the table flushed second */
++        if (strcmp(e->d_name, last) > 0) snprintf(last, sizeof(last), "%s", e->d_name);
++    }
++    closedir(d);
++    const int n = snprintf(out, out_size, "%s%s%s", dir, PATH_SEPARATOR, last);
++    ASSERT_TRUE(last[0] && n > 0 && (size_t)n < out_size);
++}
++
++/* a clone whose copy fails partway names nothing, so nothing but the clone itself knows the files
++ * it had written. they go with the failure rather than waiting for the next open to sweep them, the
++ * one the failed copy left half written among them */
++void test_engine_a_failed_clone_leaves_no_files(void)
++{
++#ifndef _WIN32
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_with_cf(db_path, &db, &cf);
++    engine_put(db, cf, 0);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    engine_put(db, cf, 1);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 2);
++
++    char second[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++    engine_last_klog(ENGINE_TEST_DB_DIR, second, sizeof(second));
++    const int n = snprintf(aside, sizeof(aside), "%s.aside", second);
++    ASSERT_TRUE(n > 0 && (size_t)n < sizeof(aside));
++    /* a directory in its place opens for reading and then fails the read, after the copy has made
++     * the file it was copying into */
++    ASSERT_EQ(rename(second, aside), 0);
++    ASSERT_EQ(mkdir(second, 0755), 0);
++
++    ASSERT_NE(tidesdb_clone_column_family(db, "kv", "copy"), TDB_SUCCESS);
++    ASSERT_TRUE(tidesdb_get_column_family(db, "copy") == NULL);
++
++    ASSERT_EQ(rmdir(second), 0);
++    ASSERT_EQ(rename(aside, second), 0);
++    const int left = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++    if (left != 2) fprintf(stderr, "a failed clone left %d klogs on disk, not 2\n", left);
++    ASSERT_EQ(left, 2);
++
++    /* the source is whole and a clone that can read it all still lands */
++    ASSERT_EQ(tidesdb_clone_column_family(db, "kv", "copy"), TDB_SUCCESS);
++    tidesdb_column_family_t *copy = tidesdb_get_column_family(db, "copy");
++    ASSERT_TRUE(copy != NULL);
++    engine_assert_committed(db, copy, "key00000", "val00000");
++    engine_assert_committed(db, copy, "key00001", "val00001");
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 4);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ void test_engine_clone_column_family(void)
+ {
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+@@ -7818,6 +7884,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_range_delete_refuses_an_interval_covering_nothing, tests_passed);
+     RUN_TEST(test_engine_clone_carries_range_tombstones, tests_passed);
+     RUN_TEST(test_engine_clone_column_family, tests_passed);
++    RUN_TEST(test_engine_a_failed_clone_leaves_no_files, tests_passed);
+     RUN_TEST(test_engine_vlog_segment_size_is_honoured, tests_passed);
+     RUN_TEST(test_engine_value_separation_is_db_level_with_a_family_opt_out, tests_passed);
+     RUN_TEST(test_engine_memtable_reference_resolves_on_every_path, tests_passed);
+diff --git a/test/flush__tests.c b/test/flush__tests.c
+index d939e58..72b70ad 100644
+--- a/test/flush__tests.c
++++ b/test/flush__tests.c
+@@ -9,9 +9,15 @@
+ #include "../src/base/errors.h"
+ #include "../src/base/thread.h" /* a flush driven from a thread while the test decides sequences */
+ #include "../src/flush/flush.h"
++#include "../src/manifest/manifest_internal.h" /* the drop a test makes under a commit's own lock */
+ #include "../src/txn/mvcc.h" /* the clock whose watermark a flush waits on */
+ #include "test_utils.h"
+ 
++#ifdef __linux__
++#include <signal.h>
++#include <sys/resource.h>
++#endif
++
+ static int tests_passed = 0;
+ static int tests_failed = 0;
+ 
+@@ -284,6 +290,140 @@ void test_flush_demux_two_cfs(void)
+     flush_db_close(&db);
+ }
+ 
++#ifdef __linux__
++/* a family dropped between a flush's stage and its retract. a drop takes the manifest's lock and
++ * nothing a flush holds, so it can land there, and this makes it land there every time: the commit
++ * in between runs into a file size limit, whose signal is delivered to the committing thread inside
++ * its write, with the manifest's write lock held -- the same hold a drop would have had to wait for
++ * -- and the handler makes the drop's two manifest changes under it */
++#define FLUSH_DROPPED_CF 0
++static tidesdb_manifest_t *flush_drop_manifest;
++static int *flush_drop_index;
++static volatile sig_atomic_t flush_drops;
++
++static void flush_drop_on_xfsz(int sig)
++{
++    (void)sig;
++    const int write_errno = errno; /* the interrupted write's, read once it returns */
++    /* the drop invalidates the index, which frees it, and a handler may not free. taken out here,
++     * it is the drop's no-op and the test's to free */
++    flush_drop_index = flush_drop_manifest->index;
++    flush_drop_manifest->index = NULL;
++    if (manifest_cf_drop_unlocked(flush_drop_manifest, FLUSH_DROPPED_CF) &&
++        manifest_pending_add_cf_drop(flush_drop_manifest, FLUSH_DROPPED_CF) == 0)
++        flush_drops = flush_drops + 1;
++    /* only that write fails */
++    struct rlimit lim;
++    (void)getrlimit(RLIMIT_FSIZE, &lim);
++    lim.rlim_cur = lim.rlim_max;
++    (void)setrlimit(RLIMIT_FSIZE, &lim);
++    errno = write_errno;
++}
++
++static int flush_klogs_on_disk(void)
++{
++    DIR *d = opendir(FLUSH_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len > 5 && strcmp(e->d_name + len - 5, ".klog") == 0) n++;
++    }
++    closedir(d);
++    return n;
++}
++#endif
++
++/* a cross-family flush whose commit failed takes its names back in one group. a family dropped in
++ * the meantime took its own name with it, and that must not keep the others' in the catalogue: they
++ * would become durable with the next commit, and a reopen would adopt tables the retried flush
++ * writes again */
++void test_flush_retract_takes_back_the_rest_when_a_family_was_dropped(void)
++{
++#ifdef __linux__
++    flush_db_t db;
++    flush_db_open(&db);
++    cf_t *cf0 = flush_make_cf(&db, FLUSH_DROPPED_CF, "cf0");
++    cf_t *cf1 = flush_make_cf(&db, 1, "cf1");
++    ASSERT_EQ(tidesdb_manifest_commit(db.manifest, db.manifest_path, 0), 0);
++
++    tidesdb_l0_t *l0 =
++        tidesdb_l0_create(FLUSH_BUFFER, FLUSH_QDEPTH, FLUSH_MAX_LEVEL, FLUSH_PROB, NULL, NULL);
++    ASSERT_TRUE(l0 != NULL);
++    tidesdb_l0_set_active(
++        l0, tidesdb_memtable_create(NULL, 0, 0, FLUSH_MAX_LEVEL, FLUSH_PROB, NULL, NULL));
++    ASSERT_EQ(tidesdb_l0_apply(l0, FLUSH_DROPPED_CF, (const uint8_t *)"a", 1, (const uint8_t *)"va",
++                               2, -1, 1, 0),
++              TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_l0_apply(l0, 1, (const uint8_t *)"x", 1, (const uint8_t *)"vx", 2, -1, 2, 0),
++              TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_l0_rotate(
++                  l0, tidesdb_memtable_create(NULL, 1, 1, FLUSH_MAX_LEVEL, FLUSH_PROB, NULL, NULL)),
++              TDB_SUCCESS);
++    tidesdb_memtable_t *immutable = tidesdb_l0_dequeue_immutable(l0);
++    ASSERT_TRUE(immutable != NULL);
++
++    _Atomic(uint64_t) next_id;
++    atomic_init(&next_id, FLUSH_FIRST_ID);
++    cf_t *cfs[2] = {cf0, cf1};
++    flush_ctx_t fx = {.l0 = l0,
++                      .cfs = cfs,
++                      .n_cfs = 2,
++                      .manifest = db.manifest,
++                      .manifest_path = db.manifest_path,
++                      .next_sstable_id = &next_id,
++                      .fdm = &db.fdm,
++                      .sync_mode = BLOCK_MANAGER_SYNC_NONE,
++                      .value_threshold = FLUSH_NO_SPILL};
++    flush_job_t *job = NULL;
++    ASSERT_EQ(flush_build(&fx, immutable, &job), TDB_SUCCESS);
++    ASSERT_EQ(flush_klogs_on_disk(), 2);
++
++    /* the limit is where the log ends, so the commit's append is the first write past it */
++    flush_drop_manifest = db.manifest;
++    flush_drops = 0;
++    struct sigaction act, old;
++    memset(&act, 0, sizeof(act));
++    act.sa_handler = flush_drop_on_xfsz;
++    ASSERT_EQ(sigaction(SIGXFSZ, &act, &old), 0);
++    uint64_t log_len = 0;
++    ASSERT_EQ(block_manager_get_size(db.manifest->bm, &log_len), 0);
++    struct rlimit lim, saved;
++    ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &saved), 0);
++    lim = saved;
++    lim.rlim_cur = (rlim_t)log_len;
++    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &lim), 0);
++
++    ASSERT_EQ(flush_install(&fx, job), TDB_ERR_IO);
++
++    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &saved), 0);
++    ASSERT_EQ(sigaction(SIGXFSZ, &old, NULL), 0);
++    free(flush_drop_index);
++    ASSERT_EQ((int)flush_drops, 1);
++
++    /* nothing names either output, in the set or in what the next commit leaves on disk */
++    const int named = tidesdb_manifest_copy_entries(db.manifest, 1, NULL, 0);
++    if (named != 0)
++        fprintf(stderr, "%d uninstalled output(s) of the other family stay named\n", named);
++    ASSERT_EQ(named, 0);
++    ASSERT_EQ(tidesdb_manifest_commit(db.manifest, db.manifest_path, 0), 0);
++    tidesdb_manifest_t *again = tidesdb_manifest_open(db.manifest_path);
++    ASSERT_TRUE(again != NULL);
++    ASSERT_EQ(again->num_entries, 0);
++    ASSERT_EQ(again->num_cfs, 1);
++    tidesdb_manifest_close(again);
++    ASSERT_EQ(flush_klogs_on_disk(), 0);
++
++    tidesdb_l0_retire_immutable(l0, immutable);
++    cf_free(cf0);
++    cf_free(cf1);
++    tidesdb_l0_destroy(l0);
++    flush_db_close(&db);
++#endif
++}
++
+ /* an empty immutable flushes cleanly -- no sstables, no manifest rows, and it is still reclaimed */
+ void test_flush_empty_immutable(void)
+ {
+@@ -682,6 +822,7 @@ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+     RUN_TEST(test_flush_demux_two_cfs, tests_passed);
++    RUN_TEST(test_flush_retract_takes_back_the_rest_when_a_family_was_dropped, tests_passed);
+     RUN_TEST(test_flush_carries_a_memtable_reference_without_rewriting_it, tests_passed);
+     RUN_TEST(test_flush_empty_immutable, tests_passed);
+     RUN_TEST(test_flush_output_carries_its_memtable_intervals, tests_passed);
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index 72eeabe..f57451c 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -11,7 +11,9 @@
+ 
+ #ifdef __linux__
+ #include <fcntl.h>
++#include <sys/prctl.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ #endif
+ 
+ static int tests_passed = 0;
+@@ -1260,6 +1262,7 @@ void test_manifest_a_failed_group_stages_nothing(void)
+     ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
+     const int entries_before = manifest->num_entries;
+     const size_t pending_before = manifest->pending_len;
++    const int records_before = manifest->records_since_snapshot;
+ 
+     /* the last change names a table the set does not hold, after two that would have applied */
+     const tidesdb_manifest_change_t bad_remove[] = {test_change(MANIFEST_OP_REMOVE, 1, 10),
+@@ -1272,9 +1275,14 @@ void test_manifest_a_failed_group_stages_nothing(void)
+     const tidesdb_manifest_change_t bad_op[] = {test_change(MANIFEST_OP_REMOVE, 1, 11),
+                                                 test_change(MANIFEST_OP_SEQ, 1, 1)};
+     ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, bad_op, 2), -1);
++    /* a rollback forgives a missing remove and nothing else */
++    ASSERT_EQ(tidesdb_manifest_stage_rollback(manifest, bad_move, 2), -1);
++    ASSERT_EQ(tidesdb_manifest_stage_rollback(manifest, bad_op, 2), -1);
+ 
+     ASSERT_EQ(manifest->num_entries, entries_before);
+     ASSERT_EQ(manifest->pending_len, pending_before);
++    /* counting records the batch no longer holds would bring the rollover on early */
++    ASSERT_EQ(manifest->records_since_snapshot, records_before);
+     ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 1, 10));
+     ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 1, 11));
+     ASSERT_FALSE(tidesdb_manifest_has_sstable(manifest, 1, 2, 12));
+@@ -1296,6 +1304,163 @@ void test_manifest_a_failed_group_stages_nothing(void)
+     remove(test_path);
+ }
+ 
++/* ===== groups staged against commits from another thread =====
++ *
++ * one thread swaps table a for table b and back, each swap one group, while another commits. every
++ * commit carries whatever is pending at that moment, so if a group is ever visible in part the set
++ * names both tables or neither, and the log a crash would leave says the same */
++#define TEST_SWAP_CF      1
++#define TEST_SWAP_ROUNDS  2000
++#define TEST_SWAP_ID_A    10
++#define TEST_SWAP_ID_B    12
++#define TEST_SWAP_MAX     8
++#define TEST_SWAP_RELOAD  50
++#define TEST_SWAP_COPYBUF 4096
++
++typedef struct
++{
++    tidesdb_manifest_t *manifest;
++    _Atomic(int) stop;
++    _Atomic(int) swaps;
++    _Atomic(int) refused;
++} test_swap_t;
++
++static void *test_swap_thread(void *arg)
++{
++    test_swap_t *s = (test_swap_t *)arg;
++    const tidesdb_manifest_change_t forward[] = {test_change(MANIFEST_OP_REMOVE, 1, TEST_SWAP_ID_A),
++                                                 test_change(MANIFEST_OP_ADD_P, 2, TEST_SWAP_ID_B)};
++    const tidesdb_manifest_change_t back[] = {test_change(MANIFEST_OP_REMOVE, 2, TEST_SWAP_ID_B),
++                                              test_change(MANIFEST_OP_ADD_P, 1, TEST_SWAP_ID_A)};
++    for (int i = 0; !atomic_load(&s->stop); i++)
++    {
++        if (tidesdb_manifest_stage_changes(s->manifest, i % 2 ? back : forward, 2) != 0)
++            atomic_fetch_add(&s->refused, 1);
++        atomic_fetch_add(&s->swaps, 1);
++    }
++    return NULL;
++}
++
++/* exactly one of the two tables, read in one hold of the lock */
++static void test_require_one_of_the_swapped(tidesdb_manifest_t *manifest)
++{
++    tidesdb_manifest_entry_t entries[TEST_SWAP_MAX];
++    const int n = tidesdb_manifest_copy_entries(manifest, TEST_SWAP_CF, entries, TEST_SWAP_MAX);
++    if (n != 1) fprintf(stderr, "a group is visible in part: %d of the 2 tables named\n", n);
++    ASSERT_EQ(n, 1);
++    ASSERT_TRUE(entries[0].id == TEST_SWAP_ID_A || entries[0].id == TEST_SWAP_ID_B);
++}
++
++/* what a crash right now would leave: the log copied while it is held still, then reloaded */
++static void test_require_one_of_the_swapped_on_disk(tidesdb_manifest_t *manifest, const char *path,
++                                                    const char *copy_path)
++{
++    uint64_t left = 0;
++    ASSERT_EQ(tidesdb_manifest_hold(manifest, &left), 0);
++    FILE *in = fopen(path, "rb");
++    FILE *out = fopen(copy_path, "wb");
++    ASSERT_TRUE(in != NULL && out != NULL);
++    char buf[TEST_SWAP_COPYBUF];
++    while (left > 0)
++    {
++        const size_t want = left < sizeof(buf) ? (size_t)left : sizeof(buf);
++        ASSERT_EQ(fread(buf, 1, want, in), want);
++        ASSERT_EQ(fwrite(buf, 1, want, out), want);
++        left -= want;
++    }
++    ASSERT_EQ(fclose(in), 0);
++    ASSERT_EQ(fclose(out), 0);
++    tidesdb_manifest_release(manifest);
++
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(copy_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++    test_require_one_of_the_swapped(reloaded);
++    tidesdb_manifest_close(reloaded);
++    remove(copy_path);
++}
++
++void test_manifest_a_concurrent_commit_never_splits_a_group(void)
++{
++    const char *test_path = "." PATH_SEPARATOR "test_split_group_manifest";
++    const char *copy_path = "." PATH_SEPARATOR "test_split_group_copy";
++    remove(test_path);
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, TEST_SWAP_CF, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, TEST_SWAP_CF, 1, TEST_SWAP_ID_A, 100, 4096,
++                                           MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++
++    test_swap_t swap = {.manifest = manifest};
++    atomic_init(&swap.stop, 0);
++    atomic_init(&swap.swaps, 0);
++    atomic_init(&swap.refused, 0);
++    pthread_t swapper;
++    ASSERT_EQ(pthread_create(&swapper, NULL, test_swap_thread, &swap), 0);
++
++    /* as many swaps as commits before it ends, so neither thread ran alone for the length of it */
++    for (int i = 0; i < TEST_SWAP_ROUNDS || atomic_load(&swap.swaps) < TEST_SWAP_ROUNDS; i++)
++    {
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++        test_require_one_of_the_swapped(manifest);
++        if (i % TEST_SWAP_RELOAD == 0)
++            test_require_one_of_the_swapped_on_disk(manifest, test_path, copy_path);
++    }
++    atomic_store(&swap.stop, 1);
++    pthread_join(swapper, NULL);
++    ASSERT_EQ(atomic_load(&swap.refused), 0);
++
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    tidesdb_manifest_close(manifest);
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    test_require_one_of_the_swapped(reloaded);
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++}
++
++/* a rollback whose family was dropped under it takes back what is left rather than nothing, and
++ * adds no record for what the drop already took */
++void test_manifest_a_rollback_skips_what_a_drop_already_took(void)
++{
++    const char *test_path = "." PATH_SEPARATOR "test_rollback_manifest";
++    remove(test_path);
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 1, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 2, "dropped", NULL, 0), 0);
++
++    tidesdb_manifest_change_t flush[] = {test_change(MANIFEST_OP_ADD_P, 1, 21),
++                                         test_change(MANIFEST_OP_ADD_P, 1, 20)};
++    flush[0].cf_id = 2;
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, flush, 2), 0);
++    ASSERT_EQ(tidesdb_manifest_drop_cf(manifest, 2), 0);
++
++    tidesdb_manifest_change_t back[] = {test_change(MANIFEST_OP_REMOVE, 1, 21),
++                                        test_change(MANIFEST_OP_REMOVE, 1, 20)};
++    back[0].cf_id = 2;
++    /* the same group staged forward still fails whole */
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, back, 2), -1);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(manifest, 1, 1, 20));
++
++    const size_t pending_before = manifest->pending_len;
++    const int records_before = manifest->records_since_snapshot;
++    ASSERT_EQ(tidesdb_manifest_stage_rollback(manifest, back, 2), 0);
++    ASSERT_EQ(manifest->num_entries, 0);
++    ASSERT_EQ(manifest->pending_len, pending_before + MANIFEST_REC_REMOVE_SIZE);
++    ASSERT_EQ(manifest->records_since_snapshot, records_before + 1);
++
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    tidesdb_manifest_close(manifest);
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_EQ(reloaded->num_entries, 0);
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++}
++
+ /* the argument checks, and an empty group, which is nothing to do */
+ void test_manifest_stage_changes_arguments(void)
+ {
+@@ -1875,6 +2040,145 @@ void test_manifest_a_failed_rollover_rename_leaves_the_log_appendable(void)
+ #endif
+ }
+ 
++#ifdef __linux__
++/* a directory this process may create and rename in but not open: the rename of a rollover lands
++ * and the fsync of the directory that would make it durable cannot be issued. root reads any
++ * directory, so a root run drops to another user for the length of the test */
++#define TEST_NOBODY_UID      65534
++#define TEST_DIR_NO_READ     0300
++#define TEST_UNSYNCABLE_DIR  "." PATH_SEPARATOR "test_unsyncable_dir"
++#define TEST_UNSYNCABLE_PATH TEST_UNSYNCABLE_DIR PATH_SEPARATOR "manifest"
++
++static int test_drop_root(void)
++{
++    (void)remove_directory(TEST_UNSYNCABLE_DIR);
++    ASSERT_EQ(mkdir(TEST_UNSYNCABLE_DIR, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++    if (geteuid() != 0) return 0;
++    ASSERT_EQ(chown(TEST_UNSYNCABLE_DIR, TEST_NOBODY_UID, (gid_t)-1), 0);
++    ASSERT_EQ(seteuid(TEST_NOBODY_UID), 0);
++    return 1;
++}
++
++static void test_restore_root(const int dropped)
++{
++    if (dropped)
++    {
++        ASSERT_EQ(seteuid(0), 0);
++        /* a change of user clears this, and the leak sanitizer cannot attach at exit without it */
++        ASSERT_EQ(prctl(PR_SET_DUMPABLE, 1), 0);
++    }
++    (void)remove_directory(TEST_UNSYNCABLE_DIR);
++}
++
++/* stop or allow the directory's fsync, and check that stopping it really does */
++static void test_set_dir_syncable(const int syncable)
++{
++    ASSERT_EQ(
++        chmod(TEST_UNSYNCABLE_DIR, syncable ? TEST_MANIFEST_DIR_PERMISSIONS : TEST_DIR_NO_READ), 0);
++    const int fd = open(TEST_UNSYNCABLE_DIR, O_RDONLY);
++    ASSERT_EQ(fd >= 0, syncable);
++    if (fd >= 0) (void)close(fd);
++}
++
++/* appends go to the file at the path, not to the one the rename replaced */
++static void test_require_log_is_at_path(const tidesdb_manifest_t *manifest, const char *path)
++{
++    struct stat open_log;
++    ASSERT_TRUE(manifest->bm != NULL);
++    ASSERT_EQ(fstat(manifest->bm->fd, &open_log), 0);
++    ASSERT_TRUE(open_log.st_ino == test_manifest_inode(path));
++}
++#endif
++
++/* an owed snapshot is the only copy of the changes a failed commit dropped, and its callers unlink
++ * their inputs once it reports success. one whose rename is not known to be durable has not
++ * succeeded, so the commit fails and the snapshot stays owed */
++void test_manifest_an_owed_snapshot_with_an_unsynced_rename_stays_owed(void)
++{
++#ifdef __linux__
++    const int dropped = test_drop_root();
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(TEST_UNSYNCABLE_PATH);
++    test_stage_two_jobs_and_fail(manifest, TEST_UNSYNCABLE_PATH);
++    const ino_t before = test_manifest_inode(TEST_UNSYNCABLE_PATH);
++
++    test_set_dir_syncable(0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), -1);
++    ASSERT_EQ(manifest->needs_snapshot, 1);
++    ASSERT_TRUE(test_manifest_inode(TEST_UNSYNCABLE_PATH) != before); /* the rename landed */
++    test_require_log_is_at_path(manifest, TEST_UNSYNCABLE_PATH);
++    /* and again, so a second try does not take the first one's word for it */
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), -1);
++    ASSERT_EQ(manifest->needs_snapshot, 1);
++
++    test_set_dir_syncable(1);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), 0);
++    ASSERT_EQ(manifest->needs_snapshot, 0);
++    test_require_log_is_at_path(manifest, TEST_UNSYNCABLE_PATH);
++    tidesdb_manifest_close(manifest);
++    test_require_both_jobs(TEST_UNSYNCABLE_PATH);
++    test_restore_root(dropped);
++#endif
++}
++
++/* a commit that claims no durability has none to lose, so the same failure is not its failure. the
++ * next durable one -- a checkpoint -- would lose its append with the rename, so it is */
++void test_manifest_a_non_durable_unsynced_rename_fails_the_next_durable_commit(void)
++{
++#ifdef __linux__
++    const int dropped = test_drop_root();
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(TEST_UNSYNCABLE_PATH);
++    test_stage_two_jobs_and_fail(manifest, TEST_UNSYNCABLE_PATH);
++
++    test_set_dir_syncable(0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 0), 0);
++    ASSERT_EQ(manifest->needs_snapshot, 0);
++    /* it goes on appending, and only the durable commit fails */
++    const ino_t appended = test_manifest_inode(TEST_UNSYNCABLE_PATH);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 0), 0);
++    ASSERT_TRUE(test_manifest_inode(TEST_UNSYNCABLE_PATH) == appended);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), -1);
++    test_set_dir_syncable(1);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), 0);
++    ASSERT_EQ(manifest->rename_unsynced, 0);
++    tidesdb_manifest_close(manifest);
++    test_require_both_jobs(TEST_UNSYNCABLE_PATH);
++    test_restore_root(dropped);
++#endif
++}
++
++/* a periodic rollover whose rename landed but was not made durable leaves appends going to a file a
++ * power loss can take off the path, with everything appended to it since. so it owes a snapshot: no
++ * later commit may report success on the strength of an append alone. what its caller stages to
++ * take the failed commit back still reaches the file at the path meanwhile */
++void test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot(void)
++{
++#ifdef __linux__
++    const int dropped = test_drop_root();
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(TEST_UNSYNCABLE_PATH);
++    test_fill_to_rollover_bound(manifest, TEST_UNSYNCABLE_PATH);
++    const ino_t before = test_manifest_inode(TEST_UNSYNCABLE_PATH);
++
++    test_set_dir_syncable(0);
++    test_stage_merge(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), -1);
++    ASSERT_TRUE(test_manifest_inode(TEST_UNSYNCABLE_PATH) != before);
++    ASSERT_EQ(manifest->needs_snapshot, 1);
++    test_require_log_is_at_path(manifest, TEST_UNSYNCABLE_PATH);
++
++    test_stage_merge_rollback(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), -1);
++    test_set_dir_syncable(1);
++    /* a process killed here reads the file at the path, which carries the rollback */
++    test_require_merge_rolled_back(TEST_UNSYNCABLE_PATH);
++
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_UNSYNCABLE_PATH, 1), 0);
++    ASSERT_EQ(manifest->needs_snapshot, 0);
++    tidesdb_manifest_close(manifest);
++    test_require_merge_rolled_back(TEST_UNSYNCABLE_PATH);
++    test_restore_root(dropped);
++#endif
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -1912,6 +2216,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_an_abandoned_half_batch_lands_on_the_next_commit, tests_passed);
+     RUN_TEST(test_manifest_a_staged_group_lands_whole, tests_passed);
+     RUN_TEST(test_manifest_a_failed_group_stages_nothing, tests_passed);
++    RUN_TEST(test_manifest_a_concurrent_commit_never_splits_a_group, tests_passed);
++    RUN_TEST(test_manifest_a_rollback_skips_what_a_drop_already_took, tests_passed);
+     RUN_TEST(test_manifest_stage_changes_arguments, tests_passed);
+     RUN_TEST(test_manifest_arrays_grow_past_their_initial_capacity, tests_passed);
+     RUN_TEST(test_manifest_hold_keeps_the_log_still, tests_passed);
+@@ -1926,6 +2232,10 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_a_failed_periodic_rollover_leaves_the_log_appendable, tests_passed);
+     RUN_TEST(test_manifest_a_failed_periodic_rollover_is_retried, tests_passed);
+     RUN_TEST(test_manifest_a_failed_rollover_rename_leaves_the_log_appendable, tests_passed);
++    RUN_TEST(test_manifest_an_owed_snapshot_with_an_unsynced_rename_stays_owed, tests_passed);
++    RUN_TEST(test_manifest_a_non_durable_unsynced_rename_fails_the_next_durable_commit,
++             tests_passed);
++    RUN_TEST(test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot, tests_passed);
+ 
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+ 

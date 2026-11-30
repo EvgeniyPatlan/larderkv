@@ -98,7 +98,11 @@ set(TIDESDB_PATCHES
   # a failed manifest commit dropped the whole shared pending batch, other jobs' staged groups with
   # it, while the set kept them; the next commit now rewrites the log as a snapshot of the whole set
   # (and a close tries once), so those jobs' later commits no longer report success over lost changes
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-failed-commit-snapshot.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-failed-commit-snapshot.patch"
+  # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
+  # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
+  # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
