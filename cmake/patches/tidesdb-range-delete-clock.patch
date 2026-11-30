@@ -47,6 +47,111 @@ index f78c742..51ec196 100644
  /**
   * alloc_fault_count
   * how many allocations have been counted since the last arm, which is what a sweep measures a
+diff --git a/src/compaction/compaction_commit.c b/src/compaction/compaction_commit.c
+index ad92ee9..af67338 100644
+--- a/src/compaction/compaction_commit.c
++++ b/src/compaction/compaction_commit.c
+@@ -302,47 +302,71 @@ static int ce_interval_contained(cf_t *cf, const rt_fragment_t *frag, const uint
+     return 1;
+ }
+ 
++/**
++ * ce_unfinished_seqs
++ * how many of a fragment's sequences the outputs still have to carry. they descend, so those above
++ * the floor are the first ones
++ * @param cx the compaction context, for the family and the floor
++ * @param job the job, for its target and inputs
++ * @param frag the fragment
++ * @return the count, 0 when the merge has finished all of them
++ */
++static size_t ce_unfinished_seqs(const compaction_ctx_t *cx, const compaction_job_t *job,
++                                 const rt_fragment_t *frag)
++{
++    /* the merge has finished a sequence's work when it writes the largest level, nothing below it
++     * holding an older version, when every table the range reaches is one it has just read, and
++     * when the sequence is at or below the floor -- which is what says every reader that can still
++     * exist already sees it applied, and is the same ceiling the per-entry drop ran under, so the
++     * keys it covered really are gone rather than carried past. what is finished is left behind,
++     * and that is the only thing bounding what a table accumulates */
++    size_t above = 0;
++    while (above < frag->seq_count && frag->seqs[above] > cx->gc_floor) above++;
++    if (above == frag->seq_count || !job->is_largest_level ||
++        !ce_interval_contained(cx->cf, frag, job->input_ids, job->n_inputs))
++        return frag->seq_count;
++    return above;
++}
++
+ int ce_union_intervals(const compaction_ctx_t *cx, const compaction_job_t *job,
+                        sstable_t *const *inputs, int n_inputs, range_tombstone_set_t **out)
+ {
+     *out = NULL;
+-    range_tombstone_set_t *set = NULL;
++    size_t total = 0;
+     for (int i = 0; i < n_inputs; i++)
++        if (inputs[i]) total += range_tombstone_set_count(inputs[i]->range_tombstones);
++    if (total == 0) return TDB_SUCCESS;
++
++    /* what each input still owes, as a set of fragments borrowed from it, and all of them merged in
++     * one sweep. adding them one at a time rebuilds the whole set for each, which costs the square
++     * of the fragments in every merge that carries them */
++    rt_fragment_t *frags = malloc(total * sizeof(*frags));
++    range_tombstone_set_t *owed = calloc((size_t)n_inputs, sizeof(*owed));
++    const range_tombstone_set_t **sets = calloc((size_t)n_inputs, sizeof(*sets));
++    int rc = frags && owed && sets ? TDB_SUCCESS : TDB_ERR_MEMORY;
++    size_t kept = 0;
++    for (int i = 0; i < n_inputs && rc == TDB_SUCCESS; i++)
+     {
+-        if (!inputs[i] || !inputs[i]->range_tombstones) continue;
+-        const size_t n = range_tombstone_set_count(inputs[i]->range_tombstones);
++        owed[i].frags = frags + kept;
++        sets[i] = &owed[i];
++        const size_t n = inputs[i] ? range_tombstone_set_count(inputs[i]->range_tombstones) : 0;
+         for (size_t f = 0; f < n; f++)
+         {
+             const rt_fragment_t *frag = NULL;
+             if (range_tombstone_set_fragment_at(inputs[i]->range_tombstones, f, &frag) !=
+                 TDB_SUCCESS)
+                 continue;
+-
+-            /* the merge has finished a sequence's work when it writes the largest level, nothing
+-             * below it holding an older version, when every table the range reaches is one it has
+-             * just read, and when the sequence is at or below the floor -- which is what says every
+-             * reader that can still exist already sees it applied, and is the same ceiling the
+-             * per-entry drop ran under, so the keys it covered really are gone rather than carried
+-             * past. what is finished is left behind, and that is the only thing bounding what a
+-             * table accumulates */
+-            const int finished = job->is_largest_level &&
+-                                 ce_interval_contained(cx->cf, frag, job->input_ids, job->n_inputs);
+-
+-            for (size_t k = 0; k < frag->seq_count; k++)
+-            {
+-                if (finished && frag->seqs[k] <= cx->gc_floor) continue;
+-                if (!set && !(set = range_tombstone_set_new())) return TDB_ERR_MEMORY;
+-                const int added = range_tombstone_set_add(set, frag->lo, frag->lo_size,
+-                                                          frag->hi_size ? frag->hi : NULL,
+-                                                          frag->hi_size, frag->seqs[k]);
+-                if (added != TDB_SUCCESS)
+-                {
+-                    range_tombstone_set_free(set);
+-                    return added;
+-                }
+-            }
++            const size_t seqs = ce_unfinished_seqs(cx, job, frag);
++            if (seqs == 0) continue;
++            frags[kept] = *frag;
++            frags[kept++].seq_count = seqs;
++            owed[i].count++;
+         }
+     }
+-    *out = set;
+-    return TDB_SUCCESS;
++    if (rc == TDB_SUCCESS && kept > 0)
++        rc = range_tombstone_set_merge_cut(sets, (size_t)n_inputs, out);
++    free(frags);
++    free(owed);
++    free(sets);
++    return rc;
+ }
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
 index ead0cba..80e01f0 100644
 --- a/src/compaction/compaction_exec.c
@@ -197,7 +302,7 @@ index ad5d06e..b02c27d 100644
      }
      closedir(d);
 diff --git a/src/range_tombstone/range_tombstone.c b/src/range_tombstone/range_tombstone.c
-index 4385746..4ce0973 100644
+index 4385746..ace227c 100644
 --- a/src/range_tombstone/range_tombstone.c
 +++ b/src/range_tombstone/range_tombstone.c
 @@ -445,6 +445,17 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, const size
@@ -218,11 +323,107 @@ index 4385746..4ce0973 100644
  range_tombstone_set_t *range_tombstone_set_clone(const range_tombstone_set_t *set)
  {
      if (!set) return NULL;
+@@ -734,6 +745,8 @@ static int rt_frag_lo_cmp(const void *a, const void *b)
+  * @param n_active how many fragments active holds
+  * @param seqs scratch the covering sequences of one piece are gathered into
+  * @param seq_cap capacity of seqs
++ * @param keep_cuts leave the pieces apart where any input began or ended, rather than joining ones
++ *                  covered alike
+  */
+ typedef struct
+ {
+@@ -744,6 +757,7 @@ typedef struct
+     size_t n_active;
+     uint64_t *seqs;
+     size_t seq_cap;
++    int keep_cuts;
+ } rt_merge_state_t;
+ 
+ /**
+@@ -932,7 +946,10 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
+         size_t seq_count = 0;
+         const int rc = rt_merge_gather(st, &seq_count);
+         if (rc != TDB_SUCCESS) return rc;
+-        const int erc = rt_merge_emit(out, pos, pos_size, next, next_size, st->seqs, seq_count);
++        const int erc =
++            st->keep_cuts ? range_tombstone_set_append_fragment(out, pos, pos_size, next, next_size,
++                                                                st->seqs, seq_count)
++                          : rt_merge_emit(out, pos, pos_size, next, next_size, st->seqs, seq_count);
+         if (erc != TDB_SUCCESS) return erc;
+ 
+         /* a piece running to the end of the order is the last one there can be */
+@@ -942,8 +959,17 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
+     }
+ }
+ 
+-int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const size_t n,
+-                              range_tombstone_set_t **out)
++/**
++ * rt_merge_sets
++ * merge n fragmented sets in one sweep
++ * @param sets the sets, entries may be NULL or empty
++ * @param n how many
++ * @param keep_cuts see rt_merge_state_t
++ * @param out receives the merged set
++ * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, or TDB_ERR_MEMORY
++ */
++static int rt_merge_sets(const range_tombstone_set_t *const *sets, const size_t n,
++                         const int keep_cuts, range_tombstone_set_t **out)
+ {
+     if (!out) return TDB_ERR_INVALID_ARGS;
+     *out = NULL;
+@@ -966,7 +992,8 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
+                            .active = malloc(total * sizeof(rt_fragment_t *)),
+                            .n_active = 0,
+                            .seqs = NULL,
+-                           .seq_cap = 0};
++                           .seq_cap = 0,
++                           .keep_cuts = keep_cuts};
+     int rc = TDB_ERR_MEMORY;
+     if (st.order && st.active)
+     {
+@@ -988,3 +1015,15 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
+     *out = merged;
+     return TDB_SUCCESS;
+ }
++
++int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const size_t n,
++                              range_tombstone_set_t **out)
++{
++    return rt_merge_sets(sets, n, 0, out);
++}
++
++int range_tombstone_set_merge_cut(const range_tombstone_set_t *const *sets, const size_t n,
++                                  range_tombstone_set_t **out)
++{
++    return rt_merge_sets(sets, n, 1, out);
++}
 diff --git a/src/range_tombstone/range_tombstone.h b/src/range_tombstone/range_tombstone.h
-index d310339..e078b11 100644
+index d310339..de38a06 100644
 --- a/src/range_tombstone/range_tombstone.h
 +++ b/src/range_tombstone/range_tombstone.h
-@@ -220,6 +220,14 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, size_t i,
+@@ -145,6 +145,20 @@ int range_tombstone_set_append_fragment(range_tombstone_set_t *set, const uint8_
+ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, size_t n,
+                               range_tombstone_set_t **out);
+ 
++/**
++ * range_tombstone_set_merge_cut
++ * the same merge, leaving a fragment apart from its neighbour wherever any input began or ended
++ * even if the two are covered alike -- exactly the set range_tombstone_set_add builds from the same
++ * fragments one sequence at a time, at the cost of one sweep. a merge decides per fragment whether
++ * it is finished, so joining them would hold one back for as long as its neighbour
++ * @param sets the sets to merge, entries may be NULL or empty
++ * @param n how many sets
++ * @param out receives the merged set, empty when nothing was given, owned by the caller
++ * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, or TDB_ERR_MEMORY, with out NULL on failure
++ */
++int range_tombstone_set_merge_cut(const range_tombstone_set_t *const *sets, size_t n,
++                                  range_tombstone_set_t **out);
++
+ /**
+  * range_tombstone_max_covering
+  * the newest sequence at or below snapshot_seq whose tombstone covers key -- what a read compares
+@@ -220,6 +234,14 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, size_t i,
   */
  size_t range_tombstone_set_bytes(const range_tombstone_set_t *set);
  
@@ -359,10 +560,10 @@ index 0358497..9d7c71d 100644
   * sstable_alloc_owning_path
   * allocate an sstable handle and fill the identity fields both the open and build paths share; the
 diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
-index 9e03c31..a2a32e2 100644
+index 9e03c31..62fbe5c 100644
 --- a/test/alloc_fault__tests.c
 +++ b/test/alloc_fault__tests.c
-@@ -6,12 +6,16 @@
+@@ -6,12 +6,17 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at http://mozilla.org/MPL/2.0/.
   */
@@ -374,12 +575,13 @@ index 9e03c31..a2a32e2 100644
  #include "../include/db.h"
  #include "../src/base/alloc_fault.h"
  #include "../src/base/errors.h"
++#include "../src/compaction/compaction_internal.h" /* ce_union_intervals */
 +#include "../src/engine/engine_internal.h" /* engine_recovered_max_sstable_seq */
 +#include "../src/engine/engine_types.h"
  #include "../src/flush/flush.h"
  #include "../src/manifest/manifest.h"
  #include "../src/range_tombstone/range_tombstone.h"
-@@ -688,8 +692,325 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
+@@ -688,8 +693,363 @@ void test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files(void)
      ASSERT_TRUE(failed > 0);
  }
  
@@ -681,6 +883,44 @@ index 9e03c31..a2a32e2 100644
 +    (void)remove_directory(AF_DIR);
 +}
 +
++/* the union a merge carries its intervals in is whole or refused. the inputs are sets alone, which
++ * is all a merge below the largest level asks of them */
++#define AF_UNION_INPUTS 3
++
++void test_alloc_failure_in_a_union_is_reported(void)
++{
++    sstable_t inputs[AF_UNION_INPUTS];
++    sstable_t *refs[AF_UNION_INPUTS];
++    memset(inputs, 0, sizeof(inputs));
++    alloc_fault_arm(0);
++    for (int i = 0; i < AF_UNION_INPUTS; i++)
++    {
++        refs[i] = &inputs[i];
++        inputs[i].range_tombstones = range_tombstone_set_new();
++        af_rt_build(inputs[i].range_tombstones);
++    }
++    const compaction_job_t job = {.target_level = 2, .is_largest_level = 0};
++    const compaction_ctx_t cx = {.gc_floor = UINT64_MAX};
++    range_tombstone_set_t *whole = NULL;
++    alloc_fault_arm(0);
++    ASSERT_EQ(ce_union_intervals(&cx, &job, refs, AF_UNION_INPUTS, &whole), TDB_SUCCESS);
++    const uint64_t reach = alloc_fault_count();
++    ASSERT_TRUE(whole != NULL && reach > 0);
++
++    for (uint64_t nth = 1; nth <= reach; nth++)
++    {
++        range_tombstone_set_t *set = NULL;
++        alloc_fault_arm(nth);
++        const int rc = ce_union_intervals(&cx, &job, refs, AF_UNION_INPUTS, &set);
++        alloc_fault_arm(0);
++        ASSERT_EQ(rc, TDB_ERR_MEMORY);
++        ASSERT_TRUE(set == NULL);
++    }
++    printf("union sweep: %llu allocations, refusing each\n", (unsigned long long)reach);
++    range_tombstone_set_free(whole);
++    for (int i = 0; i < AF_UNION_INPUTS; i++) range_tombstone_set_free(inputs[i].range_tombstones);
++}
++
 +/* a flush refused any one allocation either fails, its log keeping everything, or succeeds with
 + * every range delete in its tables. one that succeeded without them unlinked the only other record
 + */
@@ -705,22 +945,31 @@ index 9e03c31..a2a32e2 100644
      INIT_TEST_FILTER(argc, argv);
      RUN_TEST(test_alloc_failure_leaves_an_openable_database, tests_passed);
      RUN_TEST(test_alloc_failure_through_a_compaction_keeps_every_commit, tests_passed);
-@@ -698,6 +1019,10 @@ int main(int argc, char **argv)
+@@ -698,6 +1058,11 @@ int main(int argc, char **argv)
      RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
 +    RUN_TEST(test_alloc_failure_never_answers_a_low_clock, tests_passed);
 +    RUN_TEST(test_alloc_failure_listing_the_tables_fails_the_open, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_union_is_reported, tests_passed);
 +    RUN_TEST(test_alloc_failure_in_a_flush_keeps_range_deletes, tests_passed);
 +    RUN_TEST(test_alloc_failure_in_a_merge_keeps_range_deletes, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/compaction_exec__tests.c b/test/compaction_exec__tests.c
-index b36c50d..e1b2e90 100644
+index b36c50d..21c00bc 100644
 --- a/test/compaction_exec__tests.c
 +++ b/test/compaction_exec__tests.c
-@@ -817,6 +817,107 @@ void test_compaction_empty_merge_carries_intervals(void)
+@@ -12,6 +12,7 @@
+ #include "../src/base/errors.h"
+ #include "../src/base/keycmp.h"
+ #include "../src/compaction/compaction_exec.h"
++#include "../src/compaction/compaction_internal.h" /* ce_union_intervals */
+ #include "../src/flush/flush.h"
+ #include "test_utils.h"
+ 
+@@ -817,6 +818,274 @@ void test_compaction_empty_merge_carries_intervals(void)
      ce_db_close(&db);
  }
  
@@ -825,19 +1074,187 @@ index b36c50d..e1b2e90 100644
 +    }
 +}
 +
++/* the union's randomised rounds: inputs, the intervals laid over each, and how many tables outside
++ * the merge hold keys. the alphabet and the sequences are small so overlaps, shared bounds,
++ * repeated intervals and one sequence over two ranges are the rule rather than the exception */
++#define CE_UNION_ROUNDS      600
++#define CE_UNION_INPUTS      5
++#define CE_UNION_ADDS        9
++#define CE_UNION_OUTSIDE     3
++#define CE_UNION_LETTERS     8
++#define CE_UNION_SEQS        12
++#define CE_UNION_COPY_1N     4
++#define CE_UNION_UNBOUNDED_1 9
++#define CE_UNION_SEED        0x2545f491u
++#define CE_UNION_INPUT_ID    9000
++
++static uint32_t ce_union_rand(uint32_t *s)
++{
++    *s ^= *s << 13;
++    *s ^= *s >> 17;
++    *s ^= *s << 5;
++    return *s;
++}
++
++/* the keys one table outside the merge spans */
++typedef struct
++{
++    char lo, hi;
++} ce_union_span_t;
++
++/* the union as it was built before, one sequence of one fragment at a time, with containment worked
++ * out from the spans the round chose rather than from the level set */
++static range_tombstone_set_t *ce_union_by_adds(const sstable_t *inputs, int n_inputs, int largest,
++                                               uint64_t gc_floor, const ce_union_span_t *outside,
++                                               int n_outside)
++{
++    range_tombstone_set_t *set = range_tombstone_set_new();
++    ASSERT_TRUE(set != NULL);
++    for (int i = 0; i < n_inputs; i++)
++        for (size_t f = 0; f < range_tombstone_set_count(inputs[i].range_tombstones); f++)
++        {
++            const rt_fragment_t *frag = NULL;
++            ASSERT_EQ(range_tombstone_set_fragment_at(inputs[i].range_tombstones, f, &frag),
++                      TDB_SUCCESS);
++            /* bounds are one letter, and the scan's upper bound is inclusive */
++            int contained = frag->lo_size > 0 && frag->hi_size != RT_UNBOUNDED_ABOVE;
++            for (int o = 0; o < n_outside && contained; o++)
++                if (outside[o].hi >= (char)frag->lo[0] && outside[o].lo <= (char)frag->hi[0])
++                    contained = 0;
++            for (size_t k = 0; k < frag->seq_count; k++)
++            {
++                if (largest && contained && frag->seqs[k] <= gc_floor) continue;
++                ASSERT_EQ(range_tombstone_set_add(set, frag->lo, frag->lo_size,
++                                                  frag->hi_size ? frag->hi : NULL, frag->hi_size,
++                                                  frag->seqs[k]),
++                          TDB_SUCCESS);
++            }
++        }
++    return set;
++}
++
++/* require two sets to be the same bytes: the same cuts, bounds and sequences */
++static void ce_assert_same_set(const range_tombstone_set_t *a, const range_tombstone_set_t *b)
++{
++    uint8_t *x = NULL, *y = NULL;
++    size_t xn = 0, yn = 0;
++    ASSERT_EQ(range_tombstone_set_serialize(a, &x, &xn), TDB_SUCCESS);
++    ASSERT_EQ(range_tombstone_set_serialize(b, &y, &yn), TDB_SUCCESS);
++    ASSERT_EQ(xn, yn);
++    ASSERT_EQ(memcmp(x, y, xn), 0);
++    free(x);
++    free(y);
++}
++
++/* gathering the intervals in one sweep builds exactly the set that adding them one at a time did,
++ * whatever overlaps, repeats, is unbounded, is finished or sits above the floor */
++void test_compaction_union_matches_adding_one_at_a_time(void)
++{
++    uint32_t s = CE_UNION_SEED;
++    int empty = 0, finished = 0, unbounded = 0;
++    for (int round = 0; round < CE_UNION_ROUNDS; round++)
++    {
++        ce_db_t db;
++        ce_db_open(&db);
++        ce_union_span_t outside[CE_UNION_OUTSIDE];
++        const int n_outside = (int)(ce_union_rand(&s) % (CE_UNION_OUTSIDE + 1));
++        for (int o = 0; o < n_outside; o++)
++        {
++            const char a = (char)('a' + ce_union_rand(&s) % CE_UNION_LETTERS);
++            const char b = (char)('a' + ce_union_rand(&s) % CE_UNION_LETTERS);
++            outside[o] = (ce_union_span_t){a < b ? a : b, a < b ? b : a};
++            const char lo[2] = {outside[o].lo, 0}, hi[2] = {outside[o].hi, 0};
++            const ce_entry_t e[] = {{lo, "v", 1, 0}, {hi, "v", 2, 0}};
++            (void)ce_flush(&db, e, outside[o].lo == outside[o].hi ? 1 : 2, (uint64_t)o + 1);
++        }
++
++        sstable_t inputs[CE_UNION_INPUTS];
++        sstable_t *refs[CE_UNION_INPUTS];
++        uint64_t ids[CE_UNION_INPUTS];
++        memset(inputs, 0, sizeof(inputs));
++        const int n = 1 + (int)(ce_union_rand(&s) % CE_UNION_INPUTS);
++        for (int i = 0; i < n; i++)
++        {
++            ids[i] = CE_UNION_INPUT_ID + (uint64_t)i;
++            refs[i] = &inputs[i];
++            inputs[i].id = ids[i];
++            /* a merge writes its whole set into every output, so inputs often repeat one another */
++            if (i > 0 && ce_union_rand(&s) % CE_UNION_COPY_1N == 0)
++            {
++                inputs[i].range_tombstones =
++                    range_tombstone_set_clone(inputs[i - 1].range_tombstones);
++                continue;
++            }
++            const int adds = (int)(ce_union_rand(&s) % (CE_UNION_ADDS + 1));
++            if (adds == 0) continue;
++            inputs[i].range_tombstones = range_tombstone_set_new();
++            for (int k = 0; k < adds; k++)
++            {
++                uint8_t lo = (uint8_t)('a' + ce_union_rand(&s) % CE_UNION_LETTERS);
++                uint8_t hi = (uint8_t)(lo + 1 + ce_union_rand(&s) % CE_UNION_LETTERS);
++                const int open_above = ce_union_rand(&s) % CE_UNION_UNBOUNDED_1 == 0;
++                const int open_below = ce_union_rand(&s) % CE_UNION_UNBOUNDED_1 == 0;
++                unbounded += open_above;
++                ASSERT_EQ(range_tombstone_set_add(inputs[i].range_tombstones, &lo,
++                                                  open_below ? 0 : 1, open_above ? NULL : &hi,
++                                                  open_above ? RT_UNBOUNDED_ABOVE : 1,
++                                                  1 + ce_union_rand(&s) % CE_UNION_SEQS),
++                          TDB_SUCCESS);
++            }
++        }
++
++        const int largest = (int)(ce_union_rand(&s) % 2);
++        const uint64_t floor =
++            ce_union_rand(&s) % 5 == 0 ? UINT64_MAX : ce_union_rand(&s) % (CE_UNION_SEQS + 2);
++        compaction_job_t job = {0};
++        job.input_ids = ids;
++        job.n_inputs = n;
++        job.target_level = 2;
++        job.is_largest_level = largest;
++        const compaction_ctx_t cx = {.cf = db.cf, .gc_floor = floor};
++
++        range_tombstone_set_t *want =
++            ce_union_by_adds(inputs, n, largest, floor, outside, n_outside);
++        range_tombstone_set_t *got = NULL;
++        ASSERT_EQ(ce_union_intervals(&cx, &job, refs, n, &got), TDB_SUCCESS);
++        /* nothing left to carry is no set at all, which is what a sink takes for it */
++        if (range_tombstone_set_count(want) == 0)
++        {
++            ASSERT_TRUE(got == NULL);
++            empty++;
++        }
++        else
++        {
++            ASSERT_TRUE(got != NULL);
++            ce_assert_same_set(got, want);
++        }
++        range_tombstone_set_t *all = ce_union_by_adds(inputs, n, 0, floor, outside, n_outside);
++        finished += range_tombstone_set_count(all) != range_tombstone_set_count(want);
++
++        range_tombstone_set_free(all);
++        range_tombstone_set_free(want);
++        range_tombstone_set_free(got);
++        for (int i = 0; i < n; i++) range_tombstone_set_free(inputs[i].range_tombstones);
++        ce_db_close(&db);
++    }
++    /* the rounds reached the cases they are for */
++    ASSERT_TRUE(empty > 0 && finished > 0 && unbounded > 0);
++}
++
  /* ===== two compactions of one family, running at once against overlapping inputs =====
   *
   * a family's compaction claim is taken for a whole plan rather than for a job, and the plan's jobs
-@@ -1592,6 +1693,7 @@ int main(int argc, char **argv)
+@@ -1592,6 +1861,8 @@ int main(int argc, char **argv)
                               tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_single_delete_above_floor_keeps_both, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_empty_merge_carries_intervals, tests_passed);
 +    RUN_TEST_HANDLE_BALANCED(test_compaction_split_merge_carries_intervals, tests_passed);
++    RUN_TEST_HANDLE_BALANCED(test_compaction_union_matches_adding_one_at_a_time, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_concurrent_merges_return_every_reference,
                               tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_move_relevels_without_rewriting, tests_passed);
 diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
-index 1296bd1..aaa2ffe 100644
+index 1296bd1..ed436b7 100644
 --- a/test/crash_recovery__tests.c
 +++ b/test/crash_recovery__tests.c
 @@ -33,6 +33,10 @@ static int tests_failed = 0;
@@ -874,7 +1291,26 @@ index 1296bd1..aaa2ffe 100644
  static tidesdb_config_t cr_config(char *dir)
  {
      tidesdb_config_t cfg = tidesdb_default_config();
-@@ -465,6 +485,246 @@ void test_open_refused_across_processes_after_a_same_process_refusal(void)
+@@ -82,6 +102,9 @@ static tidesdb_config_t cr_config(char *dir)
+     return cfg;
+ }
+ 
++/* the rounds that tear a write need the injector, which only a build of the library for tests has;
++ * a library built without it still runs the rest */
++#ifdef TDB_FAULT_INJECTION
+ /* run one crash round -- start a child on the named phase at the given crash point and wait for it
+  * to die, leaving whatever it managed to write behind for the caller to reopen */
+ static void cr_run_round(const char *phase, uint64_t nth)
+@@ -417,6 +440,8 @@ void test_crash_recovery_torn_compaction(void)
+     (void)remove_directory(CR_DIR);
+ }
+ 
++#endif /* TDB_FAULT_INJECTION */
++
+ /* the open phase's child: try to open the database another process may hold, and report what the
+  * open returned through the exit status */
+ static void cr_open_child(char *dir)
+@@ -465,16 +490,264 @@ void test_open_refused_across_processes_after_a_same_process_refusal(void)
      (void)remove_directory(CR_DIR);
  }
  
@@ -1121,9 +1557,16 @@ index 1296bd1..aaa2ffe 100644
  /* the child half of a round -- run the named phase at the given crash point and never return. an
   * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
   * doing nothing at all */
-@@ -475,6 +735,10 @@ static void cr_run_child(const char *phase, uint64_t nth)
+ static void cr_run_child(const char *phase, uint64_t nth)
+ {
+     char dir[] = CR_DIR;
++#ifdef TDB_FAULT_INJECTION
+     if (strcmp(phase, CR_PHASE_FLUSH) == 0) cr_child(dir, nth);
      if (strcmp(phase, CR_PHASE_WAL) == 0) cr_wal_child(dir, nth);
      if (strcmp(phase, CR_PHASE_COMPACT) == 0) cr_compact_child(dir, nth);
++#else
++    (void)nth;
++#endif
      if (strcmp(phase, CR_PHASE_OPEN) == 0) cr_open_child(dir);
 +    if (strcmp(phase, CR_PHASE_RANGES) == 0) cr_ranges_child(dir, 0);
 +    if (strcmp(phase, CR_PHASE_MERGED) == 0) cr_ranges_child(dir, 1);
@@ -1132,10 +1575,15 @@ index 1296bd1..aaa2ffe 100644
      _exit(2);
  }
  
-@@ -493,6 +757,10 @@ int main(int argc, char **argv)
+@@ -490,9 +763,15 @@ int main(int argc, char **argv)
+     }
+ 
+     INIT_TEST_FILTER(argc, argv);
++#ifdef TDB_FAULT_INJECTION
      RUN_TEST(test_crash_recovery_torn_flush, tests_passed);
      RUN_TEST(test_crash_recovery_torn_wal_append, tests_passed);
      RUN_TEST(test_crash_recovery_torn_compaction, tests_passed);
++#endif
 +    RUN_TEST(test_crash_recovery_clock_covers_flushed_range_deletes, tests_passed);
 +    RUN_TEST(test_crash_recovery_clock_covers_range_deletes_across_crashes, tests_passed);
 +    RUN_TEST(test_crash_recovery_clock_covers_range_deletes_a_merge_carried, tests_passed);
