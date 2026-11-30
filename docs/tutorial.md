@@ -374,6 +374,14 @@ What follows from this layout:
 
 Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup.
 
+**When a file cannot be read, LarderKV refuses to start.** At startup it opens every table file (`*.klog`) the `MANIFEST` names and reads every log (`*.log`) and value log segment (`*.vlog`). The start fails if one of these cannot be read, or if a table is missing or damaged where it is looked at (its header, its footer, its range deletes). Going on without the file would lose the keys and deletes in it. No table the `MANIFEST` names is cut or removed for it, so the data is still there once the cause is fixed.
+
+- TidesDB writes the file and the cause to standard error: an I/O error, a file that is damaged, a missing file, or not enough memory or file descriptors.
+- An I/O error, missing memory or too few descriptors can be temporary: fix the cause (disk, limits, permissions) and start again. For a damaged or missing file, restore it, or the whole directory, from a backup, or do a full sync from another node into an empty directory.
+- A torn record at the end of a log, which a crash can leave, does not stop the start.
+- **Do not delete `MANIFEST` to get past it.** It is the only file that holds the column family names. Without it they are rebuilt under other names, LarderKV creates its families empty, and the data is lost to it.
+- With `sync-mode none` a power loss can leave a table half written, and the server then refuses to start. `full` and `interval` sync a table before the `MANIFEST` names it, so on a disk that keeps what it has synced only `none` is exposed to this. A server crash or `kill -9` does not cause it in any mode.
+
 ### Expiry
 
 A key past its TTL is never returned: a read checks the TTL and treats an expired key as missing. A background reaper scans the `expire` column family in time order and deletes expired keys, so they don't take disk space forever.

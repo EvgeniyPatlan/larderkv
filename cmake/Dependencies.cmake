@@ -103,10 +103,13 @@ set(TIDESDB_PATCHES
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
   # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
-  # a failed read or allocation at open was taken for damage: a table was cut to its header or skipped
-  # at L1, range deletes dropped, a log or value log segment read short. now the open fails and changes
-  # no file; no table is truncated at open, and none the manifest names is opened without
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch")
+  # a failed read or allocation at open was taken for a damaged table (cut to its header, skipped at L1,
+  # its range deletes dropped) or a damaged MANIFEST (removed): the open fails, and no table is cut at
+  # open. A drop removes its tables, and a flush or reclaim their values, only once its commit landed
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch"
+  # the same for logs and value log segments: a failed read, allocation or directory listing was taken
+  # for their end, and what lay past it was lost. A torn tail still ends a log as before
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
