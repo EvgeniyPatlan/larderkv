@@ -107,9 +107,9 @@ set(TIDESDB_PATCHES
   # sweep deleted the tables named after it; nothing is appended past a real torn tail; and a block that cannot
   # be read fails the open (the file header is not covered: one that cannot be read still starts a fresh log)
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-midlog-corruption.patch"
-  # the rebuild after manifest damage keeps the names, configs and levels the blocks before it hold, drops only
-  # entries whose file is gone (ENOENT), and raises to L1 levels a re-adopted table could hide newer keys of; a
-  # family registered past the damage still loses its name, and a key deleted by an unread merge may come back
+  # the rebuild after manifest damage keeps the names and configs the blocks before it hold, and the levels unless
+  # a newer key could be hidden (those go to L1); it drops only entries whose file is gone (ENOENT). a family
+  # registered past the damage still loses its name, and a key deleted by an unread merge may come back
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-rebuild-keeps-prefix.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and

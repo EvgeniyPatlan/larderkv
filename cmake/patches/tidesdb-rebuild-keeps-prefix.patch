@@ -15,10 +15,29 @@ index 33fed6b..61eb210 100644
                  TDB_DEBUG_LOG(TDB_LOG_WARN,
                                "cf %s skipping unreadable l1 sstable %llu on recovery, its data "
 diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
-index ad5d06e..19722e2 100644
+index ad5d06e..300c93d 100644
 --- a/src/engine/engine_recovery.c
 +++ b/src/engine/engine_recovery.c
-@@ -77,6 +77,9 @@ uint64_t engine_recovered_max_sstable_seq(tidesdb_t *db)
+@@ -12,6 +12,7 @@
+ 
+ #include "base/encoding/serialization.h" /* TDB_WAL_EXT, the key log name format */
+ #include "base/errors.h"
++#include "base/keycmp.h" /* tdb_key_cmp, the one byte-wise key order */
+ #include "base/log.h"
+ #include "column_family/cf_config.h"
+ #include "compat.h" /* PATH_SEPARATOR, opendir, readdir */
+@@ -33,6 +34,10 @@ static uint64_t engine_recovered_max_sstable_id(const tidesdb_manifest_t *manife
+     return max_id;
+ }
+ 
++/* the highest id a key log on disk carries, 0 for none. an entry dropped because its file is gone
++ * no longer holds the id sequence above a file nothing names */
++static uint64_t engine_max_klog_id(const char *dir);
++
+ /* the highest sequence any recovered sstable holds, so the clock reseeds past data whose WAL a
+  * flush already unlinked. after a flush retires an immutable and drops its WAL, the sstable is the
+  * only record of those sequences, and a crash with no clean close leaves the manifest sequence
+@@ -77,6 +82,9 @@ uint64_t engine_recovered_max_sstable_seq(tidesdb_t *db)
  /* adopted sstables are reopened without per-write durability -- they are read, never appended */
  #define ENGINE_REBUILD_SYNC BLOCK_MANAGER_SYNC_NONE
  
@@ -28,7 +47,29 @@ index ad5d06e..19722e2 100644
  /* whether name is a family id, a dot, a table id and the key log extension, decoding the two ids
   * into out_cf_id and out_id. the family is part of the name because it is no longer part of the
   * path. the two runs of digits are measured rather than assumed to be the width they are padded
-@@ -175,10 +178,76 @@ int engine_sweep_orphan_sstables(tidesdb_t *db)
+@@ -112,6 +120,21 @@ static int engine_parse_klog_name(const char *name, uint64_t *out_cf_id, uint64_
+     return 1;
+ }
+ 
++static uint64_t engine_max_klog_id(const char *dir)
++{
++    uint64_t max_id = 0;
++    DIR *d = opendir(dir);
++    if (!d) return 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        uint64_t cf_id = 0, id = 0;
++        if (engine_parse_klog_name(e->d_name, &cf_id, &id) && id > max_id) max_id = id;
++    }
++    closedir(d);
++    return max_id;
++}
++
+ /* whether name ends with the leaf staging suffix, so a file abandoned mid-build is recognisable */
+ static int engine_is_klog_stage_name(const char *name)
+ {
+@@ -175,10 +198,168 @@ int engine_sweep_orphan_sstables(tidesdb_t *db)
      return TDB_SUCCESS;
  }
  
@@ -69,7 +110,8 @@ index ad5d06e..19722e2 100644
 +}
 +
 +/* the sequence below which nothing in the table sits, read off its entries because the footer
-+ * records only the highest. 0, which is below everything, when they could not all be read */
++ * records only the highest. 0, which is below everything, when they could not all be read, which a
++ * table that records keys and shows none is too */
 +static uint64_t engine_sstable_min_seq(sstable_t *sst)
 +{
 +    sstable_iter_t *it = NULL;
@@ -86,16 +128,107 @@ index ad5d06e..19722e2 100644
 +        uint8_t deleted = 0;
 +        if (sstable_iter_get(it, &key, &key_size, &value, &value_size, &vlog_offset, &seq, &ttl,
 +                             &deleted) != TDB_SUCCESS)
-+        {
-+            min_seq = 0;
-+            break;
-+        }
++            seq = 0;
 +        if (seq < min_seq) min_seq = seq;
-+        if (sstable_iter_next(it) != TDB_SUCCESS) break;
++        if (min_seq == 0 || sstable_iter_next(it) != TDB_SUCCESS) break;
 +    }
 +    if (sstable_iter_read_failed(it)) min_seq = 0;
++    if (min_seq == UINT64_MAX && sst->distinct_key_count > 0) min_seq = 0;
 +    sstable_iter_free(it);
 +    return min_seq;
++}
++
++/* a table the catalogue names, held open while its family is weighed
++ * @param e the entry
++ * @param sst the table, or NULL when it could not be opened or measured, so nothing is known of it
++ */
++typedef struct
++{
++    tidesdb_manifest_entry_t e;
++    sstable_t *sst;
++} engine_named_t;
++
++/* give back what engine_open_named handed out */
++static void engine_close_named(engine_named_t *named, const int n)
++{
++    for (int i = 0; i < n; i++)
++        if (named[i].sst && sstable_unref(named[i].sst)) sstable_close(named[i].sst);
++    free(named);
++}
++
++/* open every table the catalogue names for a family, so one answer about each serves everything
++ * asked of it. returns how many, with out owned by the caller, or -1 when memory ran out */
++static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf_name,
++                             engine_named_t **out)
++{
++    *out = NULL;
++    const int n = tidesdb_manifest_copy_entries(db->manifest, cf_id, NULL, 0);
++    if (n <= 0) return 0;
++    tidesdb_manifest_entry_t *entries = malloc((size_t)n * sizeof(*entries));
++    engine_named_t *named = calloc((size_t)n, sizeof(*named));
++    if (!entries || !named)
++    {
++        free(entries);
++        free(named);
++        return -1;
++    }
++    (void)tidesdb_manifest_copy_entries(db->manifest, cf_id, entries, n);
++    for (int i = 0; i < n; i++)
++    {
++        named[i].e = entries[i];
++        if (sstable_open_from_manifest(&named[i].sst, db->db_path, cf_name, &entries[i],
++                                       ENGINE_REBUILD_SYNC, &db->encodings, db->cache, &db->fdm,
++                                       db->arena, &db->now_seconds) != TDB_SUCCESS)
++            named[i].sst = NULL;
++    }
++    free(entries);
++    *out = named;
++    return n;
++}
++
++/* whether the file under a named table's id is not the one its entry describes. an id is handed out
++ * again after a restart once every table at or above it is gone, so the blocks before the damage
++ * can name a table the ones past it removed, and whose id a later table took. a merge counts the
++ * distinct keys it wrote as the footer does, while a flush counts versions, which are at least as
++ * many. a file that will not be measured is let go of, as one that would not open */
++static int engine_named_replaced(engine_named_t *named)
++{
++    struct stat st;
++    if (!named->sst) return 0;
++    if (stat(named->sst->klog_path, &st) != 0)
++    {
++        if (sstable_unref(named->sst)) sstable_close(named->sst);
++        named->sst = NULL;
++        return 0;
++    }
++    const uint64_t keys = named->sst->distinct_key_count;
++    return (uint64_t)st.st_size != named->e.size_bytes || named->e.num_entries < keys ||
++           (named->e.birth_level > ENGINE_REBUILD_LEVEL && named->e.num_entries != keys);
++}
++
++/* describe a replaced table as it is, at L1, since neither its level nor its size is the one the
++ * entry records -- a backup copies the recorded size. returns 0, or -1 when the catalogue could not
++ * take it. out_min_seq is lowered to what the table holds */
++static int engine_restate_replaced(tidesdb_t *db, engine_named_t *named, uint64_t *out_min_seq)
++{
++    struct stat st;
++    tidesdb_manifest_entry_t *e = &named->e;
++    if (stat(named->sst->klog_path, &st) != 0) return -1;
++    TDB_DEBUG_LOG(TDB_LOG_WARN,
++                  "rebuild restates sstable %llu of cf %llu, its file is not the one named at L%d",
++                  (unsigned long long)e->id, (unsigned long long)e->column_family_id, e->level);
++    if (tidesdb_manifest_remove_sstable(db->manifest, e->column_family_id, e->level, e->id) != 0)
++        return -1;
++    e->level = e->birth_level = ENGINE_REBUILD_LEVEL;
++    e->num_entries = named->sst->distinct_key_count;
++    e->size_bytes = (uint64_t)st.st_size;
++    e->partition = MANIFEST_NO_PARTITION;
++    const uint64_t min_seq = engine_sstable_min_seq(named->sst);
++    if (min_seq < *out_min_seq) *out_min_seq = min_seq;
++    if (named->sst->max_seq > 0)
++        tidesdb_manifest_update_sequence(db->manifest, named->sst->max_seq);
++    return tidesdb_manifest_add_sstable(db->manifest, e->column_family_id, e->level, e->id,
++                                        e->num_entries, e->size_bytes, e->partition);
 +}
 +
 +/* readopt one family's klogs that the catalogue does not name, each at L1. returns the number
@@ -108,7 +241,7 @@ index ad5d06e..19722e2 100644
  {
      DIR *d = opendir(cf_dir);
      if (!d) return -1;
-@@ -191,6 +260,10 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+@@ -191,6 +372,10 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
          if (!engine_parse_klog_name(ent->d_name, &found_cf, &id)) continue;
          if (found_cf != cf_id) continue;
  
@@ -119,8 +252,18 @@ index ad5d06e..19722e2 100644
          tidesdb_manifest_entry_t naming = {0};
          naming.id = id;
          naming.column_family_id = cf_id;
-@@ -215,6 +288,11 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
-         if (bm) (void)block_manager_get_size(bm, &bytes);
+@@ -210,11 +395,20 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+             continue;
+         }
+ 
++        /* a backup copies as many bytes as the entry says, so a size that cannot be had one way is
++         * asked for another */
+         uint64_t bytes = 0;
++        struct stat st;
+         block_manager_t *bm = sstable_ensure_open(sst);
+-        if (bm) (void)block_manager_get_size(bm, &bytes);
++        if ((!bm || block_manager_get_size(bm, &bytes) != 0) && stat(sst->klog_path, &st) == 0)
++            bytes = (uint64_t)st.st_size;
          const uint64_t entries = sst->distinct_key_count;
          const uint64_t max_seq = sst->max_seq;
 +        if (out_min_seq)
@@ -131,89 +274,111 @@ index ad5d06e..19722e2 100644
          if (sstable_unref(sst)) sstable_close(sst);
  
          if (tidesdb_manifest_add_sstable(db->manifest, cf_id, ENGINE_REBUILD_LEVEL, id, entries,
-@@ -232,28 +310,155 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+@@ -232,28 +426,179 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
      return adopted;
  }
  
-+/* whether the catalogue places any of the family's tables below L1 */
-+static int engine_has_deeper_entry(const tidesdb_manifest_t *manifest, const uint64_t cf_id)
++/* whether the key ranges two tables record meet. one holding only intervals has no key to hide */
++static int engine_ranges_meet(const sstable_t *a, const sstable_t *b)
 +{
-+    for (int i = 0; i < manifest->num_entries; i++)
-+        if (manifest->entries[i].column_family_id == cf_id &&
-+            manifest->entries[i].level > ENGINE_REBUILD_LEVEL)
-+            return 1;
++    if (a->min_key_size == 0 || b->min_key_size == 0) return 0;
++    return tdb_key_cmp(a->min_key, a->min_key_size, b->max_key, b->max_key_size) <= 0 &&
++           tdb_key_cmp(b->min_key, b->min_key_size, a->max_key, a->max_key_size) <= 0;
++}
++
++/* whether a named table below L1 cannot be left there. nothing is known of one that did not open,
++ * so it is taken for the newest. one as new as anything adopted may be newer for a key they share.
++ * and one that meets a table beside it, or is newer than one above it over the same keys, is not
++ * the table that was placed there, whatever its size says -- levels below L1 divide their keys, and
++ * a level holds nothing older than what its keys have deeper */
++static int engine_must_rise(const engine_named_t *named, const int n, const int i,
++                            const uint64_t min_seq)
++{
++    const engine_named_t *t = &named[i];
++    if (t->e.level <= ENGINE_REBUILD_LEVEL) return 0;
++    if (!t->sst || t->sst->max_seq >= min_seq) return 1;
++    for (int j = 0; j < n; j++)
++    {
++        if (j == i || !named[j].sst || named[j].e.level > t->e.level) continue;
++        if (named[j].e.level < t->e.level && named[j].sst->max_seq >= t->sst->max_seq) continue;
++        if (engine_ranges_meet(t->sst, named[j].sst)) return 1;
++    }
 +    return 0;
 +}
 +
 +/**
 + * engine_raise_newer_levels
-+ * bring to L1 the levels holding anything newer than a table just adopted there. a point read
-+ * returns the first level that holds the key, so a table adopted at L1 hides every version below
-+ * it, and one left by a merge -- an input nothing unlinked, or an output of the older levels -- may
-+ * hold the older version of a key a deeper table holds the newer one of. at L1 the highest sequence
-+ * wins, so the level that could be wrong and every level above it join the adopted tables there.
-+ * a flush adopted from after the blocks that read is newer than all they name and raises nothing
++ * bring to L1 the levels holding anything that may be newer than a table at L1 or above them. a
++ * point read returns the first level that holds the key, so a table adopted at L1 hides every
++ * version below it, and one left by a merge -- an input nothing unlinked, or an output of the older
++ * levels -- may hold the older version of a key a deeper table holds the newer one of. at L1 the
++ * highest sequence wins, so the level that could be wrong and every level above it join it there. a
++ * flush adopted from after the blocks that read is newer than all they name and raises nothing
 + *
-+ * a table that would not open stays where it is: L1 is the level whose unreadable tables an open
-+ * passes over, and the open has to fail on this one instead
++ * a raised table keeps the level it was born at, which is how an open that cannot read it knows to
++ * fail rather than pass over it as it does a flush
 + * @param db the database
-+ * @param cf_dir where the family's files live
-+ * @param cf_id the family
-+ * @param cf_name its name
-+ * @param min_seq the lowest sequence any adopted table holds
-+ * @return the number of tables raised, or -1 when memory ran out or one could not be moved
++ * @param cf_name the family's name
++ * @param named the family's tables the catalogue named before any was adopted
++ * @param n how many
++ * @param min_seq the lowest sequence any adopted or restated table holds
++ * @return the number of tables raised, or -1 when one could not be moved
 + */
-+static int engine_raise_newer_levels(tidesdb_t *db, const char *cf_dir, const uint64_t cf_id,
-+                                     const char *cf_name, const uint64_t min_seq)
++static int engine_raise_newer_levels(tidesdb_t *db, const char *cf_name,
++                                     const engine_named_t *named, const int n,
++                                     const uint64_t min_seq)
 +{
-+    const int count = tidesdb_manifest_copy_entries(db->manifest, cf_id, NULL, 0);
-+    if (count <= 0) return 0;
-+    tidesdb_manifest_entry_t *entries = malloc((size_t)count * sizeof(*entries));
-+    if (!entries) return -1;
-+    (void)tidesdb_manifest_copy_entries(db->manifest, cf_id, entries, count);
-+
 +    int deepest = 0, raised = 0;
-+    for (int i = 0; i < count; i++)
++    for (int i = 0; i < n; i++)
++        if (named[i].e.level > deepest && engine_must_rise(named, n, i, min_seq))
++            deepest = named[i].e.level;
++    for (int i = 0; i < n; i++)
 +    {
-+        sstable_t *sst = NULL;
-+        if (entries[i].level <= ENGINE_REBUILD_LEVEL) continue;
-+        if (sstable_open_from_manifest(&sst, cf_dir, cf_name, &entries[i], ENGINE_REBUILD_SYNC,
-+                                       &db->encodings, db->cache, &db->fdm, db->arena,
-+                                       &db->now_seconds) != TDB_SUCCESS)
-+        {
-+            entries[i].level = 0;
-+            continue;
-+        }
-+        if (sst->max_seq >= min_seq && entries[i].level > deepest) deepest = entries[i].level;
-+        if (sstable_unref(sst)) sstable_close(sst);
++        const tidesdb_manifest_entry_t *e = &named[i].e;
++        if (e->level <= ENGINE_REBUILD_LEVEL || e->level > deepest) continue;
++        if (tidesdb_manifest_move_sstable(db->manifest, e->column_family_id, e->id,
++                                          ENGINE_REBUILD_LEVEL) != 0)
++            return -1;
++        raised++;
 +    }
-+    for (int i = 0; i < count && raised >= 0; i++)
-+    {
-+        if (entries[i].level <= ENGINE_REBUILD_LEVEL || entries[i].level > deepest) continue;
-+        raised = tidesdb_manifest_move_sstable(db->manifest, cf_id, entries[i].id,
-+                                               ENGINE_REBUILD_LEVEL) == 0
-+                     ? raised + 1
-+                     : -1;
-+    }
-+    free(entries);
 +    if (raised > 0)
 +        TDB_DEBUG_LOG(TDB_LOG_WARN,
-+                      "rebuild raised %d sstables of cf %s to L1, they may be newer than one it "
-+                      "adopted",
++                      "rebuild raised %d sstables of cf %s to L1, they may be newer than one above "
++                      "them",
 +                      raised, cf_name);
 +    return raised;
 +}
 +
-+/* adopt what a registered family left on disk unnamed. returns the number of tables adopted, or -1
-+ * when the directory could not be read or the catalogue could not take them */
-+static int engine_readopt_family(tidesdb_t *db, const uint64_t cf_id, const char *cf_name)
++/* adopt what a registered family left on disk unnamed, and settle what the catalogue names beside
++ * it. returns the number of tables adopted, or -1 when the directory could not be read or the
++ * catalogue could not take a change. out_changed counts the entries restated or raised */
++static int engine_readopt_family(tidesdb_t *db, const uint64_t cf_id, const char *cf_name,
++                                 int *out_changed)
 +{
-+    const int weigh = engine_has_deeper_entry(db->manifest, cf_id);
++    engine_named_t *named = NULL;
++    const int n_named = engine_open_named(db, cf_id, cf_name, &named);
++    if (n_named < 0) return -1;
++
 +    uint64_t min_seq = UINT64_MAX;
-+    const int n = engine_readopt_cf_dir(db, db->db_path, cf_id, cf_name, weigh ? &min_seq : NULL);
-+    if (n > 0 && weigh && engine_raise_newer_levels(db, db->db_path, cf_id, cf_name, min_seq) < 0)
-+        return -1;
-+    return n;
++    int deeper = 0, rc = 0;
++    for (int i = 0; i < n_named && rc == 0; i++)
++    {
++        if (engine_named_replaced(&named[i]))
++        {
++            rc = engine_restate_replaced(db, &named[i], &min_seq);
++            (*out_changed)++;
++        }
++        if (named[i].e.level > ENGINE_REBUILD_LEVEL) deeper = 1;
++    }
++    const int adopted =
++        rc == 0 ? engine_readopt_cf_dir(db, db->db_path, cf_id, cf_name, deeper ? &min_seq : NULL)
++                : -1;
++    const int raised =
++        adopted >= 0 ? engine_raise_newer_levels(db, cf_name, named, n_named, min_seq) : -1;
++    engine_close_named(named, n_named);
++    if (raised < 0) return -1;
++    *out_changed += raised;
++    return adopted;
 +}
 +
 +/* whether the blocks that did read registered this family */
@@ -252,6 +417,15 @@ index ad5d06e..19722e2 100644
 + * this every sstable the rest of it named would be unreferenced -- present, readable, and
 + * invisible. the footer is self-describing enough to adopt a file, so each one is reopened and
 + * registered.
++ *
++ * what the blocks before the damage name is kept: a family its name and configuration, a table its
++ * level unless its file is not the one named or may hide or be hidden, and an entry goes only when
++ * its file is gone. two things the files cannot supply, and the
++ * limits they impose. a family's name lives only in the manifest, and a key log carries its
++ * family's id rather than its name, so a family registered past the damage is named for that id and
++ * an operator renames it back; and no file records which level it sat at, so every adopted sstable
++ * is placed at L1, the one tier that permits overlapping ranges, along with the levels that may
++ * hold newer versions than it does.
   *
 - * two things the files cannot supply, and the limits they impose. a family's name lives only in
 - * the manifest, and a key log carries its family's id rather than its name, so a rebuilt family is
@@ -259,14 +433,6 @@ index ad5d06e..19722e2 100644
 - * every adopted sstable is placed at L1, the one tier that permits overlapping ranges. correctness
 - * is unaffected -- versions resolve by sequence, not by level -- but the tree is left shallow and
 - * compaction has work to do.
-+ * what the blocks before the damage name is kept: a family its name and configuration, a table its
-+ * level, and an entry goes only when its file is gone. two things the files cannot supply, and the
-+ * limits they impose. a family's name lives only in the manifest, and a key log carries its
-+ * family's id rather than its name, so a family registered past the damage is named for that id and
-+ * an operator renames it back; and no file records which level it sat at, so every adopted sstable
-+ * is placed at L1, the one tier that permits overlapping ranges, along with the levels that may
-+ * hold newer versions than it does.
-+ *
 + * and one the damage took with it: a file cannot say that a merge had already replaced it. an input
 + * still on disk is adopted, or kept when the blocks before the damage name it, and a key comes back
 + * when the merge dropped its delete and the input holding the delete is gone.
@@ -287,11 +453,12 @@ index ad5d06e..19722e2 100644
 +    /* the families the surviving blocks name come first, so no number of unnamed ones can keep
 +     * theirs from being adopted. nothing below grows the registry until the second pass */
 +    const int named = db->manifest->num_cfs;
++    int changed = 0;
 +    for (int i = 0; i < named && rc == TDB_SUCCESS; i++)
 +    {
 +        char name[MANIFEST_CF_NAME_MAX];
 +        snprintf(name, sizeof(name), "%s", db->manifest->cfs[i].name);
-+        const int n = engine_readopt_family(db, db->manifest->cfs[i].id, name);
++        const int n = engine_readopt_family(db, db->manifest->cfs[i].id, name, &changed);
 +        if (n < 0) rc = TDB_ERR_MEMORY;
 +        if (n > 0) tables += n;
 +    }
@@ -299,7 +466,7 @@ index ad5d06e..19722e2 100644
      uint64_t max_cf_id = 0;
      struct dirent *ent;
      uint64_t seen[ENGINE_REBUILD_MAX_FAMILIES];
-@@ -268,7 +473,7 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
+@@ -268,7 +613,7 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
          int already = 0;
          for (int i = 0; i < n_seen; i++)
              if (seen[i] == cf_id) already = 1;
@@ -308,7 +475,7 @@ index ad5d06e..19722e2 100644
          if (n_seen == ENGINE_REBUILD_MAX_FAMILIES)
          {
              /* noted so the line below can say the rebuild stopped rather than finished -- a count
-@@ -279,27 +484,11 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
+@@ -279,27 +624,11 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
          }
          seen[n_seen++] = cf_id;
  
@@ -335,16 +502,16 @@ index ad5d06e..19722e2 100644
          if (rc != TDB_SUCCESS) break;
  
 -        const int n = engine_readopt_cf_dir(db, cf_dir, cf_id, cc.name);
-+        const int n = engine_readopt_family(db, cf_id, name);
++        const int n = engine_readopt_family(db, cf_id, name, &changed);
          if (n < 0)
          {
              rc = TDB_ERR_MEMORY;
-@@ -311,21 +500,25 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
+@@ -311,21 +640,25 @@ static int engine_rebuild_from_sstables(tidesdb_t *db)
      }
      closedir(dir);
      if (rc != TDB_SUCCESS) return rc;
 -    if (families == 0) return TDB_SUCCESS;
-+    if (families == 0 && tables == 0 && dropped == 0) return TDB_SUCCESS;
++    if (families == 0 && tables == 0 && dropped == 0 && changed == 0) return TDB_SUCCESS;
  
      /* the cf-id allocator has to resume past every id adopted, or a family created later reuses one
       * and inherits its files. the high-water is raised, never lowered, so passing the largest
@@ -372,7 +539,7 @@ index ad5d06e..19722e2 100644
      if (capped)
          TDB_DEBUG_LOG(
              TDB_LOG_ERROR,
-@@ -344,8 +537,9 @@ static int engine_resolve_duplicate_names(tidesdb_t *db, const tidesdb_manifest_
+@@ -344,8 +677,9 @@ static int engine_resolve_duplicate_names(tidesdb_t *db, const tidesdb_manifest_
   * registry. */
  int engine_recover_cfs(tidesdb_t *db)
  {
@@ -384,11 +551,36 @@ index ad5d06e..19722e2 100644
      if (tidesdb_manifest_self_healed(db->manifest))
      {
          const int rc = engine_rebuild_from_sstables(db);
+@@ -422,7 +756,14 @@ int engine_recover_cfs(tidesdb_t *db)
+     free(cfs);
+     if (rc != TDB_SUCCESS) return rc;
+ 
+-    const uint64_t max_sst = engine_recovered_max_sstable_id(db->manifest);
++    uint64_t max_sst = engine_recovered_max_sstable_id(db->manifest);
++    /* a file a rebuild could not adopt stays on disk, and a table given its id would be written
++     * into it. any other open sweeps what nothing names */
++    if (tidesdb_manifest_self_healed(db->manifest))
++    {
++        const uint64_t max_klog = engine_max_klog_id(db->db_path);
++        if (max_klog > max_sst && max_klog < UINT64_MAX) max_sst = max_klog;
++    }
+     atomic_store_explicit(&db->next_sstable_id, max_sst ? max_sst + 1 : ENGINE_FIRST_SSTABLE_ID,
+                           memory_order_relaxed);
+     return TDB_SUCCESS;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 76bbf11..14cb03f 100644
+index 76bbf11..cfdba79 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3593,15 +3593,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
+@@ -23,6 +23,8 @@
+ #include "test_utils.h"
+ 
+ #ifdef __linux__
++#include <fcntl.h>
++#include <stdarg.h>
+ #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
+ #include <unistd.h>
+ #endif
+@@ -3593,15 +3595,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
      ASSERT_TRUE(image->blocks >= ENGINE_TEST_DAMAGE_TABLES + 1);
  }
  
@@ -416,7 +608,7 @@ index 76bbf11..14cb03f 100644
      ASSERT_TRUE(cf != NULL);
      for (int i = first; i < first + count; i++)
      {
-@@ -3622,6 +3630,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -3622,6 +3632,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
      engine_make_flushed_database(db_path, &image);
      const int damaged[] = {0, 1, image.blocks - 2};
      const size_t payload = BLOCK_MANAGER_BLOCK_HEADER_SIZE;
@@ -425,7 +617,7 @@ index 76bbf11..14cb03f 100644
  
      int cases = 0, lost = 0;
      for (size_t b = 0; b < sizeof(damaged) / sizeof(damaged[0]); b++)
-@@ -3651,7 +3661,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -3651,7 +3663,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
                  lost++;
                  continue;
              }
@@ -437,7 +629,7 @@ index 76bbf11..14cb03f 100644
                                  ENGINE_TEST_DAMAGE_TABLES);
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_DAMAGE_TABLES);
          }
-@@ -3691,8 +3704,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -3691,8 +3706,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
  
          for (int open = 0; open < 2; open++)
          {
@@ -448,7 +640,7 @@ index 76bbf11..14cb03f 100644
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
          }
      }
-@@ -3780,7 +3793,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
+@@ -3780,7 +3795,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
      ASSERT_EQ(engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after)), len);
      ASSERT_EQ(memcmp(before, after, len), 0);
  
@@ -457,7 +649,7 @@ index 76bbf11..14cb03f 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
  }
-@@ -3839,8 +3852,447 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
+@@ -3839,8 +3854,806 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
  
      (void)remove(klog); /* what the failed open made in its place */
      ASSERT_EQ(rename(aside, klog), 0);
@@ -543,9 +735,9 @@ index 76bbf11..14cb03f 100644
 +    ASSERT_EQ(rc, TDB_SUCCESS);
 +}
 +
-+/* a family with a configuration of its own, holding enough that nothing flushed after its first
-+ * merge brings a scheduled one, which would move what a test placed */
-+static void engine_open_for_rebuild(char *db_path, tidesdb_t **db, tidesdb_column_family_t **cf)
++/* two families with a configuration of their own, and nothing in either */
++static void engine_open_empty_for_rebuild(char *db_path, tidesdb_t **db,
++                                          tidesdb_column_family_t **cf)
 +{
      (void)remove_directory(ENGINE_TEST_DB_DIR);
 +    tidesdb_config_t cfg = engine_test_config(db_path);
@@ -553,10 +745,19 @@ index 76bbf11..14cb03f 100644
 +    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
 +    cc.level_size_ratio = ENGINE_TEST_REBUILD_RATIO;
 +    cc.l1_file_count_trigger = ENGINE_TEST_REBUILD_TABLES;
++    /* a tree this small sheds its third level by a merge otherwise */
++    cc.min_levels = ENGINE_TEST_REBUILD_L2 + 1;
 +    ASSERT_EQ(tidesdb_create_column_family(*db, "kv", &cc), TDB_SUCCESS);
 +    ASSERT_EQ(tidesdb_create_column_family(*db, "idle", &cc), TDB_SUCCESS);
 +    *cf = tidesdb_get_column_family(*db, "kv");
 +    ASSERT_TRUE(*cf != NULL);
++}
++
++/* the same, holding enough that nothing flushed after its first merge brings a scheduled one, which
++ * would move what a test placed */
++static void engine_open_for_rebuild(char *db_path, tidesdb_t **db, tidesdb_column_family_t **cf)
++{
++    engine_open_empty_for_rebuild(db_path, db, cf);
 +    tidesdb_txn_t *t = NULL;
 +    ASSERT_EQ(tidesdb_txn_begin(*db, &t), TDB_SUCCESS);
 +    for (int i = 0; i < ENGINE_TEST_REBUILD_BASE; i++)
@@ -629,6 +830,49 @@ index 76bbf11..14cb03f 100644
 +    const char *val;
 +} engine_expect_t;
 +
++/* what an iterator over the family shows: its keys in order, each expected one with its value, and
++ * no deleted one */
++static void engine_assert_iterated(tidesdb_t *db, tidesdb_column_family_t *cf,
++                                   const engine_expect_t *expect, const int n)
++{
++    tidesdb_txn_t *t = NULL;
++    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++    tidesdb_iter_t *it = NULL;
++    ASSERT_EQ(tidesdb_iter_new(t, cf, &it), TDB_SUCCESS);
++    char last[ENGINE_TEST_PATH_MAX] = {0};
++    int found = 0, wanted = 0;
++    for (int i = 0; i < n; i++) wanted += expect[i].val != NULL;
++    (void)tidesdb_iter_seek_to_first(it);
++    while (tidesdb_iter_valid(it))
++    {
++        uint8_t *key = NULL, *val = NULL;
++        size_t key_size = 0, val_size = 0;
++        ASSERT_EQ(tidesdb_iter_key(it, &key, &key_size), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_iter_value(it, &val, &val_size), TDB_SUCCESS);
++        char name[ENGINE_TEST_PATH_MAX];
++        ASSERT_TRUE(key_size < sizeof(name));
++        memcpy(name, key, key_size);
++        name[key_size] = 0;
++        ASSERT_TRUE(strcmp(last, name) < 0);
++        snprintf(last, sizeof(last), "%s", name);
++        for (int i = 0; i < n; i++)
++        {
++            if (strcmp(expect[i].key, name) != 0) continue;
++            ASSERT_TRUE(expect[i].val != NULL);
++            ASSERT_EQ((int)val_size, (int)strlen(expect[i].val));
++            ASSERT_EQ(memcmp(val, expect[i].val, val_size), 0);
++            found++;
++        }
++        tidesdb_free(key);
++        tidesdb_free(val);
++        if (tidesdb_iter_next(it) != TDB_SUCCESS) break;
++    }
++    ASSERT_EQ(found, wanted);
++    tidesdb_iter_free(it);
++    ASSERT_EQ(tidesdb_txn_rollback(t), TDB_SUCCESS);
++    tidesdb_txn_free(t);
++}
++
 +/* the open that meets the damage, the one after it, a merge of the whole family, and one more */
 +static void engine_assert_rebuilt(char *db_path, const engine_expect_t *expect, const int n)
 +{
@@ -641,6 +885,7 @@ index 76bbf11..14cb03f 100644
 +        ASSERT_EQ(rc, TDB_SUCCESS);
 +        tidesdb_column_family_t *cf = engine_assert_catalogue(db);
 +        for (int i = 0; i < n; i++) engine_assert_committed(db, cf, expect[i].key, expect[i].val);
++        engine_assert_iterated(db, cf, expect, n);
 +        if (open == 1)
 +        {
 +            engine_merge_family(db, cf);
@@ -857,6 +1102,312 @@ index 76bbf11..14cb03f 100644
 +    (void)remove_directory(ENGINE_TEST_DB_DIR);
 +}
 +
++#define ENGINE_TEST_REUSED_ID   1 /* the first id, handed out again once no table is left */
++#define ENGINE_TEST_REUSED_KEYS 500
++#define ENGINE_TEST_BACKUP_DIR  "." PATH_SEPARATOR "test_engine_backup"
++
++/* delete key a, the only one, merge the family to nothing, and open again: the ids start over */
++static void engine_empty_and_reopen(char *db_path, tidesdb_t **db, tidesdb_column_family_t **cf)
++{
++    engine_put_flushed(*db, *cf, "a", NULL);
++    engine_merge_family(*db, *cf);
++    ASSERT_EQ((*db)->manifest->num_entries, 0);
++    ASSERT_EQ(tidesdb_close(*db), TDB_SUCCESS);
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, db), TDB_SUCCESS);
++    *cf = tidesdb_get_column_family(*db, "kv");
++    ASSERT_TRUE(*cf != NULL);
++}
++
++/* the blocks before the damage name a table that is gone and whose id a later one took. the entry
++ * has to describe the file that is there, or a backup copies as much of it as the old table held */
++void test_engine_a_rebuild_restates_a_reused_id(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_empty_for_rebuild(db_path, &db, &cf);
++    engine_put_flushed(db, cf, "a", "gone");
++    const int damaged = engine_manifest_blocks();
++    engine_empty_and_reopen(db_path, &db, &cf);
++    for (int i = 0; i < ENGINE_TEST_REUSED_KEYS; i++) engine_put(db, cf, i);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, ENGINE_TEST_REBUILD_CF0,
++                                                ENGINE_TEST_REUSED_ID),
++              1);
++    engine_put_flushed(db, cf, "z", "late");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_damage_manifest_block(damaged);
++
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    for (int i = 0; i < db->manifest->num_entries; i++)
++    {
++        char path[ENGINE_TEST_PATH_MAX];
++        struct stat st;
++        engine_klog_path(path, sizeof(path), db->manifest->entries[i].id, "");
++        ASSERT_EQ(stat(path, &st), 0);
++        if (db->manifest->entries[i].size_bytes != (uint64_t)st.st_size)
++            fprintf(stderr, "table %llu is recorded at %llu bytes and holds %lld\n",
++                    (unsigned long long)db->manifest->entries[i].id,
++                    (unsigned long long)db->manifest->entries[i].size_bytes, (long long)st.st_size);
++    }
++    (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++    ASSERT_EQ(tidesdb_backup(db, ENGINE_TEST_BACKUP_DIR), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    const engine_expect_t expect[] = {
++        {"key00000", "val00000"}, {"key00499", "val00499"}, {"z", "late"}, {"a", NULL}};
++    char backup[] = ENGINE_TEST_BACKUP_DIR;
++    tidesdb_config_t bcfg = engine_test_config(backup);
++    ASSERT_EQ(tidesdb_open(&bcfg, &db), TDB_SUCCESS);
++    cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++    for (int i = 0; i < 4; i++) engine_assert_committed(db, cf, expect[i].key, expect[i].val);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++
++    engine_assert_rebuilt(db_path, expect, 4);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++/* the same at a level below an older table of the same key, where the one under the reused id is
++ * the newer of the two whether or not it happens to be the size the entry says, and beside one at
++ * the same level whose key it now holds too */
++void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    static const char *const newest[] = {"v2", "longer than it was", "v2"};
++    const uint64_t deep = ENGINE_TEST_REUSED_ID, other = ENGINE_TEST_REUSED_ID + 1;
++    for (int kind = 0; kind < 3; kind++)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_column_family_t *cf = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        engine_open_empty_for_rebuild(db_path, &db, &cf);
++        /* beside is a range that ends short of the other's, and later reaches into it */
++        if (kind == 2) engine_put_value(db, cf, "A", "v0");
++        engine_put_flushed(db, cf, kind == 2 ? "B" : "a", "v0");
++        engine_put_flushed(db, cf, "a", "v1");
++        uint64_t recorded = 0;
++        for (int i = 0; i < db->manifest->num_entries; i++)
++            if (db->manifest->entries[i].id == deep) recorded = db->manifest->entries[i].size_bytes;
++        ASSERT_TRUE(recorded > 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++        /* placed and copied while it is closed, since a tree this small is merged once it is open
++         */
++        engine_place_tables(&deep, 1, ENGINE_TEST_REBUILD_L2);
++        if (kind == 2) engine_place_tables(&other, 1, ENGINE_TEST_REBUILD_L2);
++        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++        engine_klog_path(path, sizeof(path), other, "");
++        engine_klog_path(aside, sizeof(aside), other, ".aside");
++        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++        const int damaged = engine_manifest_blocks();
++
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        cf = tidesdb_get_column_family(db, "kv");
++        engine_put_value(db, cf, "A", NULL);
++        engine_put_value(db, cf, "B", NULL);
++        engine_empty_and_reopen(db_path, &db, &cf);
++        if (kind == 2) engine_put_value(db, cf, "A", newest[kind]);
++        engine_put_flushed(db, cf, "a", newest[kind]);
++        ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, deep), 1);
++        ASSERT_EQ(db->manifest->entries[0].size_bytes == recorded, kind != 1);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        /* the other table's file is one no unlink took */
++        ASSERT_EQ(rename(aside, path), 0);
++        engine_damage_manifest_block(damaged);
++
++        const engine_expect_t expect[] = {
++            {"a", newest[kind]}, {"A", kind == 2 ? newest[kind] : NULL}, {"B", NULL}};
++        engine_assert_rebuilt(db_path, expect, 3);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++#ifdef __linux__
++/* the file whose next opens fail with EIO, by the end of its path, and how many more do. this
++ * definition takes the library's calls, and the rest go on to the kernel */
++static char engine_failing_open[ENGINE_TEST_PATH_MAX];
++static _Atomic(int) engine_failing_opens = 0;
++
++int open(const char *path, int flags, ...)
++{
++    va_list args;
++    va_start(args, flags);
++    const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
++    va_end(args);
++    const size_t len = strlen(path), tail = strlen(engine_failing_open);
++    if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
++        strcmp(path + len - tail, engine_failing_open) == 0)
++    {
++        atomic_fetch_sub(&engine_failing_opens, 1);
++        errno = EIO;
++        return -1;
++    }
++    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
++}
++#endif
++
++/* a deep table that will not open when the rebuild weighs it, and does when the family is opened,
++ * is taken for the newest: were it left where it was, the older one adopted at L1 would hide it.
++ * once alone, and once with a level above it that did open */
++void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int between = 0; between < 2; between++)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_column_family_t *cf = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        engine_open_for_rebuild(db_path, &db, &cf);
++        engine_put_flushed(db, cf, "a", "old");
++        uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++        ASSERT_EQ(engine_klog_ids(ids), 1);
++        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++        engine_klog_path(path, sizeof(path), ids[0], "");
++        engine_klog_path(aside, sizeof(aside), ids[0], ".aside");
++        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++        engine_put_flushed(db, cf, "a", "new");
++        engine_merge_family(db, cf);
++        ASSERT_EQ(engine_klog_ids(ids), 1);
++        const uint64_t deep = ids[0];
++        int kept = 3;
++        if (between)
++        {
++            engine_put_flushed(db, cf, "m", "middle");
++            uint64_t middle = 0;
++            ASSERT_EQ(engine_klog_ids(ids), 2);
++            for (int i = 0; i < 2; i++)
++                if (ids[i] != deep) middle = ids[i];
++            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            engine_place_tables(&deep, 1, ENGINE_TEST_REBUILD_L2 + 1);
++            engine_place_tables(&middle, 1, ENGINE_TEST_REBUILD_L2);
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            cf = tidesdb_get_column_family(db, "kv");
++            kept = 4;
++        }
++        const int damaged = engine_manifest_blocks();
++        engine_put_flushed(db, cf, "b", "late");
++        engine_put_flushed(db, cf, "c", "later");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(rename(aside, path), 0);
++        engine_damage_manifest_block(damaged);
++
++        snprintf(engine_failing_open, sizeof(engine_failing_open), "%012llu.klog",
++                 (unsigned long long)deep);
++        atomic_store(&engine_failing_opens, 1);
++        const int rc = tidesdb_open(&cfg, &db);
++        ASSERT_EQ(atomic_load(&engine_failing_opens), 0);
++        ASSERT_EQ(rc, TDB_SUCCESS);
++        cf = engine_assert_catalogue(db);
++        engine_assert_committed(db, cf, "a", "new");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++        const engine_expect_t expect[] = {
++            {"a", "new"}, {"b", "late"}, {"c", "later"}, {"m", "middle"}};
++        engine_assert_rebuilt(db_path, expect, kept);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* dropping entries lowers the highest id the catalogue names. a file it could not adopt is still on
++ * disk above that, and a table given its id would be written into it */
++void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_for_rebuild(db_path, &db, &cf);
++    engine_put_flushed(db, cf, "a", "kept");
++    const int damaged = engine_manifest_blocks();
++    engine_put_flushed(db, cf, "b", "kept");
++    engine_put_flushed(db, cf, "c", "kept");
++    uint64_t ids[ENGINE_TEST_REBUILD_TABLES], max = 0;
++    const int n = engine_klog_ids(ids);
++    for (int i = 0; i < n; i++)
++        if (ids[i] > max) max = ids[i];
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_damage_manifest_block(damaged);
++
++    /* a merge's output cut short, at the id after the last */
++    const unsigned char partial[] = "half a sstable";
++    char path[ENGINE_TEST_PATH_MAX];
++    engine_klog_path(path, sizeof(path), max + 1, "");
++    FILE *f = fopen(path, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(partial, 1, sizeof(partial), f), sizeof(partial));
++    ASSERT_EQ(fclose(f), 0);
++    unsigned char before[ENGINE_TEST_PATH_MAX], after[ENGINE_TEST_PATH_MAX];
++
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cf = engine_assert_catalogue(db);
++    const size_t len = engine_read_whole(path, before, sizeof(before));
++    engine_put_flushed(db, cf, "d", "fresh");
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, max + 1), -1);
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, max + 2), 1);
++    ASSERT_EQ(engine_read_whole(path, after, sizeof(after)), len);
++    ASSERT_EQ(memcmp(before, after, len), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    const engine_expect_t expect[] = {{"a", "kept"}, {"b", "kept"}, {"c", "kept"}, {"d", "fresh"}};
++    engine_assert_rebuilt(db_path, expect, 4);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++#define ENGINE_TEST_REBUILD_TTL 2 /* seconds a value outlives its merge by */
++#define ENGINE_TEST_REBUILD_LAPSED                                \
++    4000000 /* microseconds, past the ttl and a tick of the clock \
++             */
++
++/* the newest version of a key was raised from below the older one adopted over it, and it has a
++ * deadline. past it the key is gone, and the older version, which has none, must not show */
++void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_for_rebuild(db_path, &db, &cf);
++    engine_put_flushed(db, cf, "a", "old");
++    uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++    ASSERT_EQ(engine_klog_ids(ids), 1);
++    char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++    engine_klog_path(path, sizeof(path), ids[0], "");
++    engine_klog_path(aside, sizeof(aside), ids[0], ".aside");
++    ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++    tidesdb_txn_t *t = NULL;
++    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_txn_put(t, cf, (const uint8_t *)"a", 1, (const uint8_t *)"brief", 5,
++                              ENGINE_TEST_REBUILD_TTL),
++              TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++    tidesdb_txn_free(t);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    engine_merge_family(db, cf);
++    ASSERT_EQ(engine_klog_ids(ids), 1);
++    const uint64_t merged = ids[0];
++    const int damaged = engine_manifest_blocks();
++    engine_put_flushed(db, cf, "b", "late");
++    engine_put_flushed(db, cf, "c", "later");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(rename(aside, path), 0);
++    engine_damage_manifest_block(damaged);
++    usleep(ENGINE_TEST_REBUILD_LAPSED);
++
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, merged), 1);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    const engine_expect_t expect[] = {
++        {"a", NULL}, {"b", "late"}, {"c", "later"}, {"base00007", "base00007"}};
++    engine_assert_rebuilt(db_path, expect, 4);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
 +/* a table that is there and cannot be read or reached is not gone: its entry stays, the open fails,
 + * and once the file is as it was every key is back */
 +void test_engine_a_rebuild_keeps_tables_it_cannot_read(void)
@@ -906,7 +1457,7 @@ index 76bbf11..14cb03f 100644
  }
  
  void test_engine_create_completes_under_sustained_flush(void)
-@@ -8321,6 +8773,12 @@ int main(int argc, char **argv)
+@@ -8321,6 +9134,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table, tests_passed);
      RUN_TEST(test_engine_commits_after_a_torn_manifest_tail_are_kept, tests_passed);
      RUN_TEST(test_engine_a_bad_manifest_page_unlinks_no_table, tests_passed);
@@ -916,6 +1467,11 @@ index 76bbf11..14cb03f 100644
 +    RUN_TEST(test_engine_a_rebuild_does_not_hide_a_newer_version, tests_passed);
 +    RUN_TEST(test_engine_a_rebuild_keeps_tables_it_cannot_read, tests_passed);
 +    RUN_TEST(test_engine_a_rebuild_of_a_level_of_several_tables, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_restates_a_reused_id, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_raises_a_table_it_could_not_weigh, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_hands_out_no_id_still_on_disk, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_reads_a_ttl_below_a_raise, tests_passed);
      RUN_TEST(test_engine_a_failed_open_leaves_a_damaged_last_block_alone, tests_passed);
      RUN_TEST(test_engine_runtime_config_rejects_an_unbacked_encoding, tests_passed);
      RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
