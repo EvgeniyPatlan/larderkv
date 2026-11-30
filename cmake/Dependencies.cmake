@@ -103,9 +103,9 @@ set(TIDESDB_PATCHES
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
   # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
-  # a damaged byte in the middle of the manifest self-heals instead of passing for a torn tail, which dropped
-  # the tables named after it and let the open delete them; a real torn tail is cut off, so the commits
-  # appended after it are not lost; and a manifest that cannot be read fails the open
+  # a damaged manifest block that valid blocks follow self-heals instead of passing for a torn tail, whose
+  # sweep deleted the tables named after it; nothing is appended past a real torn tail; and a block that cannot
+  # be read fails the open (the file header is not covered: one that cannot be read still starts a fresh log)
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-midlog-corruption.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
