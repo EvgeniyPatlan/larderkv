@@ -28,7 +28,7 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 
 **Durability**
 - Three sync modes:
-  - `none`: the OS flushes.
+  - `none`: no fsync, and a write can be acknowledged before its log record leaves the process.
   - `interval`: one fsync every `sync-interval-us`.
   - `full`: every acknowledged write is fsynced.
 
