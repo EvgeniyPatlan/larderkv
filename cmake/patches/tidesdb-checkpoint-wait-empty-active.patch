@@ -1,0 +1,284 @@
+diff --git a/test/flush_wait__tests.c b/test/flush_wait__tests.c
+index d08d2a4..2e346dc 100644
+--- a/test/flush_wait__tests.c
++++ b/test/flush_wait__tests.c
+@@ -23,8 +23,10 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
+-#include "../src/engine/engine.h"       /* engine_force_rotate */
+-#include "../src/engine/engine_types.h" /* db->l0, db->flush_lock, db->active_wal_gen */
++#include "../src/base/encoding/serialization.h" /* tdb_build_prefixed_key */
++#include "../src/column_family/column_family.h" /* cf_t, the handle's cf index */
++#include "../src/engine/engine.h"               /* engine_force_rotate */
++#include "../src/engine/engine_types.h"         /* db->l0, db->flush_lock, db->active_wal_gen */
+ #include "../src/memtable/l0_internal.h"
+ #include "../src/memtable/memtable.h"
+ #include "db.h"
+@@ -69,6 +71,12 @@ static uint64_t fw_now_us(void)
+     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+ }
+ 
++/* a writer's keys, in the order it commits them */
++static void fw_writer_key(const int id, const uint64_t i, char *key, const size_t cap)
++{
++    snprintf(key, cap, "%02d%010llu", id, (unsigned long long)i);
++}
++
+ static void *fw_writer(void *arg)
+ {
+     fw_arg_t *a = (fw_arg_t *)arg;
+@@ -82,8 +90,7 @@ static void *fw_writer(void *arg)
+         for (int j = 0; j < FW_PUTS; j++)
+         {
+             char key[FW_KEY_SIZE + 1];
+-            snprintf(key, sizeof(key), "%02d%010llu", a->id,
+-                     (unsigned long long)(i * FW_PUTS + (uint64_t)j));
++            fw_writer_key(a->id, i * FW_PUTS + (uint64_t)j, key, sizeof(key));
+             ASSERT_EQ(tidesdb_txn_put(txn, a->cf, (const uint8_t *)key, FW_KEY_SIZE, value,
+                                       sizeof(value), -1),
+                       TDB_SUCCESS);
+@@ -110,9 +117,15 @@ static void *fw_throttle(void *arg)
+     return NULL;
+ }
+ 
+-/* whether any immutable still queued is of the given generation or older; the active memtable,
+- * which sits in the queue for a moment mid rotation, is not an immutable */
+-static int fw_queue_holds_through(tidesdb_t *db, const uint64_t generation, int *depth)
++/* whether any immutable still queued is older than the given generation; the active memtable,
++ * which sits in the queue for a moment mid rotation, is not an immutable.
++ *
++ * older, not the generation itself as well. a call made while the active memtable is empty seals
++ * nothing, since there is nothing in it to land, and a commit that reaches that generation after
++ * the call returns is then queued with it. the generation was active at the call and is unflushed
++ * afterwards, yet the call missed nothing; whether it left an acked commit in memory is what
++ * fw_l0_holds_any_key asks */
++static int fw_queue_holds_older(tidesdb_t *db, const uint64_t generation, int *depth)
+ {
+     tidesdb_memtable_t **pinned = malloc(FW_MAX_PINNED * sizeof(*pinned));
+     ASSERT_TRUE(pinned != NULL);
+@@ -125,16 +138,74 @@ static int fw_queue_holds_through(tidesdb_t *db, const uint64_t generation, int
+     {
+         if (pinned[i] == active) continue;
+         (*depth)++;
+-        if (pinned[i]->generation <= generation) holds = 1;
++        if (pinned[i]->generation < generation) holds = 1;
+     }
+     tidesdb_l0_unpin_memtables(pinned, n);
+     free(pinned);
+     return holds;
+ }
+ 
++/* the keys a check asks L0 for: count keys, the i-th written into key */
++typedef void (*fw_key_fn)(const void *ctx, int i, char *key, size_t cap);
++
++/* whether any memtable in L0, the active one included, holds one of the keys. a checkpoint flushes
++ * every commit acked before it was called, so none of those keys may still be only in memory when
++ * it returns, whichever generation it went to */
++static int fw_l0_holds_any_key(tidesdb_t *db, tidesdb_column_family_t *cf, fw_key_fn key_fn,
++                               const void *ctx, const int count)
++{
++    tidesdb_memtable_t **pinned = malloc(FW_MAX_PINNED * sizeof(*pinned));
++    ASSERT_TRUE(pinned != NULL);
++    int n = 0;
++    ASSERT_EQ(tidesdb_l0_pin_memtables(db->l0, pinned, FW_MAX_PINNED, &n), TDB_SUCCESS);
++    const uint32_t cf_index = (uint32_t)((cf_t *)cf)->cf_id;
++    int holds = 0;
++    for (int k = 0; k < count && !holds; k++)
++    {
++        char key[32];
++        uint8_t pkey[TDB_CF_PREFIX_SIZE + sizeof(key)];
++        key_fn(ctx, k, key, sizeof(key));
++        const size_t pkey_size =
++            tdb_build_prefixed_key(cf_index, (const uint8_t *)key, strlen(key), pkey);
++        for (int i = 0; i < n && !holds; i++)
++        {
++            uint64_t seq = 0; /* presence alone, whether the value is inline or in the value log */
++            if (skip_list_get_max_seq(pinned[i]->skip_list, pkey, pkey_size, &seq) == 0) holds = 1;
++        }
++    }
++    tidesdb_l0_unpin_memtables(pinned, n);
++    free(pinned);
++    return holds;
++}
++
++/* every key of the transactions each writer had acked when the call was made */
++typedef struct
++{
++    const uint64_t *acked; /* per writer, read before the call */
++} fw_acked_keys_t;
++
++static void fw_acked_key(const void *ctx, const int i, char *key, const size_t cap)
++{
++    const fw_acked_keys_t *a = (const fw_acked_keys_t *)ctx;
++    int writer = 0;
++    uint64_t rest = (uint64_t)i;
++    while (rest >= a->acked[writer] * FW_PUTS)
++    {
++        rest -= a->acked[writer] * FW_PUTS;
++        writer++;
++    }
++    fw_writer_key(writer, rest, key, cap);
++}
++
++static void fw_named_key(const void *ctx, const int i, char *key, const size_t cap)
++{
++    (void)i;
++    snprintf(key, cap, "%s", (const char *)ctx);
++}
++
+ /* writers outrun a throttled flush, so the queue never empties. a checkpoint still returns
+- * promptly, and when it does no generation that was active or queued when it was called is left
+- * unflushed */
++ * promptly, and when it does no generation queued when it was called is left unflushed, and no
++ * commit acked before it was called is left in memory */
+ void test_checkpoint_under_flush_bound_writers(void)
+ {
+     (void)remove_directory(FW_DB_DIR);
+@@ -176,15 +247,29 @@ void test_checkpoint_under_flush_bound_writers(void)
+     const size_t depth_before = tidesdb_l0_queue_depth(db->l0);
+     ASSERT_TRUE(depth_before >= FW_MIN_DEPTH);
+ 
+-    /* the active memtable's generation when the call is made; anything at or below it is what the
+-     * call must see flushed. the published figure trails a swap by an instant, which only makes
+-     * this a lower bound */
++    /* the active memtable's generation when the call is made; anything below it was queued then,
++     * and is what the call must see flushed. the published figure trails a swap by an instant,
++     * which only makes this a lower bound. the generation itself is held to account through its
++     * commits rather than its number: it is sealed only when it held something (see
++     * fw_queue_holds_older). each writer's count is read before the call and bumped only after a
++     * commit returns, so every transaction it counts was acked before the call */
++    uint64_t acked_before[FW_WRITERS];
++    int acked_keys = 0;
++    for (int i = 0; i < FW_WRITERS; i++)
++    {
++        acked_before[i] = atomic_load(&args[i].acked);
++        acked_keys += (int)acked_before[i] * FW_PUTS;
++    }
+     const uint64_t called_gen = atomic_load_explicit(&db->active_wal_gen, memory_order_acquire);
+     const uint64_t t0 = fw_now_us();
+     const int rc = tidesdb_checkpoint(db);
+     const uint64_t elapsed_us = fw_now_us() - t0;
+     int depth_after = 0;
+-    const int holds = fw_queue_holds_through(db, called_gen, &depth_after);
++    const int holds = fw_queue_holds_older(db, called_gen, &depth_after);
++    /* asked at once, while the writers still run: a generation the call wrongly left behind is
++     * flushed soon after by the workers, and asking later would no longer find it */
++    const fw_acked_keys_t ak = {.acked = acked_before};
++    const int holds_acked = fw_l0_holds_any_key(db, cf, fw_acked_key, &ak, acked_keys);
+ 
+     atomic_store(&stop, 1);
+     uint64_t acked = 0;
+@@ -193,13 +278,17 @@ void test_checkpoint_under_flush_bound_writers(void)
+         ASSERT_EQ(pthread_join(threads[i], NULL), 0);
+         acked += atomic_load(&args[i].acked);
+     }
+-    printf("(rc %d in %llu us, depth %zu before and %d after, called gen %llu, acked %llu) ", rc,
+-           (unsigned long long)elapsed_us, depth_before, depth_after,
+-           (unsigned long long)called_gen, (unsigned long long)acked);
++    printf(
++        "(rc %d in %llu us, depth %zu before and %d after, called gen %llu, acked %llu, %d keys "
++        "acked before) ",
++        rc, (unsigned long long)elapsed_us, depth_before, depth_after,
++        (unsigned long long)called_gen, (unsigned long long)acked, acked_keys);
+     fflush(stdout); /* the figures are the diagnosis when an assertion below aborts */
+     ASSERT_EQ(rc, TDB_SUCCESS);
+     ASSERT_TRUE(elapsed_us < FW_BOUND_US);
++    ASSERT_TRUE(acked_keys > 0);
+     ASSERT_FALSE(holds);
++    ASSERT_FALSE(holds_acked);
+ 
+     ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+     (void)remove_directory(FW_DB_DIR);
+@@ -266,10 +355,91 @@ void test_flush_waits_for_generations_queued_before_it(void)
+     (void)remove_directory(FW_DB_DIR);
+ }
+ 
++static void *fw_checkpoint_thread(void *arg)
++{
++    fw_flush_arg_t *a = (fw_flush_arg_t *)arg;
++    a->rc = tidesdb_checkpoint(a->db);
++    atomic_store(&a->done, 1);
++    return NULL;
++}
++
++static void fw_put_one(tidesdb_t *db, tidesdb_column_family_t *cf, const char *key)
++{
++    tidesdb_txn_t *txn = NULL;
++    ASSERT_EQ(tidesdb_txn_begin(db, &txn), TDB_SUCCESS);
++    ASSERT_EQ(
++        tidesdb_txn_put(txn, cf, (const uint8_t *)key, strlen(key), (const uint8_t *)"v", 1, -1),
++        TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_txn_commit(txn), TDB_SUCCESS);
++    tidesdb_txn_free(txn);
++}
++
++/* the interleaving the bound-writers case hits now and then, forced. writers held at a full queue
++ * leave the active memtable empty, so a checkpoint called then seals nothing and waits only for
++ * the older generations queued. once it returns, a commit lands in the generation that was active
++ * at the call and a rotation queues it. that generation is then queued and unflushed, but it held
++ * nothing when the call was made: what the call must have flushed is every commit acked before
++ * it, and none of those is left in memory */
++void test_checkpoint_finding_the_active_empty(void)
++{
++    (void)remove_directory(FW_DB_DIR);
++    tidesdb_config_t cfg = tidesdb_default_config();
++    cfg.db_path = FW_DB_DIR;
++    cfg.memtable_sync_mode = TDB_SYNC_NONE;
++    cfg.memtable_idle_flush_seconds = 0;
++    cfg.num_flush_threads = 1;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "cf0", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "cf0");
++    ASSERT_TRUE(cf != NULL);
++
++    /* one generation queued behind an empty active memtable, with the flush workers held off */
++    pthread_mutex_lock(&db->flush_lock);
++    fw_put_one(db, cf, "acked-before");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_l0_active_bytes(db->l0), 0);
++    ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), 1);
++
++    const uint64_t called_gen = atomic_load_explicit(&db->active_wal_gen, memory_order_acquire);
++    fw_flush_arg_t fa = {.db = db, .rc = -1};
++    atomic_init(&fa.done, 0);
++    pthread_t t;
++    ASSERT_EQ(pthread_create(&t, NULL, fw_checkpoint_thread, &fa), 0);
++    usleep(FW_SETTLE_US / 5);
++    ASSERT_EQ(atomic_load(&fa.done), 0); /* waiting on the queued generation */
++    ASSERT_EQ(tidesdb_l0_active_generation(db->l0), called_gen); /* it sealed nothing */
++    pthread_mutex_unlock(&db->flush_lock);
++    ASSERT_EQ(pthread_join(t, NULL), 0);
++    ASSERT_EQ(fa.rc, TDB_SUCCESS);
++
++    /* after the return: a commit into the generation active at the call, sealed and held queued */
++    pthread_mutex_lock(&db->flush_lock);
++    fw_put_one(db, cf, "after-return");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), 1);
++
++    /* the call's own work: nothing it found queued is left, and the commit acked before it is in
++     * no memtable */
++    int depth = 0;
++    ASSERT_FALSE(fw_queue_holds_older(db, called_gen, &depth));
++    ASSERT_EQ(depth, 1);
++    ASSERT_FALSE(fw_l0_holds_any_key(db, cf, fw_named_key, "acked-before", 1));
++    /* and what raced it: the generation active at the call is queued with the later commit */
++    ASSERT_TRUE(fw_l0_holds_any_key(db, cf, fw_named_key, "after-return", 1));
++    ASSERT_TRUE(tidesdb_l0_queue_holds_older(db->l0, called_gen + 1));
++
++    pthread_mutex_unlock(&db->flush_lock);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(FW_DB_DIR);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+     RUN_TEST(test_flush_waits_for_generations_queued_before_it, tests_passed);
++    RUN_TEST(test_checkpoint_finding_the_active_empty, tests_passed);
+     RUN_TEST(test_checkpoint_under_flush_bound_writers, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;

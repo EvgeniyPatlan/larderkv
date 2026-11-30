@@ -90,7 +90,11 @@ set(TIDESDB_PATCHES
   # a merge stages its input removals and output adds as one manifest group: the pending batch is
   # shared, so a flush committing in between made the removals durable without the outputs, and a
   # kill -9 then lost every key the inputs held
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-atomic-groups.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-atomic-groups.patch"
+  # the flush wait suite checks a checkpoint by the commits acked before it, not by the generation
+  # active at the call: a checkpoint finding that memtable empty rightly seals nothing, so a commit
+  # landing there after it returns left the generation queued and the old check failed under tsan
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-checkpoint-wait-empty-active.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
