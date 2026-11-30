@@ -302,7 +302,7 @@ index 9811dca..fff7b3d 100644
   */
  void manifest_index_invalidate(tidesdb_manifest_t *manifest);
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 9c3ac9f..ec9a78d 100644
+index 9c3ac9f..e57c054 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
 @@ -214,7 +214,8 @@ static int manifest_write_snapshot_temp(tidesdb_manifest_t *manifest, uint8_t *b
@@ -358,7 +358,31 @@ index 9c3ac9f..ec9a78d 100644
      manifest->self_healed = 0;
      atomic_init(&manifest->active_ops, 0);
      /* the struct is malloc'd, so every field is set here or holds what the allocator left */
-@@ -529,7 +539,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -478,8 +488,21 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+                       manifest->path[0] ? manifest->path : "(unknown)");
+         if (manifest_rollover_locked(manifest, 1) != 0)
+         {
+-            tidesdb_manifest_close(manifest);
+-            return NULL;
++            if (!manifest->rename_unsynced || !manifest->bm)
++            {
++                tidesdb_manifest_close(manifest);
++                return NULL;
++            }
++            /* the one rollover an unsynced rename does not fail, or owe a snapshot for. the rename
++             * already replaced the log that marks an open self-healed, and only this handle knows
++             * that it was, so refusing the open, or failing the rebuild's commit, could leave the
++             * next one a clean log to sweep every table the rebuild has not named yet against. so
++             * the rebuild's commit appends to the snapshot, which needs no rename to land. a power
++             * loss that undoes the rename puts the unreadable log back, and the next open heals it
++             * again. the directory is flushed once more, for a failure that was only passing */
++            (void)tdb_fsync_parent_dir(manifest->path);
++            manifest->rename_unsynced = 0;
++            manifest->needs_snapshot = 0;
+         }
+     }
+     return manifest;
+@@ -529,7 +552,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
          return result;
      }
  
@@ -370,7 +394,7 @@ index 9c3ac9f..ec9a78d 100644
      {
          result = manifest_commit_owed_snapshot_locked(manifest, durable_sync);
          tdb_wprwlock_unlock(&manifest->lock);
-@@ -595,9 +608,11 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -595,9 +621,11 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
      if (result != 0) manifest->needs_snapshot = 1;
  
      /* roll the log over once it grows past a small multiple of the live set, keeping replay
@@ -868,13 +892,152 @@ index 7369eca..b36c50d 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 7c83a26..aac18b2 100644
+index 7c83a26..5f6b0d1 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4797,6 +4797,72 @@ void test_engine_clone_carries_range_tombstones(void)
+@@ -22,6 +22,11 @@
+ #include "db.h"
+ #include "test_utils.h"
+ 
++#ifdef __linux__
++#include <sys/syscall.h> /* the fsync this file defines in place of the library's */
++#include <unistd.h>
++#endif
++
+ /* the E1 engine skeleton: open assembles the db-level singletons, the mvcc clock, an empty cf
+  * registry, and the worker registry; close tears them down in order. these tests drive the public
+  * open/close facade over a fresh and a reopened database, argument validation, and config defaults.
+@@ -4797,6 +4802,199 @@ void test_engine_clone_carries_range_tombstones(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
++#ifdef __linux__
++/* directory fsyncs that are to fail, counted down; negative fails every one. this definition takes
++ * the library's calls, and the rest go on to the kernel */
++static _Atomic(int) engine_dir_fsync_failures = 0;
++static char engine_block_temp[ENGINE_TEST_PATH_MAX];
++
++int fsync(int fd)
++{
++    struct stat st;
++    if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
++    {
++        if (atomic_load(&engine_dir_fsync_failures) > 0)
++            atomic_fetch_sub(&engine_dir_fsync_failures, 1);
++        /* when asked, the manifest's next snapshot cannot be written either: a directory stands
++         * where this thread's temp log goes */
++        if (engine_block_temp[0]) (void)mkdir(engine_block_temp, 0755);
++        errno = EIO;
++        return -1;
++    }
++    return (int)syscall(SYS_fsync, fd);
++}
++
++#define ENGINE_TEST_HEAL_TABLES 3
++#define ENGINE_TEST_HOLE_OFFSET 8 /* the size field of the manifest's first block */
++
++/* three flushed tables and no log beside them that still holds their keys, under a manifest whose
++ * first block is unreadable and followed by readable ones, so the next open self-heals */
++static void engine_make_holed_database(char *db_path)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_with_cf(db_path, &db, &cf);
++    for (int i = 0; i < ENGINE_TEST_HEAL_TABLES; i++)
++    {
++        engine_put(db, cf, i);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_HEAL_TABLES);
++
++    char manifest_path[ENGINE_TEST_PATH_MAX];
++    snprintf(manifest_path, sizeof(manifest_path), "%s%sMANIFEST", db_path, PATH_SEPARATOR);
++    FILE *f = fopen(manifest_path, "r+b");
++    ASSERT_TRUE(f != NULL);
++    const uint32_t hole = 0;
++    ASSERT_EQ(fseek(f, ENGINE_TEST_HOLE_OFFSET, SEEK_SET), 0);
++    ASSERT_EQ(fwrite(&hole, 1, sizeof(hole), f), sizeof(hole));
++    ASSERT_EQ(fclose(f), 0);
++}
++
++/* open with nothing failing any more: every table is still there and reads back */
++static void engine_require_healed(char *db_path)
++{
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    const int klogs = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++    if (klogs != ENGINE_TEST_HEAL_TABLES)
++        fprintf(stderr, "the open after the self-heal kept %d of %d tables\n", klogs,
++                ENGINE_TEST_HEAL_TABLES);
++    ASSERT_EQ(klogs, ENGINE_TEST_HEAL_TABLES);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "cf_0000000000");
++    ASSERT_TRUE(cf != NULL);
++    for (int i = 0; i < ENGINE_TEST_HEAL_TABLES; i++)
++    {
++        char key[16], val[16];
++        snprintf(key, sizeof(key), "key%05d", i);
++        snprintf(val, sizeof(val), "val%05d", i);
++        engine_assert_committed(db, cf, key, val);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++}
++
++static void engine_heal_with_failing_dir_fsync(const int failures, const int block_temp)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_make_holed_database(db_path);
++
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = TDB_SYNC_FULL;
++    if (block_temp)
++    {
++        const int n =
++            snprintf(engine_block_temp, sizeof(engine_block_temp), "%s%sMANIFEST.tmp.%lu.%d",
++                     db_path, PATH_SEPARATOR, (unsigned long)TDB_THREAD_ID(), TDB_GETPID());
++        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(engine_block_temp));
++    }
++    atomic_store(&engine_dir_fsync_failures, failures);
++    const int rc = tidesdb_open(&cfg, &db);
++    if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    atomic_store(&engine_dir_fsync_failures, 0);
++    if (block_temp) ASSERT_EQ(rmdir(engine_block_temp), 0);
++    engine_block_temp[0] = '\0';
++    fprintf(stderr, "open with %d directory fsync failure(s): rc=%d klogs=%d\n", failures, rc,
++            engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR));
++
++    /* twice, since it is the open after the one that rebuilt that sweeps what nothing names */
++    engine_require_healed(db_path);
++    engine_require_healed(db_path);
++    ASSERT_EQ(rc, TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
++/* a self-heal replaces the unreadable log, and only this open knows it did. directory fsyncs that
++ * fail there must not cost the open its rebuild: the next one would find a clean log naming none of
++ * the tables and sweep them */
++void test_engine_self_heal_survives_failed_directory_fsyncs(void)
++{
++#ifdef __linux__
++    engine_heal_with_failing_dir_fsync(1, 0);
++    engine_heal_with_failing_dir_fsync(2, 0);
++    engine_heal_with_failing_dir_fsync(-1, 0);
++#endif
++}
++
++/* nor may the rebuild's commit depend on writing another snapshot: it appends to the log the
++ * self-heal left, so one that cannot be written does not leave the tables unnamed */
++void test_engine_self_heal_survives_when_no_other_snapshot_can_be_written(void)
++{
++#ifdef __linux__
++    engine_heal_with_failing_dir_fsync(-1, 1);
++#endif
++}
++
 +/* the key log of the table flushed last, in a directory holding one family's */
 +static void engine_last_klog(const char *dir, char *out, const size_t out_size)
 +{
@@ -944,10 +1107,12 @@ index 7c83a26..aac18b2 100644
  void test_engine_clone_column_family(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -7818,6 +7884,7 @@ int main(int argc, char **argv)
+@@ -7818,6 +8016,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_range_delete_refuses_an_interval_covering_nothing, tests_passed);
      RUN_TEST(test_engine_clone_carries_range_tombstones, tests_passed);
      RUN_TEST(test_engine_clone_column_family, tests_passed);
++    RUN_TEST(test_engine_self_heal_survives_failed_directory_fsyncs, tests_passed);
++    RUN_TEST(test_engine_self_heal_survives_when_no_other_snapshot_can_be_written, tests_passed);
 +    RUN_TEST(test_engine_a_failed_clone_leaves_no_files, tests_passed);
      RUN_TEST(test_engine_vlog_segment_size_is_honoured, tests_passed);
      RUN_TEST(test_engine_value_separation_is_db_level_with_a_family_opt_out, tests_passed);
