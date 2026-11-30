@@ -1,0 +1,391 @@
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 7bdcce9..464b140 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -144,6 +144,10 @@ typedef struct
+  * @param pending_len bytes used in the pending buffer
+  * @param pending_cap allocated capacity of the pending buffer
+  * @param records_since_snapshot records appended since the last snapshot; drives rollover
++ * @param needs_snapshot set when a commit failed. the failure dropped the whole pending batch,
++ * groups other jobs staged and have not committed yet among it, while the set kept them, so the log
++ * no longer describes the set and the next commit rewrites it as a snapshot instead of appending.
++ * read and written only under the write lock
+  * @param self_healed set when open discarded a corrupt or unreadable log. the set it carries is
+  * then incomplete or empty, which is why recovery readopts the sstables on disk rather than
+  * trusting it
+@@ -175,6 +179,7 @@ typedef struct
+     size_t pending_len;
+     size_t pending_cap;
+     int records_since_snapshot;
++    int needs_snapshot;
+     int self_healed;
+     tdb_wprwlock_t lock;
+     _Atomic(int) active_ops;
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index 0eecdf2..9effc49 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -262,6 +262,8 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+     }
+ 
+     manifest->records_since_snapshot = 0;
++    /* the snapshot is the whole set, so whatever a failed commit dropped is in it */
++    manifest->needs_snapshot = 0;
+     return manifest_pending_reset(manifest);
+ }
+ 
+@@ -362,6 +364,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     manifest->pending_len = 0;
+     manifest->pending_cap = 0;
+     manifest->records_since_snapshot = 0;
++    manifest->needs_snapshot = 0;
+     manifest->self_healed = 0;
+     atomic_init(&manifest->active_ops, 0);
+     /* the struct is malloc'd, so every field is set here or holds what the allocator left */
+@@ -482,6 +485,27 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+     return manifest;
+ }
+ 
++/**
++ * manifest_commit_owed_snapshot_locked
++ * the commit that follows a failed one. that failure dropped the whole pending batch, other jobs'
++ * staged groups with it, and re-sending those bytes could replay a block the failed write left
++ * half on disk. the set still holds every one of those changes, so writing it whole as a snapshot
++ * makes them durable, and the rename leaves behind whatever the failed write tore. caller holds the
++ * write lock
++ * @param manifest the manifest owing the snapshot
++ * @param durable_sync non-zero to fsync the snapshot and its directory
++ * @return 0 when the snapshot landed, -1 when the log still owes it
++ */
++static int manifest_commit_owed_snapshot_locked(tidesdb_manifest_t *manifest,
++                                                const int durable_sync)
++{
++    const int rc = manifest_rollover_locked(manifest, durable_sync);
++    /* while the snapshot is owed it carries the batch's records, so the batch goes either way
++     * rather than growing across commits that keep failing */
++    (void)manifest_pending_reset(manifest);
++    return rc;
++}
++
+ /* the commit itself; wrapped below so its several exits are timed in one place rather than each */
+ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+                                  const int durable_sync)
+@@ -498,6 +522,16 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+         strncpy(manifest->path, path, MANIFEST_PATH_LEN - 1);
+         manifest->path[MANIFEST_PATH_LEN - 1] = '\0';
+         result = manifest_rollover_locked(manifest, durable_sync);
++        /* the log still standing is at the old path, so nothing may append to it as the new one */
++        if (result != 0) manifest->needs_snapshot = 1;
++        tdb_wprwlock_unlock(&manifest->lock);
++        atomic_fetch_sub(&manifest->active_ops, 1);
++        return result;
++    }
++
++    if (manifest->needs_snapshot)
++    {
++        result = manifest_commit_owed_snapshot_locked(manifest, durable_sync);
+         tdb_wprwlock_unlock(&manifest->lock);
+         atomic_fetch_sub(&manifest->active_ops, 1);
+         return result;
+@@ -509,6 +543,7 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+                                    0 /* preallocation disabled */) != 0)
+         {
+             manifest->bm = NULL;
++            manifest->needs_snapshot = 1;
+             tdb_wprwlock_unlock(&manifest->lock);
+             atomic_fetch_sub(&manifest->active_ops, 1);
+             return -1;
+@@ -564,6 +599,12 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+             result = manifest_rollover_locked(manifest, durable_sync);
+     }
+ 
++    /* a failed write or barrier lost every record the reset above dropped, other jobs' groups among
++     * them, and may have torn a block or left a hole the next append would land past. the set still
++     * holds all of it, so the next commit writes it whole rather than appending to this log. a
++     * rollover that failed after a good append owes nothing, but the snapshot it missed is due */
++    if (result != 0) manifest->needs_snapshot = 1;
++
+     tdb_wprwlock_unlock(&manifest->lock);
+     atomic_fetch_sub(&manifest->active_ops, 1);
+     return result;
+@@ -602,7 +643,16 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
+             manifest->path[0] ? manifest->path : "(unknown)", atomic_load(&manifest->active_ops));
+     }
+ 
+-    if (manifest->pending_len > 0) tdb_wprwlock_wrlock(&manifest->lock);
++    tdb_wprwlock_wrlock(&manifest->lock);
++    /* a failed commit that no later commit made good leaves the log short of the set. every commit
++     * since reported failure, so its caller has not let go of anything the set names, and writing
++     * the set now is what the next of them would have done. one try, since nothing follows it */
++    if (manifest->needs_snapshot && manifest_rollover_locked(manifest, 1) != 0)
++        TDB_DEBUG_LOG(
++            TDB_LOG_WARN,
++            "manifest closing %s with a failed commit still owed, the log may lack changes "
++            "staged since the last commit that landed",
++            manifest->path[0] ? manifest->path : "(unknown)");
+     if (manifest->bm)
+     {
+         (void)block_manager_close(manifest->bm);
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 46c938a..f8760e2 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -422,6 +422,63 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+     free(group);
+ }
+ 
++#define AF_OWED_PATH "." PATH_SEPARATOR "af_owed_manifest"
++
++/* a commit whose block allocation is refused drops the shared pending batch, other jobs' groups in
++ * it, and the commit after it owes the log a snapshot of the whole set. that snapshot's own
++ * allocation refused in turn has to leave the old log usable and the snapshot still owed, so the
++ * commit after that one still writes every group */
++void test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes(void)
++{
++    alloc_fault_arm(0);
++    remove(AF_OWED_PATH);
++    tidesdb_manifest_t *m = tidesdb_manifest_open(AF_OWED_PATH);
++    ASSERT_TRUE(m != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(m, 1, 1, 10, 10, 4096, MANIFEST_NO_PARTITION), 0);
++    ASSERT_EQ(tidesdb_manifest_commit(m, AF_OWED_PATH, 0), 0);
++
++    /* job 1 merges 10 into 12, job 2 flushes 30; neither has committed yet */
++    const tidesdb_manifest_change_t merge[] = {
++        {.op = MANIFEST_OP_REMOVE, .cf_id = 1, .level = 1, .id = 10},
++        {.op = MANIFEST_OP_ADD_P,
++         .cf_id = 1,
++         .level = 2,
++         .id = 12,
++         .num_entries = 10,
++         .size_bytes = 4096,
++         .partition = MANIFEST_NO_PARTITION}};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(m, merge, 2), 0);
++    const tidesdb_manifest_change_t flush[] = {{.op = MANIFEST_OP_ADD_P,
++                                                .cf_id = 1,
++                                                .level = 1,
++                                                .id = 30,
++                                                .num_entries = 10,
++                                                .size_bytes = 4096,
++                                                .partition = MANIFEST_NO_PARTITION}};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(m, flush, 1), 0);
++
++    /* the first allocation a commit makes is the block that frames its batch */
++    alloc_fault_arm(1);
++    ASSERT_EQ(tidesdb_manifest_commit(m, AF_OWED_PATH, 0), -1);
++    /* and the first an owed snapshot makes is the buffer it encodes the set into */
++    alloc_fault_arm(1);
++    ASSERT_EQ(tidesdb_manifest_commit(m, AF_OWED_PATH, 0), -1);
++    alloc_fault_arm(0);
++    ASSERT_TRUE(m->bm != NULL); /* the old log is still open under it */
++    ASSERT_EQ(tidesdb_manifest_commit(m, AF_OWED_PATH, 1), 0);
++    tidesdb_manifest_close(m);
++
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(AF_OWED_PATH);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 2, 12));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 30));
++    ASSERT_EQ(reloaded->num_entries, 2);
++    tidesdb_manifest_close(reloaded);
++    remove(AF_OWED_PATH);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -429,6 +486,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_through_a_compaction_keeps_every_commit, tests_passed);
+     RUN_TEST(test_alloc_failure_leaves_a_range_tombstone_set_intact, tests_passed);
+     RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index 5ad6d93..c05a9b7 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -9,6 +9,11 @@
+ #include "../src/manifest/manifest.h"
+ #include "test_utils.h"
+ 
++#ifdef __linux__
++#include <fcntl.h>
++#include <sys/stat.h>
++#endif
++
+ static int tests_passed = 0;
+ static int tests_failed = 0;
+ 
+@@ -1585,6 +1590,160 @@ void test_manifest_cf_id_high_water_survives_snapshot(void)
+     remove(TEST_MANIFEST_PATH);
+ }
+ 
++#ifdef __linux__
++/* the log's descriptor swapped for /dev/full, so the next append fails with ENOSPC off a real
++ * syscall. the returned descriptor is the log's own, kept to put back afterwards */
++static int test_break_log_writes(tidesdb_manifest_t *manifest)
++{
++    const int saved = dup(manifest->bm->fd);
++    ASSERT_TRUE(saved >= 0);
++    const int full_fd = open("/dev/full", O_RDWR);
++    ASSERT_TRUE(full_fd >= 0);
++    ASSERT_TRUE(dup2(full_fd, manifest->bm->fd) >= 0);
++    (void)close(full_fd);
++    return saved;
++}
++
++static void test_mend_log_writes(tidesdb_manifest_t *manifest, const int saved)
++{
++    ASSERT_TRUE(dup2(saved, manifest->bm->fd) >= 0);
++    (void)close(saved);
++}
++
++static ino_t test_manifest_inode(const char *path)
++{
++    struct stat st;
++    ASSERT_EQ(stat(path, &st), 0);
++    return st.st_ino;
++}
++
++/* the two groups staged before a commit whose write fails, plus a family create and a sequence
++ * bump that rode the same pending batch */
++static void test_stage_two_jobs_and_fail(tidesdb_manifest_t *manifest, const char *path)
++{
++    /* job 1, a merge of 10 into 12 at L2 */
++    const tidesdb_manifest_change_t merge[] = {test_change(MANIFEST_OP_REMOVE, 1, 10),
++                                               test_change(MANIFEST_OP_ADD_P, 2, 12)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, merge, 2), 0);
++    /* job 2, a flush naming 30 at L1, not yet committed by its own job */
++    const tidesdb_manifest_change_t flush[] = {test_change(MANIFEST_OP_ADD_P, 1, 30)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, flush, 1), 0);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 7, "late", NULL, 0), 0);
++    tidesdb_manifest_update_sequence(manifest, 500);
++
++    const int saved = test_break_log_writes(manifest);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, path, 0), -1);
++    test_mend_log_writes(manifest, saved);
++}
++
++/* the set a reload of the log must describe once the failed commit's changes are durable */
++static void test_require_both_jobs(const char *path)
++{
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(path);
++    ASSERT_TRUE(reloaded != NULL);
++    /* a clean log, not one a self-heal pieced back together past a hole */
++    ASSERT_EQ(tidesdb_manifest_self_healed(reloaded), 0);
++    ASSERT_FALSE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 10));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 11));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 2, 12));
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 30));
++    uint64_t late = 0;
++    ASSERT_EQ(tidesdb_manifest_cf_id_by_name(reloaded, "late", &late), 0);
++    ASSERT_EQ(late, 7);
++    ASSERT_TRUE(atomic_load(&reloaded->next_cf_id) >= 8);
++    ASSERT_EQ(atomic_load(&reloaded->sequence), 500);
++    tidesdb_manifest_close(reloaded);
++}
++
++static tidesdb_manifest_t *test_open_with_two_tables(const char *path)
++{
++    remove(path);
++    tidesdb_manifest_t *manifest = tidesdb_manifest_open(path);
++    ASSERT_TRUE(manifest != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(manifest, 1, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 10, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 11, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, path, 0), 0);
++    return manifest;
++}
++#endif
++
++/* a commit whose write fails drops the whole shared pending batch, including groups other jobs
++ * staged and have not committed yet, while the live set keeps them. the next commit that succeeds
++ * -- here one carrying a third job staged after the failure -- has to make all of it durable, or
++ * those jobs' own later commits report success over changes no reload will ever see */
++void test_manifest_a_failed_commit_keeps_other_jobs_staged_changes(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_failed_commit_manifest";
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_stage_two_jobs_and_fail(manifest, test_path);
++
++    /* job 3 stages between the failure and the next commit */
++    const tidesdb_manifest_change_t late[] = {test_change(MANIFEST_OP_ADD_P, 1, 40)};
++    ASSERT_EQ(tidesdb_manifest_stage_changes(manifest, late, 1), 0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 1), 0);
++    tidesdb_manifest_close(manifest);
++
++    test_require_both_jobs(test_path);
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 40));
++    ASSERT_EQ(reloaded->num_entries, 4);
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++#endif
++}
++
++/* the commit after a failure rewrites the log as a snapshot, and only that one: once it lands the
++ * log is whole again, so the commit after it appends rather than rewriting the file a second time
++ */
++void test_manifest_commits_append_again_after_the_recovering_snapshot(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_failed_commit_append_manifest";
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_stage_two_jobs_and_fail(manifest, test_path);
++
++    const ino_t before = test_manifest_inode(test_path);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    const ino_t snapshot = test_manifest_inode(test_path);
++    ASSERT_TRUE(snapshot != before); /* renamed into place, a fresh file */
++    ASSERT_EQ(manifest->records_since_snapshot, 0);
++
++    ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, 50, 100, 4096, MANIFEST_NO_PARTITION),
++              0);
++    ASSERT_EQ(tidesdb_manifest_commit(manifest, test_path, 0), 0);
++    ASSERT_TRUE(test_manifest_inode(test_path) == snapshot); /* appended to it */
++    ASSERT_EQ(manifest->records_since_snapshot, 2);          /* the add and its SEQ */
++    tidesdb_manifest_close(manifest);
++
++    test_require_both_jobs(test_path);
++    tidesdb_manifest_t *reloaded = tidesdb_manifest_open(test_path);
++    ASSERT_TRUE(reloaded != NULL);
++    ASSERT_TRUE(tidesdb_manifest_has_sstable(reloaded, 1, 1, 50));
++    tidesdb_manifest_close(reloaded);
++    remove(test_path);
++#endif
++}
++
++/* a manifest closed while a failed commit is still owed leaves the log short of the live set
++ * unless the close writes it, so the close tries the snapshot once */
++void test_manifest_close_writes_the_snapshot_a_failed_commit_owes(void)
++{
++#ifdef __linux__
++    const char *test_path = "." PATH_SEPARATOR "test_failed_commit_close_manifest";
++    tidesdb_manifest_t *manifest = test_open_with_two_tables(test_path);
++    test_stage_two_jobs_and_fail(manifest, test_path);
++    tidesdb_manifest_close(manifest);
++
++    test_require_both_jobs(test_path);
++    remove(test_path);
++#endif
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -1630,6 +1789,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_cf_config_blob, tests_passed);
+     RUN_TEST(test_manifest_cf_id_high_water_survives_drop, tests_passed);
+     RUN_TEST(test_manifest_cf_id_high_water_survives_snapshot, tests_passed);
++    RUN_TEST(test_manifest_a_failed_commit_keeps_other_jobs_staged_changes, tests_passed);
++    RUN_TEST(test_manifest_commits_append_again_after_the_recovering_snapshot, tests_passed);
++    RUN_TEST(test_manifest_close_writes_the_snapshot_a_failed_commit_owes, tests_passed);
+ 
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+ 
