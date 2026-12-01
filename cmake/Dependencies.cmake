@@ -109,7 +109,15 @@ set(TIDESDB_PATCHES
   # flush or merge that could not copy them fails: both wrote tables without them, and deleted keys came back
   # (a FLUSHDB of 1.8M keys was undone at the defaults). a merge gathers the range deletes it carries in one
   # sweep instead of one at a time, which cost the square of their number
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-range-delete-clock.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-range-delete-clock.patch"
+  # a failed read or allocation at open was taken for a damaged table (cut to its header, skipped at L1,
+  # its range deletes dropped) or a damaged MANIFEST (removed): the open fails, and no table is cut at
+  # open. A drop removes its tables, and a flush or reclaim their values, only once its commit landed
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch"
+  # the same for logs and value log segments: a failed read, allocation or directory listing was taken
+  # for their end, and what lay past it was lost. A torn tail still ends a log as before. And a start
+  # reuses a value log segment with nothing in it instead of adding one each time
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
