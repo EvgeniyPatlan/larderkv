@@ -1,0 +1,487 @@
+diff --git a/src/engine/engine.h b/src/engine/engine.h
+index 0c0c5b4..e7cc833 100644
+--- a/src/engine/engine.h
++++ b/src/engine/engine.h
+@@ -685,6 +685,14 @@ int engine_range_stats(tidesdb_t *db, cf_t *cf, const uint8_t *key_a, size_t key
+  */
+ extern _Atomic(int) tdb_test_flush_hold;
+ 
++/**
++ * tdb_test_flush_release_hold
++ * the generation whose flush, once it has failed, waits before it lets its claim go, so a test can
++ * have another flush end in between. 0 for none. nothing in the engine sets it. defined in
++ * engine_l0.c
++ */
++extern _Atomic(uint64_t) tdb_test_flush_release_hold;
++
+ /**
+  * engine_force_rotate
+  * seal the active memtable into the immutable queue regardless of its fill level and install a
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index b66e68e..adce05e 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -135,8 +135,8 @@ void engine_flush_worker(void *item, void *ctx);
+ 
+ /**
+  * engine_flush_retry_tick
+- * wake a flush worker when the last flush did not install, with longer and longer between two tries
+- * while they keep failing. a failed flush is otherwise tried again only by the wake of a later
++ * wake a flush worker while anything is queued, with longer and longer between two wakes while
++ * flushes keep failing. a failed flush is otherwise tried again only by the wake of a later
+  * rotation, which an idle database never makes
+  * @param db the database, from one ticker
+  */
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index a117ed7..c614494 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -104,6 +104,46 @@ static flush_ctx_t engine_flush_ctx(tidesdb_t *db, cf_t *const *cfs, int n_cfs)
+                          .on_flush_ctx = db};
+ }
+ 
++/* what a flush's outcome tells the log, taken under install_lock and written after it, as writing a
++ * line can block */
++typedef enum
++{
++    ENGINE_FLUSH_NOTHING_NEW,
++    ENGINE_FLUSH_STUCK,
++    ENGINE_FLUSH_HELD,
++    ENGINE_FLUSH_AGAIN
++} engine_flush_news_t;
++
++/* record an outcome in ticket order, so the last one is the one that stays; the caller holds
++ * install_lock. each state is news once, however often it is met while nothing installs */
++static engine_flush_news_t engine_note_flush_outcome(tidesdb_t *db, const int rc)
++{
++    const int was_stuck = atomic_load_explicit(&db->flush_stuck, memory_order_relaxed);
++    const int was_held = db->flush_held;
++    atomic_store_explicit(&db->flush_stuck, rc != TDB_SUCCESS, memory_order_relaxed);
++    db->flush_held = rc != TDB_SUCCESS && (was_held || rc == TDB_ERR_BUSY);
++    if (rc == TDB_SUCCESS) return was_stuck ? ENGINE_FLUSH_AGAIN : ENGINE_FLUSH_NOTHING_NEW;
++    if (rc == TDB_ERR_BUSY) return was_held ? ENGINE_FLUSH_NOTHING_NEW : ENGINE_FLUSH_HELD;
++    return was_stuck ? ENGINE_FLUSH_NOTHING_NEW : ENGINE_FLUSH_STUCK;
++}
++
++static void engine_log_flush_news(const engine_flush_news_t news, const uint64_t generation)
++{
++    if (news == ENGINE_FLUSH_STUCK)
++        TDB_DEBUG_LOG(TDB_LOG_WARN,
++                      "the flush of generation %llu did not install, it is tried again and the "
++                      "logs are kept until it does",
++                      (unsigned long long)generation);
++    else if (news == ENGINE_FLUSH_HELD)
++        TDB_DEBUG_LOG(TDB_LOG_WARN,
++                      "the flush of generation %llu waits for an older one that failed, and so "
++                      "does every newer one",
++                      (unsigned long long)generation);
++    else if (news == ENGINE_FLUSH_AGAIN)
++        TDB_DEBUG_LOG(TDB_LOG_WARN, "flushes install again, from generation %llu",
++                      (unsigned long long)generation);
++}
++
+ /* install a built job when its flush ticket comes up, so concurrently built immutables still land
+  * oldest-first. the next ticket is woken whether or not this one installed, and one whose immutable
+  * is not the oldest queued by then, since the flush of an older one failed, is given up for a later
+@@ -119,9 +159,10 @@ static int engine_flush_install_ordered(tidesdb_t *db, const tidesdb_memtable_t
+                                         flush_job_t *job, int build_rc, uint64_t ticket)
+ {
+     int rc = build_rc;
++    const uint64_t generation = imm->generation; /* an install may free the immutable */
+     pthread_mutex_lock(&db->install_lock);
+     while (db->flush_install_seq != ticket) pthread_cond_wait(&db->install_cv, &db->install_lock);
+-    if (build_rc == TDB_SUCCESS && tidesdb_l0_queue_holds_older(db->l0, imm->generation))
++    if (build_rc == TDB_SUCCESS && tidesdb_l0_queue_holds_older(db->l0, generation))
+     {
+         rc = TDB_ERR_BUSY;
+         flush_job_free(job);
+@@ -150,11 +191,11 @@ static int engine_flush_install_ordered(tidesdb_t *db, const tidesdb_memtable_t
+     }
+     else if (job)
+         flush_job_free(job);
+-    /* under the lock, so the last of two outcomes in ticket order is the one that stays */
+-    atomic_store_explicit(&db->flush_stuck, rc != TDB_SUCCESS, memory_order_relaxed);
++    const engine_flush_news_t news = engine_note_flush_outcome(db, rc);
+     db->flush_install_seq++;
+     pthread_cond_broadcast(&db->install_cv);
+     pthread_mutex_unlock(&db->install_lock);
++    engine_log_flush_news(news, generation);
+ 
+     /* a resolved prepare's batch is durable in L1 once this install commits, so the logs kept for
+      * it are finally unnecessary. sweeping here rather than at the decision keeps a PREPARE on disk
+@@ -163,6 +204,12 @@ static int engine_flush_install_ordered(tidesdb_t *db, const tidesdb_memtable_t
+     return rc;
+ }
+ 
++/* how often a held flush worker looks at the hold again */
++#define ENGINE_TEST_FLUSH_HOLD_POLL_US 1000
++
++_Atomic(int) tdb_test_flush_hold = 0;
++_Atomic(uint64_t) tdb_test_flush_release_hold = 0;
++
+ /* build the immutable's sstables against a borrowed view of the families, then install them in the
+  * claim ticket's order. the borrow is what stops a concurrent drop freeing a family whose run is
+  * being written -- a drop publishes a view without it and then waits for the borrows to drain.
+@@ -205,14 +252,17 @@ static int engine_flush_one(tidesdb_t *db, tidesdb_memtable_t *imm, uint64_t tic
+      * before this install still resolves its values through it, while the table installed here may
+      * be compacted away, its values rewritten into new segments, before that reader lets go */
+ 
+-    if (install_rc != TDB_SUCCESS) tidesdb_l0_release_immutable(db->l0, imm);
++    if (install_rc != TDB_SUCCESS)
++    {
++        while (imm->generation != 0 &&
++               atomic_load_explicit(&tdb_test_flush_release_hold, memory_order_relaxed) ==
++                   imm->generation)
++            usleep(ENGINE_TEST_FLUSH_HOLD_POLL_US);
++        tidesdb_l0_release_immutable(db->l0, imm);
++    }
+     return install_rc;
+ }
+ 
+-/* how often a held flush worker looks at the hold again */
+-#define ENGINE_TEST_FLUSH_HOLD_POLL_US 1000
+-
+-_Atomic(int) tdb_test_flush_hold = 0;
+ 
+ /* the most upkeep ticks, of a second each, between two tries of a flush that keeps failing */
+ #define ENGINE_FLUSH_RETRY_MAX_TICKS 30
+@@ -228,18 +278,18 @@ void engine_flush_worker(void *item, void *ctx)
+     (void)item; /* a wake signal; the immutable comes from the shared L0 queue */
+     tidesdb_t *db = (tidesdb_t *)ctx;
+ 
+-    engine_test_hold_flush();
+-
+-    /* the next rotation's log is prepared here, on a flush worker, rather than by the committer
+-     * whose commit rotated, so creating the file is device work no commit waits on. a rotation that
+-     * arrives first opens its own log */
+-    engine_prepare_spare_wal(db);
+-
+     /* past the one immutable the wake was for, since a flush that failed, or that waited for one
+      * that did, has used its own wake up */
+     for (;;)
+     {
+         engine_test_hold_flush();
++
++        /* the next rotation's log is prepared here, on a flush worker, rather than by the committer
++         * whose commit rotated, so creating the file is device work no commit waits on. a rotation
++         * that arrives first opens its own log. ahead of every claim and not only of the first, as
++         * a worker stays here for as long as a backlog lasts; one load when a log is ready */
++        engine_prepare_spare_wal(db);
++
+         pthread_mutex_lock(&db->flush_lock);
+         tidesdb_memtable_t *imm = tidesdb_l0_claim_immutable(db->l0);
+         const uint64_t ticket =
+@@ -265,8 +315,14 @@ void engine_flush_retry_tick(tidesdb_t *db)
+     {
+         db->flush_retry_ticks = 0;
+         db->flush_retry_after = 1;
+-        return;
+     }
++
++    /* whatever is queued gets a wake, and not only after a failure: a flush that failed lets its
++     * claim go later than its outcome is noted, and one that landed in between says nothing of it.
++     * for a queue a worker is busy with it is a wake that finds nothing, and one that is not taken
++     * yet will do */
++    if (tidesdb_l0_queue_depth(db->l0) == 0 || queue_size(db->flush_queue) > 0) return;
++
+     /* further apart each time, as a try builds whole tables only to delete them */
+     if (++db->flush_retry_ticks < db->flush_retry_after) return;
+     db->flush_retry_ticks = 0;
+diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+index 522c094..0fd09ff 100644
+--- a/src/engine/engine_types.h
++++ b/src/engine/engine_types.h
+@@ -148,9 +148,11 @@ typedef struct
+  * flush
+  * @param fd_reaper the descriptor-eviction ticker, borrowed from the threadmanager that owns it, so
+  * a caller held at the descriptor budget can make it sweep rather than wait out its tick
+- * @param flush_stuck whether the last flush in ticket order did not install, so an immutable waits
+- * that no wake is on its way for
+- * @param flush_retry_ticks upkeep ticks since the last retry of a stuck flush, the ticker's alone
++ * @param flush_stuck whether the last flush in ticket order did not install, set under install_lock
++ * @param flush_held whether one was given up for an older one since the last that installed, under
++ * install_lock
++ * @param flush_retry_ticks upkeep ticks since the last wake for a queued memtable, the ticker's
++ * alone
+  * @param flush_retry_after how many of them the next retry waits for, the ticker's alone
+  * @param next_sstable_id the db-level monotonic sstable id sequence flush and compaction draw from
+  * @param commit_hook_count the number of column families with a live commit hook, so the commit
+@@ -232,6 +234,7 @@ struct tidesdb_t
+     _Atomic(uint64_t) flush_claim_seq;
+     uint64_t flush_install_seq;
+     _Atomic(int) flush_stuck;
++    int flush_held;
+     int flush_retry_ticks;
+     int flush_retry_after;
+ 
+diff --git a/src/flush/flush.h b/src/flush/flush.h
+index 4a5b7dd..eb76b4e 100644
+--- a/src/flush/flush.h
++++ b/src/flush/flush.h
+@@ -87,8 +87,10 @@ typedef struct
+  * flush_immutable
+  * flush one dequeued immutable to L1 in a single call -- demux its skip_list into per-column-family
+  * sstables, record them in one atomic manifest commit, install them into the level sets, then mark
+- * the immutable flushed and reclaim it. on any failure before the commit the built sstables are
+- * closed and the immutable is left for a retry, its data still durable in its WAL.
++ * the immutable flushed and reclaim it. on any failure the immutable is left for a retry, its data
++ * still durable in its WAL. what was built is closed and its files removed, but for tables that had
++ * installed by then and for those a failed commit may have named, which the next open sweeps or
++ * adopts.
+  *
+  * the engine does not use this. it runs flush_build and flush_install separately so many immutables
+  * build at once while only the install is ordered by ticket. this is the equivalent single-threaded
+@@ -111,13 +113,16 @@ typedef struct flush_job flush_job_t;
+ /**
+  * flush_build
+  * demux the immutable into per-column-family L1 sstables on disk, holding their build references,
+- * without touching the manifest or the level sets; thread-safe, so many immutables build at once.
+- * on success the job must be handed to flush_install or discarded with flush_job_free
++ * without naming them in the manifest or touching the level sets; thread-safe, so many immutables
++ * build at once. a manifest commit that an earlier failure left owed is made first, and builds
++ * nothing when it fails again; an immutable that holds nothing asks for none. what a failed build
++ * wrote is removed. on success the job must be handed to flush_install or discarded with
++ * flush_job_free
+  * @param fx the flush context
+  * @param immutable the dequeued immutable memtable, borrowed until flush_install retires it
+  * @param out_job out -- the built job on success, NULL on failure
+- * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, TDB_ERR_IO on a klog failure, TDB_ERR_MEMORY, or
+- * TDB_ERR_CORRUPTION on a malformed skip_list key
++ * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, TDB_ERR_IO on a klog failure or an owed manifest
++ * commit that failed, TDB_ERR_MEMORY, or TDB_ERR_CORRUPTION on a malformed skip_list key
+  */
+ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_t **out_job);
+ 
+@@ -147,8 +152,8 @@ int flush_job_rebind(flush_job_t *job, cf_t *const *cfs, int n_cfs);
+ 
+ /**
+  * flush_job_free
+- * discard a built-but-not-installed job, closing its sstables and freeing it, for shutdown or a
+- * build that will not be installed
++ * discard a built job that was never handed to flush_install: its sstables are closed and their
++ * files removed, since no manifest ever named them, and the job is freed
+  * @param job the job, may be NULL
+  */
+ void flush_job_free(flush_job_t *job);
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 38d1680..7170953 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -4542,11 +4542,17 @@ static _Atomic(int) engine_passing_creates = 0; /* let through before those that
+ static _Atomic(int) engine_passing_after = 0;   /* let through, of either, after the first */
+ static _Atomic(int) engine_first_failed = 0;
+ static _Atomic(int) engine_failing_creates = 0;
++static _Atomic(int) engine_failing_first_family = 0; /* those of other families pass */
+ static _Atomic(int) engine_failing_commits = 0;
+ static _Atomic(int) engine_flush_failures = 0;
+ static _Atomic(uint64_t) engine_fail_claims = 0;
+ static tidesdb_t *_Atomic engine_fail_behind = NULL;
+ 
++/* key logs that may be created before the next creation waits, and how many have asked; negative
++ * for no such limit */
++static _Atomic(int) engine_creates_let = -1;
++static _Atomic(int) engine_creates_asked = 0;
++
+ static void engine_fail_a_flush(const int error)
+ {
+     tidesdb_t *db = atomic_load(&engine_fail_behind);
+@@ -4644,9 +4650,17 @@ int open(const char *path, int flags, ...)
+         errno = EIO;
+         return -1;
+     }
++    if (atomic_load(&engine_creates_let) >= 0 && (flags & O_CREAT) && len > 5 &&
++        strcmp(path + len - 5, ".klog") == 0 && access(path, F_OK) != 0)
++    {
++        const int mine = atomic_fetch_add(&engine_creates_asked, 1) + 1;
++        while (atomic_load(&engine_creates_let) >= 0 && mine > atomic_load(&engine_creates_let))
++            usleep(1000);
++    }
+     if ((flags & O_CREAT) && len > 5 && strcmp(path + len - 5, ".klog") == 0 &&
+-        access(path, F_OK) != 0 && !engine_takes_one(&engine_passing_creates) &&
+-        engine_takes_failure(&engine_failing_creates))
++        access(path, F_OK) != 0 &&
++        (!atomic_load(&engine_failing_first_family) || strstr(path, ENGINE_TEST_CF0_PREFIX)) &&
++        !engine_takes_one(&engine_passing_creates) && engine_takes_failure(&engine_failing_creates))
+     {
+         engine_fail_a_flush(EIO);
+         return -1;
+@@ -12358,6 +12372,169 @@ void test_engine_flushes_that_fail_at_random_keep_their_order(void)
+ #endif
+ }
+ 
++#ifdef __linux__
++static void engine_wait_creates(const int n)
++{
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT && atomic_load(&engine_creates_asked) < n; i++)
++        usleep(1000);
++    ASSERT_TRUE(atomic_load(&engine_creates_asked) >= n);
++}
++#endif
++
++/* a worker that goes from one queued memtable to the next prepares the log of the next rotation
++ * between them, so one that comes meanwhile need not make its own while committers wait */
++void test_engine_a_flush_backlog_prepares_the_next_log(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.num_flush_threads = 1;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    atomic_store(&engine_creates_asked, 0);
++    atomic_store(&engine_creates_let, 0);
++
++    /* one memtable being flushed, and two behind it. the rotation of the first of these takes the
++     * log that is ready, and the other's makes its own */
++    for (int i = 0; i < 3; i++)
++    {
++        engine_put_value(db, cf, "k", "v");
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        if (i == 0) engine_wait_creates(1);
++    }
++    ASSERT_TRUE(atomic_load(&db->spare_wal) == NULL);
++
++    atomic_store(&engine_creates_let, 1);
++    engine_wait_creates(2); /* it is past the first and into the second */
++    ASSERT_TRUE(atomic_load(&db->spare_wal) != NULL);
++    atomic_store(&engine_creates_let, -1);
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    engine_assert_committed(db, cf, "k", "v");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a flush that failed and lets its claim go only after the older one's retry has landed is tried
++ * again too, with no write and no rotation to wake a worker for it */
++void test_engine_a_failed_flush_is_retried_however_late_it_is_released(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_for_flushes(db_path, TDB_SYNC_FULL, &db, &cf);
++    atomic_store(&tdb_test_flush_hold, 1);
++    engine_put_value(db, cf, "k", "old");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    const uint64_t newer = tidesdb_l0_active_generation(db->l0);
++    ASSERT_TRUE(newer != 0);
++    engine_put_value(db, cf, "k", "new");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++
++    /* both fail, and the newer one's claim is kept */
++    atomic_store(&tdb_test_flush_release_hold, newer);
++    atomic_store(&engine_first_failed, 0);
++    atomic_store(&engine_passing_after, 0);
++    atomic_store(&engine_flush_failures, 0);
++    atomic_store(&engine_fail_claims, atomic_load(&db->flush_claim_seq) + 2);
++    atomic_store(&engine_fail_behind, db);
++    atomic_store(&engine_failing_creates, 2);
++    atomic_store(&tdb_test_flush_hold, 0);
++    engine_wait_failures(2);
++    ASSERT_EQ(queue_enqueue(db->flush_queue, db), 0);
++    ASSERT_TRUE(engine_wait_queued(db, 1));
++    usleep(100000); /* the worker that landed the older one has looked for more by now */
++    atomic_store(&tdb_test_flush_release_hold, 0);
++
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    engine_assert_committed(db, cf, "k", "new");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++#ifdef __linux__
++static int engine_count_log_lines(const char *text)
++{
++    FILE *f = fopen(ENGINE_TEST_LOG_PATH, "rb");
++    ASSERT_TRUE(f != NULL);
++    char line[1024];
++    int n = 0;
++    while (fgets(line, sizeof(line), f))
++        if (strstr(line, text)) n++;
++    fclose(f);
++    return n;
++}
++#endif
++
++/* the log says once that a flush failed and that newer ones wait for it, and once that they land
++ * again, however often it was tried in between */
++void test_engine_a_held_flush_is_logged_once(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.num_flush_threads = 2;
++    cfg.log_to_file = 1;
++    cfg.log_level = TDB_LOG_WARN;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_EQ(tidesdb_create_column_family(db, "other", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *other = tidesdb_get_column_family(db, "other");
++
++    /* the older memtable is of the family whose key logs cannot be made, the newer of the other */
++    atomic_store(&engine_fail_behind, NULL);
++    atomic_store(&engine_flush_failures, 0);
++    atomic_store(&engine_failing_first_family, 1);
++    atomic_store(&engine_failing_creates, INT_MAX);
++    atomic_store(&tdb_test_flush_hold, 1);
++    engine_put_value(db, cf, "k", "older");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    engine_put_value(db, other, "k", "newer");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    for (int round = 0; round < 3; round++)
++    {
++        const int before = atomic_load(&engine_flush_failures);
++        atomic_store(&tdb_test_flush_hold, 0);
++        engine_wait_failures(before + 1);
++        for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT; i++)
++        {
++            if (engine_count_log_lines("waits for an older one that failed") > 0) break;
++            usleep(1000);
++            if (i % 100 == 99) ASSERT_EQ(queue_enqueue(db->flush_queue, db), 0);
++            if (i % 100 == 99) ASSERT_EQ(queue_enqueue(db->flush_queue, db), 0);
++        }
++        atomic_store(&tdb_test_flush_hold, 1);
++        for (int i = 0; i < 2; i++) ASSERT_EQ(queue_enqueue(db->flush_queue, db), 0);
++    }
++    atomic_store(&tdb_test_flush_hold, 0);
++    usleep(100000); /* for the last two wakes */
++    ASSERT_EQ(engine_count_log_lines("waits for an older one that failed"), 1);
++    ASSERT_EQ(engine_count_log_lines("did not install, it is tried again"), 1);
++    ASSERT_EQ(engine_count_log_lines("flushes install again"), 0);
++    atomic_store(&engine_failing_first_family, 0);
++    engine_end_failures();
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    engine_assert_committed(db, cf, "k", "older");
++    engine_assert_committed(db, other, "k", "newer");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(engine_count_log_lines("waits for an older one that failed"), 1);
++    ASSERT_EQ(engine_count_log_lines("did not install, it is tried again"), 1);
++    ASSERT_EQ(engine_count_log_lines("flushes install again"), 1);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -12548,6 +12725,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_close_that_cannot_flush_leaks_nothing, tests_passed);
+     RUN_TEST(test_engine_a_lasting_flush_failure_is_recovered_from, tests_passed);
+     RUN_TEST(test_engine_flushes_that_fail_at_random_keep_their_order, tests_passed);
++    RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
++    RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
++    RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }

@@ -145,7 +145,10 @@ set(TIDESDB_PATCHES
   # tried again without a rotation, every flush held by it follows, and a table that is not installed is removed
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-failed-flush-order.patch"
   # a close whose flush fails lets go of the memtables and their log descriptors instead of leaking them
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-held-flush-at-close.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-held-flush-at-close.patch"
+  # under a flush backlog the next rotation's log is prepared by a worker again, not by a committer; a failed
+  # flush is retried also when its claim is released late; and the log says once that flushes are held
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-failed-flush-followup.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
