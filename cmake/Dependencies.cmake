@@ -140,6 +140,9 @@ set(TIDESDB_PATCHES
   # a table below L1 that the manifest names and that cannot be opened ends the rebuild before it commits, as one
   # at L1 does: committed, a manifest that named it failed every later open, also once the file was moved away
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-safety-followup.patch"
+  # test only: the io_trim suite bounds what a klog reserves by its size, not by st_blocks, which on ext4 also
+  # counts the block listing the extents once there are more than four; a split klog covers that
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-iotrim-reserved-size.patch"
   # a memtable is not installed before an older one whose flush failed: the older one was read above it, so an
   # overwritten value or a deleted key was served, and a merge could make a delete's end final. a failed flush is
   # tried again without a rotation, every flush held by it follows, and a table that is not installed is removed
