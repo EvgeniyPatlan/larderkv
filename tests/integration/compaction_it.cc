@@ -181,6 +181,10 @@ TEST(CompactionIT, FlushedDbStaysEmptyThroughSplitMerges) {
     }
     keys += kStep;
   }
+  // The fill can end ahead of the merge into L3, which then follows on its own.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (DeepestMetaLevel(*c) < 3 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   ASSERT_GE(DeepestMetaLevel(*c), 3) << InfoStr(*c, "cf_meta_levels");
   EXPECT_EQ(c->Command({"SELECT", "1"}).str, "OK");
   ASSERT_EQ(c->Command({"DBSIZE"}).integer, keys);

@@ -129,6 +129,12 @@ add_test(NAME TidesDbL0QueueBytes COMMAND tidesdb_l0_queue_bytes_tests WORKING_D
 # adds the ones that run without it
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/crash_recovery_scratch)
 add_test(NAME TidesDbCrashRecovery COMMAND tidesdb_crash_recovery_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/crash_recovery_scratch)
+# it took 116 s in Release beside load and 278 s under ASan+UBSan, and CI runners are up to 3.5x slower
+set(crash_recovery_timeout 600)
+if(LARDERKV_SANITIZE)
+  set(crash_recovery_timeout 1500)
+endif()
+set_tests_properties(TidesDbCrashRecovery PROPERTIES TIMEOUT ${crash_recovery_timeout})
 # the cache bypass suite writes its scratch database under the working directory
 add_test(NAME TidesDbIterNoCacheFill COMMAND tidesdb_iter_no_cache_fill_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
