@@ -136,7 +136,10 @@ set(TIDESDB_PATCHES
   # an open option (refuse_unnamed_rebuild) that fails an open before it changes a file, the creation of a missing
   # LOCK apart, when a family with a key log or logged writes is not named: any over a damaged, empty or missing
   # manifest, one whose id it never handed out over a manifest that ends early. and wording of messages and docs
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-refuse-unnamed-rebuild.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-refuse-unnamed-rebuild.patch"
+  # a table below L1 that the manifest names and that cannot be opened ends the rebuild before it commits, as one
+  # at L1 does: committed, a manifest that named it failed every later open, also once the file was moved away
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-safety-followup.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
