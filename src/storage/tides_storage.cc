@@ -502,7 +502,7 @@ void ReportUnnamedFamilies(tidesdb_t* db, const std::string& path) {
     }
     tidesdb_free(names[i]);
   }
-  tidesdb_free(names);
+  tidesdb_free(reinterpret_cast<void*>(names));
   if (unnamed.empty()) return;
   spdlog::error(
       "{} was rebuilt from a damaged MANIFEST by an older version: {} may hold keys that are not served. "
