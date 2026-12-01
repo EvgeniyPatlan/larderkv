@@ -1,5 +1,5 @@
 diff --git a/doc/03-administration/troubleshooting.md b/doc/03-administration/troubleshooting.md
-index 52d0e51..06626a8 100644
+index 52d0e51..9f955b1 100644
 --- a/doc/03-administration/troubleshooting.md
 +++ b/doc/03-administration/troubleshooting.md
 @@ -180,14 +180,25 @@ If the rate is high enough to hurt:
@@ -20,7 +20,7 @@ index 52d0e51..06626a8 100644
 +
 +**`TDB_ERR_NAMES_LOST`** — the open asked for this with `refuse_unnamed_rebuild`, and the manifest lost
 +the name of a family that has data. The errors before it say which ids, and where their data is. No
-+file was changed. Restore a whole backup into another directory. A `MANIFEST` from a backup, put
++file was changed. Restore a whole backup into another directory. A `MANIFEST` from that backup, put
 +beside these files, does not name the tables written since, and the next open removes every table the
 +`MANIFEST` does not name; only an undamaged copy of this same one can go back. Opening without the
 +setting serves the data under names made from the ids and changes the files, and a later open with it
@@ -55,23 +55,32 @@ index aeded32..d3204a0 100644
  On any failure the partially built handle is released internally and `*db` is not written,
  so the caller has nothing to clean up.
 diff --git a/doc/05-internals/manifest.md b/doc/05-internals/manifest.md
-index e84f4d7..f100562 100644
+index e84f4d7..4bbcc58 100644
 --- a/doc/05-internals/manifest.md
 +++ b/doc/05-internals/manifest.md
-@@ -165,8 +165,10 @@ The cases, all self-healing:
+@@ -165,12 +165,15 @@ The cases, all self-healing:
    block that will not read is an append a crash cut short, whose commit never returned: it is passed
    over, and nothing is rebuilt.
  
 -The surviving write-ahead logs are read for the families they have writes of, once more than recovery
 -reads them anyway. One that was written to and never flushed is in a log and nowhere else, so it is
+-registered like one that has tables, and no id a log mentions is handed out again. A family whose drop
+-is in the blocks that read stays dropped. One whose drop is not comes back when a log still has writes
+-of it, since a log does not say, and so does one dropped before the manifest's last snapshot. A log
+-record that names an id no database hands out fails the open.
 +The surviving write-ahead logs are read for the families they have writes of, beside the two times
 +recovery reads each of them anyway: twice more, or three times when a log holds the record of a
 +cancelled commit, and as often again when the manifest is empty beside logs alone, or its last block
-+is the damage, since the logs then decide whether to rebuild as well. One that was written to and never flushed is in a log and nowhere else, so it is
- registered like one that has tables, and no id a log mentions is handed out again. A family whose drop
- is in the blocks that read stays dropped. One whose drop is not comes back when a log still has writes
- of it, since a log does not say, and so does one dropped before the manifest's last snapshot. A log
-@@ -196,7 +198,10 @@ refers to is reclaimed like any other. These files accumulate, one for every bro
++is the damage, since the logs then decide whether to rebuild as well. A family that was written to
++and never flushed is in a log and nowhere else, so it is registered like one that has tables, and no
++id a log mentions is handed out again. A family whose drop is in the blocks that read stays dropped.
++One whose drop is not comes back when a log still has writes of it, since a log does not say, and so
++does one dropped before the manifest's last snapshot. A log record that names an id no database
++hands out fails the open.
+ 
+ The damaged log stays at its path until the rebuild's own commit replaces it with a snapshot of the
+ whole catalogue. An open that is killed or fails before that leaves the damage for the next open to
+@@ -196,7 +199,10 @@ refers to is reclaimed like any other. These files accumulate, one for every bro
  rebuild; nothing removes them, and a backup and a clone do not copy them. One can be harmless: a flush
  output that a `kill -9` cut short is set aside too, and its writes are still in a log.
  
@@ -83,48 +92,61 @@ index e84f4d7..f100562 100644
  goes on, since a power loss that undoes the rename puts the damaged manifest back, but no durable
  commit completes, and an explicit `tidesdb_flush_memtable` does not return, until one succeeds. A
  close and a reopen lose nothing.
-@@ -211,6 +216,27 @@ All of it is reported at warn level in the log, not through the return value, so
+@@ -211,6 +217,40 @@ All of it is reported at warn level in the log, not through the return value, so
  refusing to open a database whose data is intact, because its index was damaged, is worse than
  rebuilding the index.
  
-+An application that looks its families up by name may want the other side of that trade: under a name
-+made from an id it finds none of them, creates empty ones, and serves those. With
-+`refuse_unnamed_rebuild` set the open fails with `TDB_ERR_NAMES_LOST` instead when a rebuild would meet
-+a family that is not in what is left of the manifest and has
++An application that looks its families up by name may want the other side of that trade: under a
++name made from an id it finds none of them, creates empty ones, and serves those. With
++`refuse_unnamed_rebuild` set the open fails with `TDB_ERR_NAMES_LOST` instead when there is data of
++a family the manifest does not name:
 +
 +- a key log with a name a table could have, whole or broken. One that is broken would only be set
 +  aside, but what it held had that family's name; or
 +- writes in a write-ahead log, as above, unless its drop is in the blocks that read.
 +
-+A family without either, a mention that is no write, and an `.unreadable` file are not counted. A
-+dropped family whose key logs are still on disk is, since the rebuild would bring it back. The check
-+comes right after the lock file, which is made when it is missing, and the log file of
++Over a manifest that is damaged, empty or missing that is any such family. Over one that reads to
++its end, or to a torn block, it is one whose id the manifest never handed out: a family's id is
++handed out by the commit that names it, and nothing is written to the family, and no table of it
++made, before that commit has returned. So the blocks that named it are gone, whether the manifest
++was cut at a block, inside one, or zeroed from there on. A lower id without a name was dropped, and
++a table without one is what a crash leaves of a flush or a merge. Under sync none a power loss can
++leave that state too.
++
++A family without either, a mention that is no write, and an `.unreadable` file are not counted. Over
++a manifest that is rebuilt, a dropped family whose key logs are still on disk is, since the rebuild
++would bring it back.
++
++The check comes right after the lock file, which is made when it is missing, and the log file of
 +`log_to_file`, and before everything else an open changes: the removal of a snapshot's leftover temp
 +and of an empty manifest, the creation of one, the value log, the renames to `.unreadable`, the
 +rebuild's commit, the sweep and the replay of the logs. So a refused open leaves the manifest, the
-+tables and the logs as they were, and so does every later one. A manifest that is damaged and lost
-+no name is rebuilt. The check reads the logs twice more, or three times, and only when the manifest
-+is damaged, empty or missing, or its last block is damaged and may have been whole. A store that was
-+already rebuilt by an open without the setting is not told apart: its manifest is whole, and names
-+the families for their ids.
++tables and the logs as they were, and so does every later one. The key log names are looked at
++first, and when they decide it the logs are not read. Otherwise an open with the setting reads each
++log once more than recovery does, two or three times more when the manifest is to be rebuilt, and
++three or four when a log does mention such an id. A log that cannot be read fails the open.
++
++A manifest that is damaged and lost no name is rebuilt. One cut off past its last name is not
++noticed, and the tables named after the cut are swept. A store that was already rebuilt by an open
++without the setting is not told apart: its manifest is whole, and names the families for their ids.
 +
  ## Ordering with the rest of the engine
  
  The manifest commit is the **publication point**, and everything else is arranged around it:
 diff --git a/doc/06-appendix/configuration.md b/doc/06-appendix/configuration.md
-index 776285f..f190666 100644
+index 776285f..5edaaad 100644
 --- a/doc/06-appendix/configuration.md
 +++ b/doc/06-appendix/configuration.md
 @@ -33,6 +33,7 @@ by the call that takes them and may be freed immediately after.
  | `memtable_sync_interval_us` | 1000000 | Barrier period under `TDB_SYNC_INTERVAL` |
  | `value_separation_threshold` | 1024 | Values at or above this size are stored in the shared value log and referenced from the key log. Database level because the value log is one shared structure and the decision keys on the size of a value rather than on which family holds it. A single family can opt out with `keep_values_inline` |
  | `vlog_segment_size` | 256 MiB | Size at which the value log seals a segment and opens a fresh one. It does not change the space the store settles at, only what a reclaim costs — smaller segments copy more live data forward, measurably so below the default |
-+| `refuse_unnamed_rebuild` | 0 | Fail an open with `TDB_ERR_NAMES_LOST`, before it changes a file of the database, when its damaged, empty or missing manifest lost the name of a family that has data. Set it when the application finds its families by name |
++| `refuse_unnamed_rebuild` | 0 | Fail an open with `TDB_ERR_NAMES_LOST`, before it changes a file of the database, when its manifest is damaged, cut short, empty or missing and lost the name of a family that has data. Every open then reads the logs once more. Set it when the application finds its families by name |
  | `memtable_idle_flush_seconds` | 30 | Rotate the active memtable after this long with no write; 0 never does |
  | `memtable_l0_queue_stall_threshold` | 16 | Sealed-memtable queue depth at which ingest is paced; writers throttle in a band below it and are held at it, always with a ceiling. It also sets the L1 tier's marks — dwell from half of it, wait at it — so it governs **two of three** admission signals. The staging ring is the third and paces independently on `memtable_write_buffer_size`, so raising this may still not reduce stalling |
  | `txn_timeout_seconds` | 0 (no timeout) | How long a transaction may stay active before the next operation on it expires it. An unresolved transaction holds its snapshot and its reservations, which keeps the reclamation floor down, so bound this if callers may leak transactions. A single transaction overrides it with [`tidesdb_txn_set_timeout`](/reference/transaction#tidesdb_txn_set_timeout) |
 diff --git a/doc/06-appendix/error-codes.md b/doc/06-appendix/error-codes.md
-index dad2188..6809e46 100644
+index dad2188..ad56abf 100644
 --- a/doc/06-appendix/error-codes.md
 +++ b/doc/06-appendix/error-codes.md
 @@ -32,6 +32,7 @@ Every public function returns `TDB_SUCCESS` (0) or one of these. They are negati
@@ -139,39 +161,41 @@ index dad2188..6809e46 100644
  | `TDB_ERR_TXN_EXPIRED` | The first operation on a transaction whose timeout has passed. Only when a timeout was set, by `txn_timeout_seconds` or `tidesdb_txn_set_timeout`; it is reported once and the transaction is then aborted |
  | `TDB_ERR_TXN_ABORTED` | Every operation on a transaction after another thread called `tidesdb_txn_request_abort` on it, the commit included. Distinct from `TDB_ERR_CONFLICT` on purpose: a conflict is the engine's own verdict between two writers, where this says an outside authority ruled and the engine never weighed in |
  | `TDB_ERR_TOO_OLD` | `tidesdb_txn_begin_at_seq` for a sequence a collection has already run below. It is not a transient condition and retrying never clears it -- the versions that point named are gone, and the boundary only moves further away. Hold a snapshot in advance for a point in time you know you will want |
-+| `TDB_ERR_NAMES_LOST` | `tidesdb_open` with `refuse_unnamed_rebuild` set, over a damaged, empty or missing manifest. Nothing was changed, and every later open reports the same |
++| `TDB_ERR_NAMES_LOST` | `tidesdb_open` with `refuse_unnamed_rebuild` set, over a damaged, cut, empty or missing manifest. Nothing was changed, and every later open reports the same |
  | `TDB_ERR_INVALID_DB` | Operations against a closing database |
  | `TDB_ERR_TOO_LARGE` | `tidesdb_recover_prepared` when the buffer is too small, and `tidesdb_create_column_family` when the family id space is spent |
  | `TDB_ERR_CORRUPTION` | Open and read paths, on undecodable on-disk data |
 diff --git a/include/db.h b/include/db.h
-index 8c3b9e1..feef4bd 100644
+index 8c3b9e1..8931e3c 100644
 --- a/include/db.h
 +++ b/include/db.h
 @@ -163,6 +163,10 @@ typedef enum
   * whatever survived instead of what was true */
  #define TDB_ERR_TOO_OLD -17
  
-+/* the manifest lost the names of families that have data, and the open was asked to refuse rather
-+ * than name them for their ids (refuse_unnamed_rebuild). nothing was changed */
++/* the manifest lost the names of families that have data, and the open was asked to refuse that
++ * (refuse_unnamed_rebuild). nothing was changed */
 +#define TDB_ERR_NAMES_LOST -18
 +
  /**
   * tidesdb_strerror
   * a short human-readable description of a result code, for logging and error messages
-@@ -381,6 +385,12 @@ typedef struct tidesdb_column_family_config_t
+@@ -381,6 +385,14 @@ typedef struct tidesdb_column_family_config_t
   * a host may have; this bounds the bytes beside it. writers dwell from three quarters of it and
   * wait at it, as they do at the count, and a wait is bounded the same way. an immutable is weighed
   * as it was sealed, skip list and range deletes; its whole-key bloom is not counted
-+ * @param refuse_unnamed_rebuild non-zero to have an open whose manifest is damaged, empty or
-+ * missing fail with TDB_ERR_NAMES_LOST when a family that has a key log, or writes in a write-ahead
-+ * log, is not named in what is left of it. such a family would be registered as cf_ and its id, and
-+ * an application that looks it up by its own name finds an empty one. it is decided before the open
-+ * changes a file of the database, so every later open finds the same -- a missing LOCK file is
-+ * created, and log_to_file writes to its file. 0, the default, names them
++ * @param refuse_unnamed_rebuild non-zero to have an open fail with TDB_ERR_NAMES_LOST when a family
++ * that has a key log, or writes in a write-ahead log, is not named in the manifest: any of them
++ * when it is damaged, empty or missing, and those of an id it never handed out when it ends early.
++ * such a family would be registered as cf_ and its id, or its data be removed, and an application
++ * that looks it up by its own name finds an empty one. it is decided before the open changes a file
++ * of the database, so every later open finds the same -- a missing LOCK file is created, and
++ * log_to_file writes to its file. it costs every open one more reading of the logs. 0, the default,
++ * refuses nothing
   */
  typedef struct tidesdb_config_t
  {
-@@ -404,6 +414,7 @@ typedef struct tidesdb_config_t
+@@ -404,6 +416,7 @@ typedef struct tidesdb_config_t
      int64_t txn_timeout_seconds;
      int memtable_whole_key_bloom;
      size_t memtable_l0_queue_max_bytes;
@@ -179,7 +203,7 @@ index 8c3b9e1..feef4bd 100644
  } tidesdb_config_t;
  
  /* ===== statistics ===== */
-@@ -779,7 +790,8 @@ long tidesdb_raise_open_file_limit(long desired);
+@@ -779,7 +792,8 @@ long tidesdb_raise_open_file_limit(long desired);
   * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS on a bad argument or an unformattable path,
   * TDB_ERR_LOCKED when another handle already holds the directory -- a second open from this
   * process or from any other -- TDB_ERR_MEMORY, TDB_ERR_IO if the directory, manifest, value log or
@@ -228,7 +252,7 @@ index fb3ae26..b33183c 100644
      if (!db->manifest) return TDB_ERR_IO;
  
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index a3c2ca7..5422f2e 100644
+index a3c2ca7..19fdf01 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
 @@ -168,6 +168,18 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
@@ -237,10 +261,10 @@ index a3c2ca7..5422f2e 100644
  
 +/**
 + * engine_refuse_lost_names
-+ * refuse, when the configuration asks for it, an open whose rebuild would have to name a family for
-+ * its id. called once the directory is locked and before anything in it is opened to be changed, so
-+ * a refused open leaves every file as it was. reads the manifest, and the key log names and the
-+ * write-ahead logs only when the manifest is damaged, empty or missing
++ * refuse, when the configuration asks for it, an open over a manifest that does not name a family
++ * with data. called once the directory is locked and before anything in it is opened to be changed,
++ * so a refused open leaves every file as it was. reads the manifest, the key log names and, unless
++ * those decide it, the write-ahead logs
 + * @param db the database, with its directory locked
 + * @param manifest_path the manifest
 + * @return TDB_SUCCESS, TDB_ERR_NAMES_LOST, or the code of what could not be read
@@ -251,7 +275,7 @@ index a3c2ca7..5422f2e 100644
   * engine_recover_cfs
   * rebuild the column family registry from the manifest and seed the id sequences past every
 diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
-index 16a498e..db407f7 100644
+index 16a498e..80651dd 100644
 --- a/src/engine/engine_recovery.c
 +++ b/src/engine/engine_recovery.c
 @@ -393,8 +393,14 @@ static int engine_rebuild_open(tidesdb_t *db, const char *cf_name,
@@ -271,30 +295,39 @@ index 16a498e..db407f7 100644
      return rc;
  }
  
-@@ -670,9 +676,11 @@ static int engine_unnamed_name(tidesdb_manifest_t *manifest, const uint64_t cf_i
+@@ -670,9 +676,16 @@ static int engine_unnamed_name(tidesdb_manifest_t *manifest, const uint64_t cf_i
      return -1;
  }
  
 -/* register a family nothing names, under its id and the default configuration */
 +/* register a family nothing names, under its id and the default configuration. an open that is to
-+ * refuse that was refused before it got here, unless a file changed under it */
++ * refuse that was refused before it got here, unless the manifest read differently then. the code
++ * of that refusal says that nothing was changed, which is no longer so */
  static int engine_register_unnamed(tidesdb_t *db, const uint64_t cf_id)
  {
-+    if (db->config.refuse_unnamed_rebuild) return TDB_ERR_NAMES_LOST;
++    if (db->config.refuse_unnamed_rebuild)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "the manifest of %s changed during the open", db->db_path);
++        return TDB_ERR_IO;
++    }
      tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
      if (engine_unnamed_name(db->manifest, cf_id, cc.name, sizeof(cc.name)) != 0)
          return TDB_ERR_EXISTS;
-@@ -715,6 +723,9 @@ typedef struct
+@@ -715,6 +728,13 @@ typedef struct
   * holds a record that will not decode, which replay refuses too, or TDB_ERR_MEMORY */
  static int engine_log_mentions(tidesdb_t *db, engine_mentions_t *out);
  
++/* the same from one reading of each log, which names every family they mention and may take a
++ * cancelled commit or a decided prepare for a write */
++static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out);
++
 +/* add a family to the mentions, or what this mention says of it */
 +static int engine_add_mention(engine_mentions_t *out, const uint64_t cf_id, const int writes);
 +
  /* rename a key log so that nothing takes it for a table. a name set aside before is not taken over,
   * since what it holds may be the last copy of something too. returns TDB_SUCCESS or TDB_ERR_IO */
  static int engine_set_aside(const tidesdb_t *db, const engine_klog_t *k)
-@@ -871,9 +882,9 @@ static int engine_rebuild_from_sstables(tidesdb_t *db, uint64_t *out_max_id)
+@@ -871,9 +891,9 @@ static int engine_rebuild_from_sstables(tidesdb_t *db, uint64_t *out_max_id)
      if (rc != TDB_SUCCESS)
      {
          TDB_DEBUG_LOG(TDB_LOG_ERROR,
@@ -307,39 +340,7 @@ index 16a498e..db407f7 100644
                        db->db_path, rc);
          return rc;
      }
-@@ -922,23 +933,102 @@ static int engine_holds_data(tidesdb_t *db)
-     return rc == TDB_SUCCESS ? logs.n > 0 : rc;
- }
- 
--/* whether a log has writes of a family created past everything the manifest replayed, as 1 or 0, or
-- * a TDB_ERR code when a log could not be read. nothing is written to a family before the commit
-- * that names it has returned, and the id of one that was dropped is below the high-water */
-+/* whether the logs have writes of a family created past everything the manifest replayed. nothing
-+ * is written to a family before the commit that names it has returned, and the id of one that was
-+ * dropped is below the high-water */
-+static int engine_outruns_manifest(tidesdb_manifest_t *manifest, const engine_mentions_t *logs)
-+{
-+    const uint64_t next = atomic_load_explicit(&manifest->next_cf_id, memory_order_acquire);
-+    for (int i = 0; i < logs->n; i++)
-+        if (logs->list[i].writes && logs->list[i].cf_id >= next &&
-+            !engine_cf_is_named(manifest, logs->list[i].cf_id))
-+            return 1;
-+    return 0;
-+}
-+
-+/* the same of the logs on disk, as 1 or 0, or a TDB_ERR code when one could not be read */
- static int engine_log_outruns_manifest(tidesdb_t *db)
- {
-     engine_mentions_t logs = {0};
-     const int rc = engine_log_mentions(db, &logs);
--    const uint64_t next = atomic_load_explicit(&db->manifest->next_cf_id, memory_order_acquire);
--    int found = 0;
--    for (int i = 0; i < logs.n && rc == TDB_SUCCESS; i++)
--        if (logs.list[i].writes && logs.list[i].cf_id >= next &&
--            !engine_cf_is_named(db->manifest, logs.list[i].cf_id))
--            found = 1;
-+    const int found = rc == TDB_SUCCESS && engine_outruns_manifest(db->manifest, &logs);
-     free(logs.list);
+@@ -939,6 +959,117 @@ static int engine_log_outruns_manifest(tidesdb_t *db)
      return rc == TDB_SUCCESS ? found : rc;
  }
  
@@ -357,23 +358,74 @@ index 16a498e..db407f7 100644
 +    return rc;
 +}
 +
-+/* collect the families a rebuild over this manifest would have to name for their ids. a broken key
-+ * log of one counts as well, though the rebuild would only set it aside and register nothing: the
-+ * name its data had is lost no less. it is not opened, so nothing about it has to be read */
-+static int engine_lost_names(tidesdb_manifest_t *manifest, const engine_klog_t *klogs, const int n,
-+                             const engine_mentions_t *logs, engine_mentions_t *lost)
++/* collect the families from an id on that have a key log and no name. a broken one counts as well,
++ * though a rebuild would only set it aside and register nothing: the name its data had is lost no
++ * less. it is not opened, so nothing about it has to be read */
++static int engine_lost_klogs(tidesdb_manifest_t *manifest, const engine_klog_t *klogs, const int n,
++                             const uint64_t from, engine_mentions_t *lost)
 +{
 +    int rc = TDB_SUCCESS;
 +    for (int i = 0; i < n && rc == TDB_SUCCESS; i++)
-+        if (klogs[i].ours && !engine_cf_is_named(manifest, klogs[i].cf_id))
++        if (klogs[i].ours && klogs[i].cf_id >= from &&
++            !engine_cf_is_named(manifest, klogs[i].cf_id))
 +            rc = engine_add_lost(lost, klogs[i].cf_id, klogs[i].name);
++    return rc;
++}
++
++/* collect the families from an id on that a log has writes of and no name is left for */
++static int engine_lost_writes(tidesdb_manifest_t *manifest, const engine_mentions_t *logs,
++                              const uint64_t from, engine_mentions_t *lost)
++{
++    int rc = TDB_SUCCESS;
 +    for (int i = 0; i < logs->n && rc == TDB_SUCCESS; i++)
 +    {
 +        const uint64_t cf_id = logs->list[i].cf_id;
-+        if (!logs->list[i].writes || engine_cf_is_named(manifest, cf_id)) continue;
++        if (!logs->list[i].writes || cf_id < from || engine_cf_is_named(manifest, cf_id)) continue;
 +        if (tidesdb_manifest_replayed_drop(manifest, cf_id)) continue;
 +        rc = engine_add_lost(lost, cf_id, "a write-ahead log");
 +    }
++    return rc;
++}
++
++/* whether the logs mention a family from an id on, as 1 or 0, or a TDB_ERR code when one could not
++ * be read */
++static int engine_logs_reach(tidesdb_t *db, const uint64_t from)
++{
++    engine_mentions_t logs = {0};
++    const int rc = engine_log_mentions_roughly(db, &logs);
++    int found = 0;
++    for (int i = 0; i < logs.n; i++) found |= logs.list[i].cf_id >= from;
++    free(logs.list);
++    return rc == TDB_SUCCESS ? found : rc;
++}
++
++/* the families whose names are lost. a manifest that recovery rebuilds over names what is left of
++ * it. any other may still end early, at a block or in a torn one, and then it never handed out the
++ * ids of the families past its end. nothing is written to a family, and no table of it made, before
++ * the commit that names it has returned, so one of those ids on disk is a name that is gone. below
++ * them an id without a name was dropped, and a table without one is what a crash leaves of a flush
++ * or a merge */
++static int engine_find_lost(tidesdb_t *db, tidesdb_manifest_t *manifest, engine_mentions_t *lost)
++{
++    const int rebuilds =
++        tidesdb_manifest_self_healed(manifest) || tidesdb_manifest_is_blank(manifest);
++    const uint64_t from =
++        rebuilds ? 0 : atomic_load_explicit(&manifest->next_cf_id, memory_order_acquire);
++
++    engine_klog_t *klogs = NULL;
++    int aside = 0;
++    const int n = engine_list_klogs(db->db_path, &klogs, &aside);
++    int rc = n < 0 ? n : engine_lost_klogs(manifest, klogs, n, from, lost);
++    free(klogs);
++    /* that decides it, and a log that cannot be read is not to hide it */
++    if (rc != TDB_SUCCESS || lost->n > 0) return rc;
++
++    const int reach = rebuilds ? 1 : engine_logs_reach(db, from);
++    if (reach <= 0) return reach;
++    engine_mentions_t logs = {0};
++    rc = engine_log_mentions(db, &logs);
++    if (rc == TDB_SUCCESS) rc = engine_lost_writes(manifest, &logs, from, lost);
++    free(logs.list);
 +    return rc;
 +}
 +
@@ -387,30 +439,17 @@ index 16a498e..db407f7 100644
 +                      manifest_path);
 +        return TDB_ERR_IO;
 +    }
-+
-+    /* the three states recovery rebuilds over. a tail is one only when a log outruns it */
-+    int rebuilds = tidesdb_manifest_self_healed(manifest) || tidesdb_manifest_is_blank(manifest);
-+    int rc = TDB_SUCCESS, n = 0, aside = 0;
-+    engine_klog_t *klogs = NULL;
-+    engine_mentions_t logs = {0}, lost = {0};
-+    if (rebuilds || tidesdb_manifest_tail_framed(manifest))
-+    {
-+        n = engine_list_klogs(db->db_path, &klogs, &aside);
-+        rc = n < 0 ? n : engine_log_mentions(db, &logs);
-+        if (rc == TDB_SUCCESS && !rebuilds) rebuilds = engine_outruns_manifest(manifest, &logs);
-+        if (rc == TDB_SUCCESS && rebuilds) rc = engine_lost_names(manifest, klogs, n, &logs, &lost);
-+    }
++    engine_mentions_t lost = {0};
++    int rc = engine_find_lost(db, manifest, &lost);
 +    if (rc == TDB_SUCCESS && lost.n > 0)
 +    {
 +        TDB_DEBUG_LOG(TDB_LOG_ERROR,
-+                      "%s is not opened: its manifest is damaged, empty or missing and does not "
-+                      "name %d families that have data. no file was changed, and none may be "
-+                      "removed: the tables and logs hold the data",
++                      "%s is not opened: its manifest is damaged, cut short, empty or missing and "
++                      "does not name at least %d families that have data. no file was changed, and "
++                      "none may be removed: the tables and logs hold the data",
 +                      db->db_path, lost.n);
 +        rc = TDB_ERR_NAMES_LOST;
 +    }
-+    free(klogs);
-+    free(logs.list);
 +    free(lost.list);
 +    tidesdb_manifest_close(manifest);
 +    return rc;
@@ -419,6 +458,25 @@ index 16a498e..db407f7 100644
  static int engine_resolve_duplicate_names(tidesdb_t *db, const tidesdb_manifest_cf_t *cfs, int n,
                                            int *skip);
  
+@@ -1403,6 +1534,18 @@ static int engine_log_mentions(tidesdb_t *db, engine_mentions_t *out)
+     return rc;
+ }
+ 
++static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out)
++{
++    engine_wal_gen_t *gens = NULL;
++    const int n = engine_scan_wal_generations(db->db_path, &gens);
++    if (n < 0) return TDB_ERR_IO;
++    engine_log_scan_t scan = {.out = out, .stage = tdb_prepare_stage_create()};
++    const int rc = scan.stage ? engine_scan_logs(db, gens, n, &scan, NULL) : TDB_ERR_MEMORY;
++    tdb_prepare_stage_free(scan.stage);
++    free(gens);
++    return rc;
++}
++
+ /* the index of the first record sharing cfs[i]'s name, i itself when it is the first */
+ static int engine_first_of_name(const tidesdb_manifest_cf_t *cfs, const int i)
+ {
 diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
 index cb7bac2..c169cf7 100644
 --- a/src/manifest/manifest.h
@@ -660,7 +718,7 @@ index 8ba281a..4d79277 100644
      for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++)
      {
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 9baad51..2699616 100644
+index 9baad51..9bdd58d 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -116,11 +116,15 @@ static int tests_failed = 0;
@@ -679,7 +737,43 @@ index 9baad51..2699616 100644
      return cfg;
  }
  
-@@ -6203,6 +6207,447 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
+@@ -4442,6 +4446,10 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+ static char engine_failing_open[ENGINE_TEST_PATH_MAX];
+ static _Atomic(int) engine_failing_opens = 0;
+ 
++/* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
++static _Atomic(int) engine_flip_at_open = 0;
++static off_t engine_flip_offset = 0;
++
+ /* the call that changes a file or the directory at which this process is killed, counted down to
+  * it; 0 for none. with engine_kill_torn a write there is made as far as its middle first */
+ static _Atomic(int) engine_kill_at = 0;
+@@ -4467,6 +4475,16 @@ int open(const char *path, int flags, ...)
+     const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
+     va_end(args);
+     if ((flags & O_CREAT) && access(path, F_OK) != 0) engine_mutation();
++    if (atomic_load(&engine_flip_at_open) > 0 && strcmp(path, ENGINE_TEST_MANIFEST_PATH) == 0 &&
++        atomic_fetch_sub(&engine_flip_at_open, 1) == 1)
++    {
++        unsigned char byte = 0;
++        const int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDWR, 0);
++        (void)!syscall(SYS_pread64, fd, &byte, 1, engine_flip_offset);
++        byte ^= ENGINE_TEST_MASK;
++        (void)!syscall(SYS_pwrite64, fd, &byte, 1, engine_flip_offset);
++        (void)syscall(SYS_close, fd);
++    }
+     const size_t len = strlen(path), tail = strlen(engine_failing_open);
+     if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
+         strcmp(path + len - tail, engine_failing_open) == 0)
+@@ -5633,6 +5651,7 @@ static int engine_crash_round(char *db_path, const int sync_mode, const int nth,
+ 
+     tidesdb_t *db = NULL;
+     tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.refuse_unnamed_rebuild = 1; /* nor does anything a crash leaves look like a lost name */
+     const int rc = tidesdb_open(&cfg, &db);
+     const int healed = rc == TDB_SUCCESS ? tidesdb_manifest_self_healed(db->manifest) : -1;
+     if (healed != 0)
+@@ -6203,6 +6222,672 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
  #endif
  }
  
@@ -887,6 +981,234 @@ index 9baad51..2699616 100644
 +#endif
 +}
 +
++#ifdef __linux__
++#define ENGINE_TEST_CUT_FAMILIES 4
++#define ENGINE_TEST_CUT_FORMS    4 /* at a block, inside one, zeroed, and a zeroed block alone */
++#define ENGINE_TEST_CUT_INSIDE   10
++
++static const char *const engine_cut_names[ENGINE_TEST_CUT_FAMILIES] = {"meta", "sub", "score",
++                                                                       "late"};
++
++/* families with a key each, in tables after a clean close or in a log after a kill. the last has
++ * nothing when empty is set */
++static void engine_make_cut_database(char *db_path, const int logged, const int empty)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    fflush(NULL);
++    const pid_t pid = fork();
++    ASSERT_TRUE(pid >= 0);
++    if (pid == 0)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = TDB_SYNC_FULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        for (int i = 0; i < ENGINE_TEST_CUT_FAMILIES; i++)
++            ASSERT_EQ(tidesdb_create_column_family(db, engine_cut_names[i], &cc), TDB_SUCCESS);
++        for (int i = 0; i < ENGINE_TEST_CUT_FAMILIES - empty; i++)
++            engine_put_value(db, tidesdb_get_column_family(db, engine_cut_names[i]), "k",
++                             engine_cut_names[i]);
++        if (!logged) ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++        _exit(0);
++    }
++    int status = 0;
++    ASSERT_EQ(waitpid(pid, &status, 0), pid);
++    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++}
++
++/* the manifest with its first blocks kept and the rest gone, one way or another */
++static void engine_cut_manifest(const engine_manifest_image_t *whole, const int kept,
++                                const int form)
++{
++    engine_manifest_image_t log = *whole;
++    size_t len = log.at[kept];
++    if (form == 1) len += ENGINE_TEST_CUT_INSIDE;
++    if (form >= 2)
++    {
++        len = form == 2 ? log.len : log.at[kept + 1];
++        memset(log.bytes + log.at[kept], 0, len - log.at[kept]);
++    }
++    engine_manifest_write(log.bytes, len);
++}
++#endif
++
++/* a manifest that ends early holds no damage, and the families past its end are in no block. their
++ * ids say so: one is handed out by a commit that names the family, so a table or a write of an id
++ * the rest of the manifest never handed out is data of a family it lost */
++void test_engine_lost_names_past_the_end_of_the_manifest_refuse_the_open(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int logged = 0; logged < 2; logged++)
++        for (int kept = 0; kept <= ENGINE_TEST_CUT_FAMILIES; kept++)
++            for (int form = 0; form < ENGINE_TEST_CUT_FORMS; form++)
++            {
++                engine_make_cut_database(db_path, logged, 0);
++                engine_manifest_image_t whole;
++                engine_manifest_read(&whole);
++                ASSERT_TRUE(whole.blocks >= ENGINE_TEST_CUT_FAMILIES);
++                if (kept == whole.blocks) continue;
++                engine_cut_manifest(&whole, kept, form);
++                char what[64];
++                snprintf(what, sizeof(what), "logged %d, %d blocks kept, form %d", logged, kept,
++                         form);
++                if (kept < ENGINE_TEST_CUT_FAMILIES)
++                {
++                    engine_require_refused(db_path, TDB_ERR_NAMES_LOST, NULL, what);
++                    engine_manifest_write(whole.bytes, whole.len);
++                }
++                engine_refuse_unnamed = 1;
++                tidesdb_t *db = NULL;
++                tidesdb_config_t cfg = engine_test_config(db_path);
++                const int rc = tidesdb_open(&cfg, &db);
++                if (rc != TDB_SUCCESS) fprintf(stderr, "%s: rc=%d\n", what, rc);
++                ASSERT_EQ(rc, TDB_SUCCESS);
++                for (int i = 0; i < ENGINE_TEST_CUT_FAMILIES; i++)
++                {
++                    tidesdb_column_family_t *cf =
++                        tidesdb_get_column_family(db, engine_cut_names[i]);
++                    ASSERT_TRUE(cf != NULL);
++                    /* the block past the names commits the tables, and is not this test's */
++                    if (kept < ENGINE_TEST_CUT_FAMILIES || logged)
++                        engine_assert_committed(db, cf, "k", engine_cut_names[i]);
++                }
++                ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++                engine_refuse_unnamed = 0;
++            }
++
++    /* a family past the end that has nothing is no loss, and neither is a family that was dropped
++     * and is the last one, its key log still there and its writes still in a log */
++    for (int logged = 0; logged < 2; logged++)
++    {
++        engine_make_cut_database(db_path, logged, 1);
++        engine_manifest_image_t whole;
++        engine_manifest_read(&whole);
++        if (logged) engine_cut_manifest(&whole, ENGINE_TEST_CUT_FAMILIES - 1, 0);
++        engine_refuse_unnamed = 1;
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        engine_assert_committed(db, tidesdb_get_column_family(db, "meta"), "k", "meta");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_refuse_unnamed = 0;
++
++        engine_make_cut_database(db_path, logged, 0);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(ENGINE_TEST_MANIFEST_PATH);
++        ASSERT_TRUE(m != NULL);
++        ASSERT_EQ(tidesdb_manifest_drop_cf(m, ENGINE_TEST_CUT_FAMILIES - 1), 0);
++        ASSERT_EQ(tidesdb_manifest_commit(m, ENGINE_TEST_MANIFEST_PATH, 1), 0);
++        tidesdb_manifest_close(m);
++        engine_refuse_unnamed = 1;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_TRUE(tidesdb_get_column_family(db, "late") == NULL);
++        engine_assert_committed(db, tidesdb_get_column_family(db, "meta"), "k", "meta");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_refuse_unnamed = 0;
++    }
++
++    /* one dropped before a snapshot is in no block either, and its id is below the ones the
++     * snapshot says were handed out. its writes are still in the log, and a read of a key past them
++     * is none */
++    engine_make_cut_database(db_path, 1, 0);
++    ASSERT_EQ(remove(ENGINE_TEST_MANIFEST_PATH), 0);
++    tidesdb_manifest_t *snapshot = tidesdb_manifest_open(ENGINE_TEST_MANIFEST_PATH);
++    ASSERT_TRUE(snapshot != NULL);
++    for (int i = 0; i < ENGINE_TEST_CUT_FAMILIES - 1; i++)
++    {
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        snprintf(cc.name, sizeof(cc.name), "%s", engine_cut_names[i]);
++        uint8_t *blob = NULL;
++        size_t len = 0;
++        ASSERT_EQ(cf_config_serialize(&cc, &blob, &len), 0);
++        ASSERT_EQ(tidesdb_manifest_add_cf(snapshot, (uint64_t)i, cc.name, blob, len), 0);
++        free(blob);
++    }
++    tidesdb_manifest_update_next_cf_id(snapshot, ENGINE_TEST_CUT_FAMILIES);
++    ASSERT_EQ(tidesdb_manifest_commit(snapshot, ENGINE_TEST_MANIFEST_PATH, 1), 0);
++    tidesdb_manifest_close(snapshot);
++    engine_forge_record(TDB_WAL_KIND_PREPARE_READS, (const uint8_t *)"x1", 2, 40, 5001, 1);
++    engine_refuse_unnamed = 1;
++    tidesdb_t *kept = NULL;
++    tidesdb_config_t kept_cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&kept_cfg, &kept), TDB_SUCCESS);
++    engine_assert_committed(kept, tidesdb_get_column_family(kept, "meta"), "k", "meta");
++    ASSERT_EQ(tidesdb_close(kept), TDB_SUCCESS);
++    engine_refuse_unnamed = 0;
++
++    /* a table no manifest named, of a family the manifest knows, is what a crash leaves of a flush
++     * or a merge. of an id never handed out it is not */
++    for (int id = 0; id < 2; id++)
++    {
++        engine_make_cut_database(db_path, 0, 0);
++        char path[ENGINE_TEST_PATH_MAX];
++        snprintf(path, sizeof(path), "%s%s%012d.%012d.klog", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                 id * ENGINE_TEST_CUT_FAMILIES, 900);
++        FILE *f = fopen(path, "wb");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fclose(f), 0);
++        if (id) engine_require_refused(db_path, TDB_ERR_NAMES_LOST, NULL, "an id never handed out");
++        if (id) continue;
++        engine_refuse_unnamed = 1;
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_refuse_unnamed = 0;
++        struct stat st;
++        ASSERT_NE(stat(path, &st), 0);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a log that cannot be read does not hide a name that a key log says is lost */
++void test_engine_lost_names_are_told_without_the_logs(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int damage = 0; damage < 3; damage++)
++    {
++        engine_make_log_database(db_path, &engine_log_shapes[1]);
++        engine_damage_names(damage);
++        snprintf(engine_failing_open, sizeof(engine_failing_open), "%s", ".log");
++        atomic_store(&engine_failing_opens, 100);
++        engine_require_refused(db_path, TDB_ERR_NAMES_LOST, NULL, "a log that does not open");
++        atomic_store(&engine_failing_opens, 0);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a manifest that is damaged only once it was looked at has got past the refusal. the rebuild does
++ * not name a family for its id then either, and the next open refuses as it would have */
++void test_engine_a_rebuild_past_the_look_names_no_family(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_make_cut_database(db_path, 0, 0);
++    engine_manifest_image_t whole, after;
++    engine_manifest_read(&whole);
++    engine_flip_offset =
++        (off_t)whole.at[ENGINE_TEST_CUT_FAMILIES - 1] + BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++    atomic_store(&engine_flip_at_open, 2);
++    engine_refuse_unnamed = 1;
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    const int rc = tidesdb_open(&cfg, &db);
++    engine_refuse_unnamed = 0;
++    ASSERT_EQ(atomic_load(&engine_flip_at_open), 0);
++    if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(rc, TDB_ERR_IO); /* the lost names code says that nothing was changed */
++    after.len = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after.bytes, sizeof(after.bytes));
++    whole.bytes[engine_flip_offset] ^= ENGINE_TEST_MASK;
++    ASSERT_EQ(after.len, whole.len);
++    ASSERT_EQ(memcmp(after.bytes, whole.bytes, whole.len), 0);
++    engine_require_refused(db_path, TDB_ERR_NAMES_LOST, NULL, "the open after it");
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
 +/* no file is created or changed on the way: a process killed at the first call that would change
 + * anything is not killed */
 +void test_engine_a_refused_open_makes_no_call_that_changes_a_file(void)
@@ -1029,16 +1351,12 @@ index 9baad51..2699616 100644
 +    engine_damage_manifest_block(engine_manifest_block_naming(&image, "kv") + 1);
 +    engine_require_kv_kept(db_path, "t", "table", "no writes");
 +
-+    /* a torn last block, its end whole, whose family nothing was written to, beside a file no
-+     * manifest named */
++    /* a torn last block, its end whole, whose family nothing was written to */
 +    const engine_log_shape_t last = {1, 0, 0, 0, 0};
 +    engine_make_log_database(db_path, &last);
 +    engine_manifest_read(&image);
 +    image.bytes[image.at[image.blocks - 1] + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^= ENGINE_TEST_MASK;
 +    engine_manifest_write(image.bytes, image.len);
-+    FILE *stray = fopen(ENGINE_TEST_DB_DIR PATH_SEPARATOR "000000000040.000000000007.klog", "wb");
-+    ASSERT_TRUE(stray != NULL);
-+    ASSERT_EQ(fclose(stray), 0);
 +    engine_require_kv_kept(db_path, "t", "table", "a last block that named nothing written to");
 +
 +    /* a file set aside before carries a family's id, and has not been served since */
@@ -1088,23 +1406,23 @@ index 9baad51..2699616 100644
 +    char db_path[] = ENGINE_TEST_DB_DIR;
 +    for (int damage = 0; damage < ENGINE_TEST_LOG_DAMAGES; damage++)
 +    {
-+        engine_make_log_database(db_path, &engine_log_shapes[1]);
++        engine_make_log_database(db_path, &engine_log_shapes[3]);
 +        engine_forge_record(TDB_WAL_KIND_WRITE_BATCH, NULL, 0, UINT32_MAX, 5000, 1);
 +        engine_damage_names(damage);
 +        engine_leave_temp();
 +        engine_require_refused(db_path, TDB_ERR_CORRUPTION, NULL, "a forged id");
 +    }
-+    /* a manifest, a log and a directory that cannot be read */
-+    static const char *const unreadable[] = {"MANIFEST", ".log", ""};
-+    for (int i = 0; i < 3; i++)
++    /* a manifest, a log and a directory that cannot be read, and a log beside a whole manifest */
++    static const char *const unreadable[] = {"MANIFEST", ".log", "", ".log"};
++    for (int i = 0; i < 4; i++)
 +    {
-+        engine_make_log_database(db_path, &engine_log_shapes[1]);
-+        if (i > 0) engine_damage_names(1);
++        engine_make_log_database(db_path, &engine_log_shapes[3]);
++        if (i == 1 || i == 2) engine_damage_names(1);
 +        engine_leave_temp();
 +        static engine_dir_image_t before, after;
 +        engine_dir_read(&before);
 +        snprintf(engine_failing_open, sizeof(engine_failing_open), "%s", unreadable[i]);
-+        atomic_store(&engine_failing_opens, i < 2 ? 1 : 0);
++        atomic_store(&engine_failing_opens, i != 2);
 +        atomic_store(&engine_failing_opendir, i == 2);
 +        tidesdb_t *db = NULL;
 +        engine_refuse_unnamed = 1;
@@ -1118,7 +1436,8 @@ index 9baad51..2699616 100644
 +        ASSERT_EQ(engine_dir_changes(&before, &after, NULL, unreadable[i]), 0);
 +        engine_dir_free(&before);
 +        engine_dir_free(&after);
-+        engine_require_log_families(db_path, &engine_log_shapes[1], i ? 1 : 3, "readable again");
++        engine_require_log_families(db_path, &engine_log_shapes[3], i == 1 || i == 2 ? 1 : 3,
++                                    "readable again");
 +    }
 +    (void)remove_directory(ENGINE_TEST_DB_DIR);
 +#endif
@@ -1127,13 +1446,16 @@ index 9baad51..2699616 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -10710,6 +11155,13 @@ int main(int argc, char **argv)
+@@ -10710,6 +11395,16 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_an_empty_manifest_is_only_believed_without_tables, tests_passed);
      RUN_TEST(test_engine_zeroes_after_the_manifest_lose_nothing, tests_passed);
      RUN_TEST(test_engine_a_heal_hands_out_no_implausible_id, tests_passed);
 +    RUN_TEST(test_engine_lost_names_refuse_the_open_and_change_nothing, tests_passed);
 +    RUN_TEST(test_engine_lost_names_are_found_at_every_byte_of_a_block, tests_passed);
 +    RUN_TEST(test_engine_lost_names_in_the_last_block_refuse_the_open, tests_passed);
++    RUN_TEST(test_engine_lost_names_past_the_end_of_the_manifest_refuse_the_open, tests_passed);
++    RUN_TEST(test_engine_lost_names_are_told_without_the_logs, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_past_the_look_names_no_family, tests_passed);
 +    RUN_TEST(test_engine_a_refused_open_makes_no_call_that_changes_a_file, tests_passed);
 +    RUN_TEST(test_engine_names_that_are_not_lost_refuse_nothing, tests_passed);
 +    RUN_TEST(test_engine_a_broken_table_of_a_lost_family_refuses_the_open, tests_passed);

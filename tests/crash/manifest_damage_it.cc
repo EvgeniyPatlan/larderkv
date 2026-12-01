@@ -213,8 +213,9 @@ void ExpectRefused(const std::string& dir, const std::string& when, int starts =
     EXPECT_EQ(srv.Wait(), 2) << when;
     const std::string log = srv.Stderr();
     EXPECT_NE(log.find("cannot start: "), std::string::npos) << when << "\n" << log;
-    EXPECT_NE(log.find("the MANIFEST is damaged, empty or missing"), std::string::npos) << when << "\n"
-                                                                                        << log;
+    EXPECT_NE(log.find("the MANIFEST is damaged, cut short, empty or missing"), std::string::npos)
+        << when << "\n"
+        << log;
     EXPECT_NE(log.find("Nothing was changed"), std::string::npos) << when;
     EXPECT_NE(log.find("kept in " + dir), std::string::npos) << when;
     ExpectUnchanged(before, dir, when);
@@ -274,6 +275,21 @@ void RunLostNames(Held held) {
     ExpectRefused(dir.str(), "block " + std::to_string(b));
     FlipByte(manifest, blocks[b].at + kBlockHeader);
   }
+  // a log that ends early, at a block, inside one, or in zeroes, holds no damage to find
+  const auto write = [&manifest](const std::string& bytes) {
+    std::ofstream(manifest, std::ios::binary) << bytes;
+  };
+  for (size_t b = 0; b < kColumnFamilyCount; ++b) {
+    const std::string kept = log.substr(0, blocks[b].at);
+    const std::string when = std::to_string(b) + " blocks kept, ";
+    write(kept);
+    ExpectRefused(dir.str(), when + "cut");
+    write(log.substr(0, blocks[b].at + kBlockHeader + 2));
+    ExpectRefused(dir.str(), when + "cut inside the next");
+    write(kept + std::string(log.size() - kept.size(), '\0'));
+    ExpectRefused(dir.str(), when + "the rest zeroed");
+  }
+  write(log);
   FlipByte(manifest, 1);
   ExpectRefused(dir.str(), "header");
   FlipByte(manifest, 1);

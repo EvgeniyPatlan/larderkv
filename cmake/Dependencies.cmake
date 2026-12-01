@@ -118,9 +118,8 @@ set(TIDESDB_PATCHES
   # part of the manifest dropped them; a key log the rebuild cannot use is renamed so that no open sweeps it
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-selfheal-until-rebuilt.patch"
   # an open option (refuse_unnamed_rebuild) that fails an open before it changes a file, the creation of a missing
-  # LOCK apart, when the rebuild over a damaged, empty or missing manifest would name a family with a key log or
-  # logged writes for its id; a damaged last block is covered only where the patch above heals it. and wording of
-  # the rebuild's messages and docs
+  # LOCK apart, when a family with a key log or logged writes is not named: any over a damaged, empty or missing
+  # manifest, one whose id it never handed out over a manifest that ends early. and wording of messages and docs
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-refuse-unnamed-rebuild.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
