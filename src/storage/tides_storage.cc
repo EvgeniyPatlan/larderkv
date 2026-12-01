@@ -474,9 +474,9 @@ size_t QueueBudget(size_t requested, size_t memtable_size) {
 Status LostNames(const std::string& path) {
   return Status::Corruption(
       "open " + path +
-      ": the MANIFEST is damaged, cut short, empty or missing and has lost the names of column families that "
-      "hold data, so keys would be missing. Nothing was changed: the data files (*.klog, *.log, *.vlog) are "
-      "kept in " +
+      ": the MANIFEST is damaged, cut short, empty or missing, or a data file it never named was put beside "
+      "it, and it does not name column families that hold data, so keys would be missing. Nothing was "
+      "changed: the data files (*.klog, *.log, *.vlog) are kept in " +
       path +
       ". Do not delete or replace the MANIFEST, do not copy another directory over this one, and do not "
       "start an older version on it. Start on a copy of the whole data directory made while the server was "
@@ -506,9 +506,8 @@ void ReportUnnamedFamilies(tidesdb_t* db, const std::string& path) {
   if (unnamed.empty()) return;
   spdlog::error(
       "{} was rebuilt from a damaged MANIFEST by an older version: {} may hold keys that are not served. "
-      "They "
-      "are kept; to serve them, start on a copy of the whole data directory made before that, or on an empty "
-      "directory with a full sync from a node that has them (docs/tutorial.md, Durability)",
+      "They are kept; to serve them, start on a copy of the whole data directory made before that, or on an "
+      "empty directory with a full sync from a node that has them (docs/tutorial.md, Durability)",
       path, unnamed);
 }
 
