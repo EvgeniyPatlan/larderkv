@@ -374,6 +374,15 @@ What follows from this layout:
 
 Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup.
 
+**When the `MANIFEST` has lost a column family's name, LarderKV refuses to start.** `<dir>/db/MANIFEST` names the column families and the tables that belong to them. If it is damaged, empty or missing, TidesDB rebuilds it from the data files. A data file carries only its family's number, though, so a name that was in the damaged part is gone, and LarderKV would serve an empty family in place of the one that holds the keys. The server exits with code 2 and writes to standard error that the `MANIFEST` is damaged, which family numbers have no name, and where the data is.
+
+- Nothing is changed by such a start, and every later one, under a supervisor too, refuses the same way. A `LOCK` file is created if there was none, and a `logfile` set inside the data directory is still written to. The keys stay in the data files (`*.klog`, `*.log`, `*.vlog`).
+- **Do not delete `MANIFEST` to get past it**, do not copy another directory over this one, and do not start an older version on it. An older version starts, with the keys out of reach, and either replaces the damaged `MANIFEST` or removes the data files.
+- **Do not put a `MANIFEST` from a backup beside these files.** It does not name the tables written since, and the next start removes every table it does not name. Only an undamaged copy of this same `MANIFEST`, as it was when the server last stopped, can go back.
+- Restore a whole backup, or do a full sync from another node, into an empty directory. Keep the refused one until that is done.
+- Damage that takes no such name does not stop the start: the rest of the `MANIFEST` is rebuilt. A family with no data has nothing to lose and is created anew. An empty directory starts as a new one.
+- A directory that an older version already rebuilt starts, because its `MANIFEST` is whole again. LarderKV then writes an error at every start that names the families called `cf_` and a number: they may hold keys that are not served. Nothing deletes them.
+
 ### Expiry
 
 A key past its TTL is never returned: a read checks the TTL and treats an expired key as missing. A background reaper scans the `expire` column family in time order and deletes expired keys, so they don't take disk space forever.
@@ -509,7 +518,7 @@ For cluster mode, use your client's cluster mode, such as `redis.RedisCluster` o
 |---|---|
 | `Could not connect to Redis at 127.0.0.1:6379` | redis-cli uses port 6379 by default. Add `-p 6666`. |
 | The server exits with code 3 | The port is already in use. Choose another with `--port`. |
-| The server exits with code 2 | The data directory cannot be opened. It may be held by another server or not be writable. |
+| The server exits with code 2 | The data directory cannot be opened. It may be held by another server or not be writable, or its `MANIFEST` may be damaged (see [Durability](#durability)). |
 | `READONLY You can't write against a read only replica.` | You are writing to a replica. Write to the master, or promote it with `REPLICAOF NO ONE`. |
 | `MOVED <slot> <host:port>` | In cluster mode the key lives on another node. Use `redis-cli -c` or a cluster-aware client. |
 | `CROSSSLOT Keys in request don't hash to the same slot` | A multi-key command spans slots. Put a common `{hash tag}` in the keys. |
