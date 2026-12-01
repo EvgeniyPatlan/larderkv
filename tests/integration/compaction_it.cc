@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <random>
 #include <regex>
 #include <string>
 #include <thread>
@@ -117,6 +120,90 @@ std::string InfoStr(RespClient& c, const std::string& field) {
   if (at == std::string::npos) return "";
   const size_t end = info.find("\r\n", at);
   return info.substr(at + field.size() + 1, end - at - field.size() - 1);
+}
+
+// Levels of the meta CF that hold tables ("L1=0/0,L2=1/..."), as their highest number.
+int DeepestMetaLevel(RespClient& c) {
+  const std::string levels = InfoStr(c, "cf_meta_levels");
+  int deepest = 0;
+  const std::regex level("L(\\d+)=(\\d+)/");
+  for (std::sregex_iterator it(levels.begin(), levels.end(), level), end; it != end; ++it) {
+    if ((*it)[2] != "0") deepest = std::max(deepest, std::stoi((*it)[1]));
+  }
+  return deepest;
+}
+
+// Pipelined SETs of `prefix`<i> for i in [from, to), 400 bytes that do not compress.
+void FillLarge(RespClient& c, const std::string& prefix, int from, int to) {
+  constexpr int kBatch = 500;
+  std::mt19937_64 rng(static_cast<uint64_t>(from) + 1);
+  for (int i = from; i < to; i += kBatch) {
+    std::string batch;
+    const int end = std::min(i + kBatch, to);
+    for (int j = i; j < end; ++j) {
+      std::string value(400, '\0');
+      for (char& ch : value) ch = static_cast<char>(rng());
+      batch += EncodeCommand({"SET", prefix + std::to_string(j), value});
+    }
+    ASSERT_TRUE(c.SendRaw(batch));
+    for (int j = i; j < end; ++j) {
+      auto reply = c.Read();
+      ASSERT_TRUE(reply.has_value()) << "no reply to SET";
+      ASSERT_EQ(reply->str, "OK");
+    }
+  }
+}
+
+// How many of every 50th key of the flushed db answer, and its DBSIZE: both 0.
+void ExpectFlushed(RespClient& c, int keys, const std::string& when) {
+  EXPECT_EQ(c.Command({"SELECT", "1"}).str, "OK");
+  std::vector<std::string> exists = {"EXISTS"};
+  for (int i = 0; i < keys; i += 50) exists.push_back("k" + std::to_string(i));
+  EXPECT_EQ(c.Command(exists).integer, 0) << when;
+  EXPECT_EQ(c.Command({"DBSIZE"}).integer, 0) << when;
+  EXPECT_EQ(c.Command({"SELECT", "0"}).str, "OK");
+}
+
+// A merge into a level above the deepest, divided over the default compaction threads, has to hand
+// FLUSHDB's range delete on: the deepest level still holds the keys it deleted.
+TEST(CompactionIT, FlushedDbStaysEmptyThroughSplitMerges) {
+  constexpr int kMaxKeys = 80000;
+  constexpr int kStep = 10000;
+  constexpr int kRounds = 6;
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--memtable-size", "1mb"}});
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  int keys = 0;
+  while (keys < kMaxKeys && (keys < 2 * kStep || DeepestMetaLevel(*c) < 3)) {
+    for (const char* db : {"1", "2"}) {
+      ASSERT_EQ(c->Command({"SELECT", db}).str, "OK");
+      FillLarge(*c, "k", keys, keys + kStep);
+    }
+    keys += kStep;
+  }
+  // The fill can end ahead of the merge into L3, which then follows on its own.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (DeepestMetaLevel(*c) < 3 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_GE(DeepestMetaLevel(*c), 3) << InfoStr(*c, "cf_meta_levels");
+  EXPECT_EQ(c->Command({"SELECT", "1"}).str, "OK");
+  ASSERT_EQ(c->Command({"DBSIZE"}).integer, keys);
+
+  ASSERT_EQ(c->Command({"FLUSHDB"}).str, "OK");
+  for (int round = 0; round < kRounds; ++round) {
+    EXPECT_EQ(c->Command({"SELECT", "0"}).str, "OK");
+    FillLarge(*c, "other", round * 3000, (round + 1) * 3000);
+    ExpectFlushed(*c, keys, "round " + std::to_string(round) + " " + InfoStr(*c, "cf_meta_levels"));
+    if (HasFailure()) return;
+  }
+  EXPECT_EQ(c->Command({"SELECT", "2"}).str, "OK");
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, keys);
+
+  s.Restart();
+  c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  ExpectFlushed(*c, keys, "after a restart");
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kRounds * 3000);
 }
 
 TEST(CompactionIT, InfoReportsCompactionBytes) {

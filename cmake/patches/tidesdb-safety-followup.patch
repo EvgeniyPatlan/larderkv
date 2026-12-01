@@ -1,0 +1,587 @@
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 4c1933e..353d295 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -350,7 +350,8 @@ static uint64_t engine_sstable_min_seq(sstable_t *sst)
+  * answer to what is wrong with one that will not open is in its bytes, and only in bytes that were
+  * read. returns TDB_SUCCESS, TDB_ERR_CORRUPTION when they are not a table's -- a build that was cut
+  * short, or damage -- TDB_ERR_MEMORY, or TDB_ERR_IO when the file could not be opened or read or
+- * this build cannot read it, so that it may well be whole */
++ * this build cannot read it, so that it may well be whole, or when it is a table and the damage is
++ * in its range deletes */
+ static int engine_rebuild_open(tidesdb_t *db, const char *cf_name,
+                                const tidesdb_manifest_entry_t *entry, sstable_t **out)
+ {
+@@ -377,20 +378,14 @@ static int engine_rebuild_open(tidesdb_t *db, const char *cf_name,
+         TDB_DEBUG_LOG(entry->level > 0 ? TDB_LOG_ERROR : TDB_LOG_WARN,
+                       "rebuild cannot use %s, its bytes are not a whole table", path);
+     else
+-    {
+-        /* one named below L1 is raised and the rebuild goes on, where any other ends it */
+-        const int raised = rc == TDB_ERR_IO && entry->level > LEVEL_SET_L1;
+-        TDB_DEBUG_LOG(raised ? TDB_LOG_WARN : TDB_LOG_ERROR,
+-                      "rebuild could not open or read %s (%s)%s", path,
+-                      errno ? strerror(errno) : "no cause was given",
+-                      raised ? ", taken for the newest of its family" : "");
+-    }
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "rebuild could not open or read %s (%s)", path,
++                      errno ? strerror(errno) : "no cause was given");
+     return rc;
+ }
+ 
+ /* a table the catalogue names, held open while its family is weighed
+  * @param e the entry
+- * @param sst the table, or NULL when it could not be opened, so nothing is known of it
++ * @param sst the table
+  */
+ typedef struct
+ {
+@@ -407,12 +402,10 @@ static void engine_close_named(engine_named_t *named, const int n)
+ }
+ 
+ /* open every table the catalogue names for a family, so one answer about each serves everything
+- * asked of it. one that could not be read is taken for the newest when it sits below L1. at L1 it
+- * could be neither placed nor weighed against, so the rebuild stops instead. it stops over one
+- * whose bytes are damaged too, at any level: an open serves no family without a table the
+- * catalogue names, so a commit that went on naming it would make every open fail, the ones after
+- * the file was moved out of the way included. returns how many, with out owned by the caller, or a
+- * TDB_ERR code */
++ * asked of it. one that will not open stops the rebuild, at any level and whatever the cause: an
++ * open serves no family without a table the catalogue names, so a commit that went on naming it
++ * would make every open fail, the ones after the file was moved out of the way included. returns
++ * how many, with out owned by the caller, or a TDB_ERR code */
+ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf_name,
+                              engine_named_t **out)
+ {
+@@ -433,7 +426,6 @@ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf
+     {
+         named[i].e = entries[i];
+         rc = engine_rebuild_open(db, cf_name, &entries[i], &named[i].sst);
+-        if (rc == TDB_ERR_IO && entries[i].level > LEVEL_SET_L1) rc = TDB_SUCCESS;
+         if (rc == TDB_ERR_CORRUPTION) rc = TDB_ERR_IO; /* as an open under a whole manifest fails */
+     }
+     free(entries);
+@@ -454,7 +446,6 @@ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf
+  * tail an open leaves behind it makes the file larger and the table no other */
+ static int engine_named_replaced(const engine_named_t *named)
+ {
+-    if (!named->sst) return 0;
+     const uint64_t keys = named->sst->distinct_key_count;
+     return named->sst->klog_end != named->e.size_bytes || named->e.num_entries < keys ||
+            (named->e.birth_level > ENGINE_REBUILD_LEVEL && named->e.num_entries != keys);
+@@ -547,20 +538,19 @@ static int engine_ranges_meet(const sstable_t *a, const sstable_t *b)
+            tdb_key_cmp(b->min_key, b->min_key_size, a->max_key, a->max_key_size) <= 0;
+ }
+ 
+-/* whether a named table below L1 cannot be left there. nothing is known of one that did not open,
+- * so it is taken for the newest. one as new as anything adopted may be newer for a key they share.
+- * and one that meets a table beside it, or is newer than one above it over the same keys, is not
+- * the table that was placed there, whatever its size says -- levels below L1 divide their keys, and
+- * a level holds nothing older than what its keys have deeper */
++/* whether a named table below L1 cannot be left there. one as new as anything adopted may be newer
++ * for a key they share. and one that meets a table beside it, or is newer than one above it over
++ * the same keys, is not the table that was placed there, whatever its size says -- levels below L1
++ * divide their keys, and a level holds nothing older than what its keys have deeper */
+ static int engine_must_rise(const engine_named_t *named, const int n, const int i,
+                             const uint64_t min_seq)
+ {
+     const engine_named_t *t = &named[i];
+     if (t->e.level <= ENGINE_REBUILD_LEVEL) return 0;
+-    if (!t->sst || t->sst->newest_seq >= min_seq) return 1;
++    if (t->sst->newest_seq >= min_seq) return 1;
+     for (int j = 0; j < n; j++)
+     {
+-        if (j == i || !named[j].sst || named[j].e.level > t->e.level) continue;
++        if (j == i || named[j].e.level > t->e.level) continue;
+         if (named[j].e.level < t->e.level && named[j].sst->max_seq >= t->sst->newest_seq) continue;
+         if (engine_ranges_meet(t->sst, named[j].sst)) return 1;
+     }
+@@ -805,8 +795,9 @@ static int engine_set_unnamed_aside(const tidesdb_t *db, const engine_klog_t *kl
+  * @param out_max_id receives the highest id a key log on disk carried, 0 for none. an entry dropped
+  *                   because its file is gone no longer holds the id sequence above it
+  * @return TDB_SUCCESS, TDB_ERR_MEMORY when the catalogue could not be changed, TDB_ERR_IO when a
+- *         table or a log could not be read or the catalogue written back, or TDB_ERR_CORRUPTION
+- * when a log holds a record that will not decode
++ *         table or a log could not be read, a table the catalogue names is damaged, one it does not
++ *         name is damaged in its range deletes, or the catalogue could not be written back, or
++ *         TDB_ERR_CORRUPTION when a log holds a record that will not decode
+  */
+ static int engine_rebuild_from_sstables(tidesdb_t *db, uint64_t *out_max_id)
+ {
+@@ -1678,8 +1669,12 @@ int engine_recover_wal(tidesdb_t *db, int *out_recovered, uint64_t *out_max_seq,
+     tidesdb_l0_aborted_set_t aborted = {0};
+     /* a check that read every log under this same lock found them already */
+     const int known = db->replay_aborted_logs == n;
+-    if (known) aborted = db->replay_aborted;
+-    if (known) db->replay_aborted = (tidesdb_l0_aborted_set_t){0};
++    if (known)
++    {
++        aborted = db->replay_aborted;
++        db->replay_aborted = (tidesdb_l0_aborted_set_t){0};
++        db->replay_aborted_logs = 0;
++    }
+     for (int i = 0; i < n && rc == TDB_SUCCESS && !known; i++)
+     {
+         char scan_name[ENGINE_WAL_NAME_MAX], scan_path[ENGINE_PATH_BUF_SIZE];
+diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
+index 25315f3..ea4081e 100644
+--- a/test/crash_recovery__tests.c
++++ b/test/crash_recovery__tests.c
+@@ -1608,11 +1608,13 @@ void test_open_refuses_range_deletes_it_cannot_parse(void)
+ 
+ #ifdef __linux__
+ /* what the drop phase's child does, by its crash point: stop after the drop that failed, flush the
+- * log first, reclaim the value log first, close instead, or make the family again and close */
++ * log first, flush one that holds a range delete alone, reclaim the value log first, close instead,
++ * or make the family again and close */
+ enum
+ {
+     CR_DROP_STOP,
+     CR_DROP_FLUSH,
++    CR_DROP_INTERVAL,
+     CR_DROP_RECLAIM,
+     CR_DROP_CLOSE,
+     CR_DROP_AGAIN
+@@ -1664,13 +1666,17 @@ static void cr_drop_child(char *dir, uint64_t mode)
+     for (int i = 0; i < 2 * CR_DROP_SEGMENT / CR_VAL_LEN; i++) cr_drop_put(db, "d", "rolled");
+     cr_drop_put(db, "e", "flushed");
+     if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
+-    cr_drop_put(db, "d", "logged");
++    if (mode != CR_DROP_INTERVAL)
++        cr_drop_put(db, "d", "logged");
++    else if (cr_delete_range(db, tidesdb_get_column_family(db, "d"), "flushed", "flushee") !=
++             TDB_SUCCESS)
++        _exit(7);
+ 
+     atomic_store(&cr_no_manifest_writes, 1);
+     if (tidesdb_drop_column_family(db, "d") == TDB_SUCCESS) _exit(3);
+     /* the handle is gone with the first try, so a second finds nothing to drop and does no harm */
+     if (tidesdb_drop_column_family(db, "d") != TDB_ERR_NOT_FOUND) _exit(4);
+-    if (mode == CR_DROP_FLUSH)
++    if (mode == CR_DROP_FLUSH || mode == CR_DROP_INTERVAL)
+     {
+         /* every run in it is the dropped family's, so the flush has nothing to name. it may report
+          * that it could not finish, and then the log has to be there */
+@@ -1714,7 +1720,13 @@ void test_drop_whose_commit_failed_keeps_the_family(void)
+                 logged);
+         ASSERT_EQ(rc, TDB_SUCCESS);
+         ASSERT_EQ(cr_drop_has(db, "e", "flushed"), 1);
+-        if (mode <= CR_DROP_RECLAIM)
++        if (mode == CR_DROP_INTERVAL)
++        {
++            /* the log holds the delete alone, and what it deleted was flushed */
++            ASSERT_EQ(flushed, 0);
++            ASSERT_EQ(cr_drop_has(db, "d", "rolled"), 1);
++        }
++        else if (mode <= CR_DROP_RECLAIM)
+         {
+             ASSERT_EQ(flushed, 1);
+             ASSERT_EQ(logged, 1);
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index ea0e9c8..29d7715 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -3959,6 +3959,32 @@ static int engine_klog_ids(uint64_t *ids)
+     return n;
+ }
+ 
++#define ENGINE_TEST_ENTRIES 64 /* more tables than any of these catalogues names */
++
++/* what the catalogue names, copied under its lock, since a flush or a merge in the background may
++ * be naming a table. returns how many */
++static int engine_entries(tidesdb_t *db, tidesdb_manifest_entry_t out[ENGINE_TEST_ENTRIES])
++{
++    tdb_wprwlock_rdlock(&db->manifest->lock);
++    const int n = db->manifest->num_entries;
++    ASSERT_TRUE(n <= ENGINE_TEST_ENTRIES);
++    if (n > 0) memcpy(out, db->manifest->entries, (size_t)n * sizeof(*out));
++    tdb_wprwlock_unlock(&db->manifest->lock);
++    return n;
++}
++
++/* the entry a catalogue holds for a table of the first family */
++static tidesdb_manifest_entry_t engine_entry_of(tidesdb_t *db, const uint64_t id)
++{
++    tidesdb_manifest_entry_t entries[ENGINE_TEST_ENTRIES];
++    const int n = engine_entries(db, entries);
++    for (int i = 0; i < n; i++)
++        if (entries[i].id == id) return entries[i];
++    fprintf(stderr, "table %llu is not named\n", (unsigned long long)id);
++    ASSERT_TRUE(0);
++    return (tidesdb_manifest_entry_t){0};
++}
++
+ static void engine_klog_path(char *out, const size_t size, const uint64_t id, const char *suffix)
+ {
+     snprintf(out, size, ENGINE_TEST_DB_DIR PATH_SEPARATOR ENGINE_TEST_CF0_PREFIX "%012llu.klog%s",
+@@ -4079,18 +4105,19 @@ static tidesdb_column_family_t *engine_assert_catalogue(tidesdb_t *db)
+         ASSERT_EQ((int)cc.level_size_ratio, ENGINE_TEST_REBUILD_RATIO);
+     }
+     ASSERT_TRUE(tidesdb_get_column_family(db, ENGINE_TEST_HEALED_NAME) == NULL);
+-    for (int i = 0; i < db->manifest->num_entries; i++)
++    tidesdb_manifest_entry_t entries[ENGINE_TEST_ENTRIES];
++    const int n = engine_entries(db, entries);
++    for (int i = 0; i < n; i++)
+     {
+         char path[ENGINE_TEST_PATH_MAX];
+-        engine_klog_path(path, sizeof(path), db->manifest->entries[i].id, "");
++        engine_klog_path(path, sizeof(path), entries[i].id, "");
+         struct stat st;
+         ASSERT_EQ(stat(path, &st), 0);
+         for (int j = 0; j < i; j++)
+-            if (db->manifest->entries[j].id == db->manifest->entries[i].id)
++            if (entries[j].id == entries[i].id)
+             {
+                 fprintf(stderr, "table %llu is named at L%d and L%d\n",
+-                        (unsigned long long)db->manifest->entries[i].id,
+-                        db->manifest->entries[j].level, db->manifest->entries[i].level);
++                        (unsigned long long)entries[i].id, entries[j].level, entries[i].level);
+                 ASSERT_TRUE(0);
+             }
+     }
+@@ -4197,7 +4224,8 @@ void test_engine_a_rebuild_keeps_what_the_prefix_names(void)
+     (void)engine_assert_catalogue(db);
+     ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, ENGINE_TEST_REBUILD_CF0, ids[0]),
+               ENGINE_TEST_REBUILD_L2);
+-    ASSERT_EQ(db->manifest->num_entries, 3);
++    tidesdb_manifest_entry_t entries[ENGINE_TEST_ENTRIES];
++    ASSERT_EQ(engine_entries(db, entries), 3);
+     ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+ 
+     const engine_expect_t expect[] = {{"a", "new"}, {"b", "kept"}, {"c", NULL}};
+@@ -4384,7 +4412,8 @@ static void engine_empty_and_reopen(char *db_path, tidesdb_t **db, tidesdb_colum
+ {
+     engine_put_flushed(*db, *cf, "a", NULL);
+     engine_merge_family(*db, *cf);
+-    ASSERT_EQ((*db)->manifest->num_entries, 0);
++    tidesdb_manifest_entry_t entries[ENGINE_TEST_ENTRIES];
++    ASSERT_EQ(engine_entries(*db, entries), 0);
+     ASSERT_EQ(tidesdb_close(*db), TDB_SUCCESS);
+     tidesdb_config_t cfg = engine_test_config(db_path);
+     ASSERT_EQ(tidesdb_open(&cfg, db), TDB_SUCCESS);
+@@ -4414,16 +4443,18 @@ void test_engine_a_rebuild_restates_a_reused_id(void)
+ 
+     tidesdb_config_t cfg = engine_test_config(db_path);
+     ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+-    for (int i = 0; i < db->manifest->num_entries; i++)
++    tidesdb_manifest_entry_t entries[ENGINE_TEST_ENTRIES];
++    const int n = engine_entries(db, entries);
++    for (int i = 0; i < n; i++)
+     {
+         char path[ENGINE_TEST_PATH_MAX];
+         struct stat st;
+-        engine_klog_path(path, sizeof(path), db->manifest->entries[i].id, "");
++        engine_klog_path(path, sizeof(path), entries[i].id, "");
+         ASSERT_EQ(stat(path, &st), 0);
+-        if (db->manifest->entries[i].size_bytes != (uint64_t)st.st_size)
++        if (entries[i].size_bytes != (uint64_t)st.st_size)
+             fprintf(stderr, "table %llu is recorded at %llu bytes and holds %lld\n",
+-                    (unsigned long long)db->manifest->entries[i].id,
+-                    (unsigned long long)db->manifest->entries[i].size_bytes, (long long)st.st_size);
++                    (unsigned long long)entries[i].id, (unsigned long long)entries[i].size_bytes,
++                    (long long)st.st_size);
+     }
+     (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
+     ASSERT_EQ(tidesdb_backup(db, ENGINE_TEST_BACKUP_DIR), TDB_SUCCESS);
+@@ -4462,9 +4493,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+         if (kind == 2) engine_put_value(db, cf, "A", "v0");
+         engine_put_flushed(db, cf, kind == 2 ? "B" : "a", "v0");
+         engine_put_flushed(db, cf, "a", "v1");
+-        uint64_t recorded = 0;
+-        for (int i = 0; i < db->manifest->num_entries; i++)
+-            if (db->manifest->entries[i].id == deep) recorded = db->manifest->entries[i].size_bytes;
++        const uint64_t recorded = engine_entry_of(db, deep).size_bytes;
+         ASSERT_TRUE(recorded > 0);
+         ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+ 
+@@ -4486,7 +4515,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+         if (kind == 2) engine_put_value(db, cf, "A", newest[kind]);
+         engine_put_flushed(db, cf, "a", newest[kind]);
+         ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, deep), 1);
+-        ASSERT_EQ(db->manifest->entries[0].size_bytes == recorded, kind != 1);
++        ASSERT_EQ(engine_entry_of(db, deep).size_bytes == recorded, kind != 1);
+         ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+         /* the other table's file is one no unlink took */
+         ASSERT_EQ(rename(aside, path), 0);
+@@ -4665,10 +4694,10 @@ struct dirent *readdir(DIR *dir)
+ }
+ #endif
+ 
+-/* a deep table that will not open when the rebuild weighs it, and does when the family is opened,
+- * is taken for the newest: were it left where it was, the older one adopted at L1 would hide it.
+- * once alone, and once with a level above it that did open */
+-void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
++/* a deep table that cannot be opened once stops the rebuild: it could not be weighed, and left
++ * where it was, the older one adopted at L1 would hide it. the open after it heals, with the newest
++ * version of the key. once alone, and once with a level above it that did open */
++void test_engine_a_rebuild_stops_at_a_table_it_could_not_weigh(void)
+ {
+ #ifdef __linux__
+     char db_path[] = ENGINE_TEST_DB_DIR;
+@@ -4714,12 +4743,14 @@ void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
+         snprintf(engine_failing_open, sizeof(engine_failing_open), "%012llu.klog",
+                  (unsigned long long)deep);
+         atomic_store(&engine_failing_opens, 1);
++        unsigned char before[ENGINE_TEST_LOG_MAX], after[ENGINE_TEST_LOG_MAX];
++        const size_t len = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, before, sizeof(before));
+         const int rc = tidesdb_open(&cfg, &db);
+         ASSERT_EQ(atomic_load(&engine_failing_opens), 0);
+-        ASSERT_EQ(rc, TDB_SUCCESS);
+-        cf = engine_assert_catalogue(db);
+-        engine_assert_committed(db, cf, "a", "new");
+-        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(rc, TDB_ERR_IO);
++        ASSERT_EQ(engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after)), len);
++        ASSERT_EQ(memcmp(before, after, len), 0);
+ 
+         const engine_expect_t expect[] = {
+             {"a", "new"}, {"b", "late"}, {"c", "later"}, {"m", "middle"}};
+@@ -5905,6 +5936,7 @@ void test_engine_the_check_for_lost_names_hands_replay_the_cancelled_commits(voi
+     }
+     if (opens[1] > opens[0])
+         fprintf(stderr, "%d opens of a log, %d with the check\n", opens[0], opens[1]);
++    ASSERT_TRUE(opens[0] > 0);
+     ASSERT_TRUE(opens[1] <= opens[0]);
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ #endif
+@@ -6193,16 +6225,6 @@ static void engine_leave_a_tail(const uint64_t id)
+     ASSERT_EQ(truncate(path, st.st_size + ENGINE_TEST_TAIL), 0);
+ }
+ 
+-/* the entry a catalogue holds for a table of the first family */
+-static tidesdb_manifest_entry_t engine_entry_of(tidesdb_t *db, const uint64_t id)
+-{
+-    for (int i = 0; i < db->manifest->num_entries; i++)
+-        if (db->manifest->entries[i].id == id) return db->manifest->entries[i];
+-    fprintf(stderr, "table %llu is not named\n", (unsigned long long)id);
+-    ASSERT_TRUE(0);
+-    return (tidesdb_manifest_entry_t){0};
+-}
+-
+ /* no open trims a table, so one can be longer on disk than its entry says and still be the table
+  * the entry describes. it keeps its level, and one adopted with a tail is recorded without it, or
+  * the next rebuild would take it for another */
+@@ -6381,87 +6403,141 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
+-/* a table the readable blocks name and whose bytes are broken stops the rebuild before it commits,
+- * at any level: no open serves the family without it, and a commit that names it would keep one
+- * from opening once it is moved out of the way. nothing is changed, every time, and the table put
+- * back gives every key back */
+-void test_engine_a_heal_stops_at_a_named_table_that_is_broken(void)
++/* what is wrong with a named table, past the ways engine_break_table knows: its range deletes are
++ * damaged, under a footer that is whole, or the file cannot be opened */
++#define ENGINE_TEST_NAMED_DELS   ENGINE_TEST_BREAKS
++#define ENGINE_TEST_NAMED_UNREAD (ENGINE_TEST_BREAKS + 1)
++#define ENGINE_TEST_NAMED_KINDS  (ENGINE_TEST_BREAKS + 2)
++#define ENGINE_TEST_MANY_OPENS   1000 /* more than an open that fails makes of one file */
++
++/* two tables the blocks before the damage name, one below L1 with key a and one at L1 with key b,
++ * each carrying a range delete of its own, and two the blocks past it name. returns the id of the
++ * one asked for, and where in its file its range deletes begin */
++static uint64_t engine_make_named_tables(char *db_path, const int below, uint64_t *out_dels)
+ {
+-    char db_path[] = ENGINE_TEST_DB_DIR;
+-    for (int kind = 0; kind < 2 * ENGINE_TEST_BREAKS; kind++)
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_for_rebuild(db_path, &db, &cf);
++    tidesdb_txn_t *held = NULL;
++    for (int table = 0; table < 2; table++)
+     {
+-        const int below = kind >= ENGINE_TEST_BREAKS;
+-        tidesdb_t *db = NULL;
+-        tidesdb_column_family_t *cf = NULL;
+-        engine_open_for_rebuild(db_path, &db, &cf);
+-        engine_put_flushed(db, cf, "a", "deep");
++        engine_put_value(db, cf, table ? "b" : "a", table ? "named" : "deep");
++        /* a merge keeps a range delete that is past a snapshot */
++        if (table == 0)
++            ASSERT_EQ(tidesdb_txn_begin_with_isolation(db, TDB_ISOLATION_SNAPSHOT, &held),
++                      TDB_SUCCESS);
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_delete_range(t, cf, (const uint8_t *)(table ? "x" : "w"), 1,
++                                           (const uint8_t *)(table ? "y" : "x"), 1),
++                  TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++        tidesdb_txn_free(t);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++        if (table == 1) continue;
+         engine_merge_family(db, cf);
+-        uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
+-        ASSERT_EQ(engine_klog_ids(ids), 1);
+-        uint64_t broken = ids[0];
+-        engine_put_flushed(db, cf, "b", "named");
+-        ASSERT_EQ(engine_klog_ids(ids), 2);
+-        for (int i = 0; i < 2 && !below; i++)
+-            if (ids[i] != broken)
+-            {
+-                broken = ids[i];
+-                break;
+-            }
+-        const int damaged = engine_manifest_blocks();
+-        engine_put_flushed(db, cf, "c", "late");
+-        engine_put_flushed(db, cf, "d", "later");
+-        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+-        engine_damage_manifest_block(damaged);
++        ASSERT_EQ(tidesdb_txn_rollback(held), TDB_SUCCESS);
++        tidesdb_txn_free(held);
++    }
++    uint64_t id = 0;
++    sstable_t **all = NULL;
++    const int n = engine_collect_sstables(db, &all);
++    ASSERT_EQ(n, 2);
++    for (int i = 0; i < n; i++)
++    {
++        ASSERT_TRUE(all[i]->range_tombstones != NULL && all[i]->range_del_offset > 0);
++        if ((engine_entry_of(db, all[i]->id).level > 1) == below)
++        {
++            id = all[i]->id;
++            *out_dels = all[i]->range_del_offset;
++        }
++        if (sstable_unref(all[i])) sstable_close(all[i]);
++    }
++    free(all);
++    ASSERT_TRUE(id > 0);
++    const int damaged = engine_manifest_blocks();
++    engine_put_flushed(db, cf, "c", "late");
++    engine_put_flushed(db, cf, "d", "later");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_damage_manifest_block(damaged);
++    return id;
++}
+ 
+-        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
+-        engine_klog_path(path, sizeof(path), broken, "");
+-        engine_klog_path(aside, sizeof(aside), broken, ".aside");
+-        static unsigned char bytes[ENGINE_TEST_NAMED_MAX], now[ENGINE_TEST_NAMED_MAX];
+-        size_t len = engine_read_whole(path, bytes, sizeof(bytes));
+-        ASSERT_TRUE(len < sizeof(bytes));
+-        ASSERT_EQ(rename(path, aside), 0);
+-        len = engine_break_table(bytes, len, kind % ENGINE_TEST_BREAKS);
+-        FILE *f = fopen(path, "wb");
+-        ASSERT_TRUE(f != NULL);
+-        ASSERT_EQ(fwrite(bytes, 1, len, f), len);
+-        ASSERT_EQ(fclose(f), 0);
+-        unsigned char before[ENGINE_TEST_LOG_MAX], after[ENGINE_TEST_LOG_MAX];
+-        const size_t log_len = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, before, sizeof(before));
+-        const int klogs = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++/* break a named table in one of the ways there are, its whole bytes kept aside */
++static void engine_break_named(const uint64_t id, const uint64_t dels, const int kind,
++                               const char *path, const char *aside)
++{
++    static unsigned char bytes[ENGINE_TEST_NAMED_MAX];
++    size_t len = engine_read_whole(path, bytes, sizeof(bytes));
++    ASSERT_TRUE(len < sizeof(bytes) && dels + BLOCK_MANAGER_BLOCK_HEADER_SIZE < len);
++    ASSERT_EQ(rename(path, aside), 0);
++    if (kind < ENGINE_TEST_BREAKS) len = engine_break_table(bytes, len, kind);
++    if (kind == ENGINE_TEST_NAMED_DELS)
++        bytes[dels + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^= ENGINE_TEST_MASK;
++    FILE *f = fopen(path, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(bytes, 1, len, f), len);
++    ASSERT_EQ(fclose(f), 0);
++    if (kind != ENGINE_TEST_NAMED_UNREAD) return;
++    snprintf(engine_failing_open, sizeof(engine_failing_open), "%012llu.klog",
++             (unsigned long long)id);
++    atomic_store(&engine_failing_opens, ENGINE_TEST_MANY_OPENS);
++}
+ 
++/* open twice over a named table that is broken: refused both times, and no file changed */
++static void engine_refuse_named(char *db_path, const char *path, const int kind, const int below)
++{
++    static unsigned char bytes[ENGINE_TEST_NAMED_MAX], now[ENGINE_TEST_NAMED_MAX];
++    unsigned char before[ENGINE_TEST_LOG_MAX], after[ENGINE_TEST_LOG_MAX];
++    const size_t len = engine_read_whole(path, bytes, sizeof(bytes));
++    const size_t log_len = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, before, sizeof(before));
++    const int klogs = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++    for (int open = 0; open < 2; open++)
++    {
++        tidesdb_t *db = NULL;
+         tidesdb_config_t cfg = engine_test_config(db_path);
+-        for (int open = 0; open < 2; open++)
+-        {
+-            const int rc = tidesdb_open(&cfg, &db);
+-            const size_t left = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after));
+-            const int same = left == log_len && memcmp(before, after, left) == 0;
+-            if (rc != TDB_ERR_IO || !same)
+-                fprintf(stderr, "a named table broken %d, open %d: rc=%d, manifest %s\n", kind,
+-                        open, rc, same ? "kept" : "changed");
+-            ASSERT_EQ(rc, TDB_ERR_IO);
+-            ASSERT_TRUE(same);
+-            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), klogs);
+-            ASSERT_EQ(engine_read_whole(path, now, sizeof(now)), len);
+-            ASSERT_EQ(memcmp(now, bytes, len), 0);
+-        }
++        const int rc = tidesdb_open(&cfg, &db);
++        const size_t left = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after));
++        const int same = left == log_len && memcmp(before, after, left) == 0;
++        if (rc != TDB_ERR_IO || !same)
++            fprintf(stderr, "a named table %s, broken %d, open %d: rc=%d, manifest %s\n",
++                    below ? "below L1" : "at L1", kind, open, rc, same ? "kept" : "changed");
++        ASSERT_EQ(rc, TDB_ERR_IO);
++        ASSERT_TRUE(same);
++        ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), klogs);
++        ASSERT_EQ(engine_read_whole(path, now, sizeof(now)), len);
++        ASSERT_EQ(memcmp(now, bytes, len), 0);
++    }
++}
+ 
+-        /* moved out of the way, the rest opens */
+-        ASSERT_EQ(remove(path), 0);
+-        if (kind % ENGINE_TEST_BREAKS == 0)
++/* a table the readable blocks name and that cannot be opened, for what its bytes are or because
++ * they cannot be had, stops the rebuild before it commits, at any level: no open serves the family
++ * without it, and a commit that names it would keep one from opening once it is moved out of the
++ * way. nothing is changed, every time. the table put back gives every key back, and the rest opens
++ * without it once it is moved away */
++void test_engine_a_heal_stops_at_a_named_table_that_is_broken(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int kind = 0; kind < ENGINE_TEST_NAMED_KINDS; kind++)
++        for (int way = 0; way < 4; way++)
+         {
+-            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+-            cf = engine_assert_catalogue(db);
+-            engine_assert_committed(db, cf, below ? "b" : "a", below ? "named" : "deep");
+-            engine_assert_committed(db, cf, "c", "late");
+-            engine_assert_committed(db, cf, "d", "later");
+-            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+-            continue;
++            const int below = way & 1, away = way & 2;
++            uint64_t dels = 0;
++            const uint64_t broken = engine_make_named_tables(db_path, below, &dels);
++            char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++            engine_klog_path(path, sizeof(path), broken, "");
++            engine_klog_path(aside, sizeof(aside), broken, ".aside");
++            engine_break_named(broken, dels, kind, path, aside);
++            engine_refuse_named(db_path, path, kind, below);
++            atomic_store(&engine_failing_opens, 0);
++            ASSERT_EQ(remove(path), 0);
++            if (!away) ASSERT_EQ(rename(aside, path), 0);
++            const engine_expect_t expect[] = {{"a", away && below ? NULL : "deep"},
++                                              {"b", away && !below ? NULL : "named"},
++                                              {"c", "late"},
++                                              {"d", "later"}};
++            engine_assert_rebuilt(db_path, expect, 4);
+         }
+-        ASSERT_EQ(rename(aside, path), 0);
+-        const engine_expect_t expect[] = {
+-            {"a", "deep"}, {"b", "named"}, {"c", "late"}, {"d", "later"}};
+-        engine_assert_rebuilt(db_path, expect, 4);
+-    }
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ #endif
+@@ -11766,7 +11842,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_rebuild_of_a_level_of_several_tables, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_restates_a_reused_id, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table, tests_passed);
+-    RUN_TEST(test_engine_a_rebuild_raises_a_table_it_could_not_weigh, tests_passed);
++    RUN_TEST(test_engine_a_rebuild_stops_at_a_table_it_could_not_weigh, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_hands_out_no_id_still_on_disk, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_reads_a_ttl_below_a_raise, tests_passed);
+     RUN_TEST(test_engine_a_heal_killed_anywhere_heals_again, tests_passed);

@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -146,6 +148,89 @@ TEST(CrashDurability, ConcurrentWritersSurviveKill9UnderFullWithForcedRotations)
 
 TEST(CrashDurability, ConcurrentWritersSurviveKill9UnderInterval) {
   for (int round = 0; round < Rounds(); ++round) RunCrashRound("interval", round);
+}
+
+// FLUSHDB writes range deletes and no key, so the newest sequences a flushed memtable
+// holds can belong to range deletes alone.
+constexpr int kDatabases = 16;
+constexpr int kFlushDbRounds = 6;
+constexpr int kLaterCommits = 2 * kDatabases;
+constexpr auto kBurstGap = std::chrono::milliseconds(100);
+constexpr auto kFlushTimeout = std::chrono::seconds(15);
+
+void Select(RespClient& c, int db) { ASSERT_EQ(c.Command({"SELECT", std::to_string(db)}).str, "OK"); }
+
+// The engine's write-ahead logs, by name (zero-padded, so the first is the oldest).
+std::set<std::string> Logs(const std::string& dir) {
+  std::set<std::string> logs;
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator(dir + "/db", ec)) {
+    if (e.path().extension() == ".log") logs.insert(e.path().filename().string());
+  }
+  return logs;
+}
+
+// Empties databases 1..15 over and over until the compaction scheduler's checkpoint (the first FLUSHDB
+// queued it) has flushed those deletes and unlinked their log, then kills the server: the tables hold the
+// only record of the deletes' sequences. Pauses between bursts, so the memtable after the rotation is empty.
+void FlushDbsUntilLogGoneThenKill(TestServer& srv, RespClient& c) {
+  Select(c, 0);
+  ASSERT_EQ(c.Command({"FLUSHDB"}).str, "OK");
+  std::this_thread::sleep_for(kBurstGap);  // its own checkpoint and compactions
+  const auto deadline = std::chrono::steady_clock::now() + kFlushTimeout;
+  const std::set<std::string> before = Logs(srv.dir());
+  ASSERT_FALSE(before.empty());
+  bool rotated = false;
+  while (!rotated) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "no memtable rotation after the FLUSHDBs";
+    for (int db = 1; db < kDatabases; ++db) {
+      Select(c, db);
+      ASSERT_EQ(c.Command({"FLUSHDB"}).str, "OK");
+    }
+    const auto next = std::chrono::steady_clock::now() + kBurstGap;
+    while (!rotated && std::chrono::steady_clock::now() < next) rotated = Logs(srv.dir()) != before;
+  }
+  while (Logs(srv.dir()).contains(*before.begin())) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "the flushed log was never unlinked";
+  }
+  srv.Kill9();
+}
+
+TEST(CrashDurability, FlushedFlushDbsSurviveKill9) {
+  for (int round = 0; round < kFlushDbRounds; ++round) {
+    TestServer srv(LARDERKV_SERVER_BIN, {.extra_args = {"--sync-mode", "interval"}});
+    auto c = srv.Connect();
+    ASSERT_NE(c, nullptr);
+    for (int db = 0; db < kDatabases; ++db) {
+      Select(*c, db);
+      ASSERT_EQ(c->Command({"SET", "k", "old"}).str, "OK");
+      ASSERT_EQ(c->Command({"HSET", "h", "f", "old"}).integer, 1);
+    }
+    FlushDbsUntilLogGoneThenKill(srv, *c);
+    if (HasFatalFailure()) return;
+
+    srv.Restart();
+    c = srv.Connect();
+    ASSERT_NE(c, nullptr);
+    for (int db = 0; db < kDatabases; ++db) {
+      Select(*c, db);
+      EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0) << "round " << round << ": db " << db << " came back";
+      EXPECT_EQ(c->Command({"EXISTS", "k", "h"}).integer, 0) << "round " << round << ": db " << db;
+      ASSERT_EQ(c->Command({"SET", "new", "acked"}).str, "OK");
+    }
+    for (int i = 0; i < kLaterCommits; ++i) ASSERT_EQ(c->Command({"SET", "filler", "x"}).str, "OK");
+    srv.Kill9();
+
+    srv.Restart();
+    c = srv.Connect();
+    ASSERT_NE(c, nullptr);
+    for (int db = 0; db < kDatabases; ++db) {
+      Select(*c, db);
+      EXPECT_EQ(c->Command({"GET", "new"}).str, "acked")
+          << "round " << round << ": an acknowledged write of db " << db << " is gone";
+    }
+    if (HasFailure()) return;
+  }
 }
 
 }  // namespace

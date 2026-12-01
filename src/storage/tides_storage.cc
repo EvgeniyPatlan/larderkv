@@ -470,6 +470,47 @@ size_t QueueBudget(size_t requested, size_t memtable_size) {
   return 2 * memtable_size;
 }
 
+// What an open that lost a family's name says. TidesDB has logged which ids, and where their data is.
+Status LostNames(const std::string& path) {
+  return Status::Corruption(
+      "open " + path +
+      ": the MANIFEST is damaged, cut short, empty or missing, or a data file it never named was put beside "
+      "it, and it does not name column families that hold data, so keys would be missing. Nothing was "
+      "changed: the data files (*.klog, *.log, *.vlog) are kept in " +
+      path +
+      ". Do not delete or replace the MANIFEST, do not copy another directory over this one, and do not "
+      "start an older version on it. Start on a copy of the whole data directory made while the server was "
+      "stopped, or on an empty directory with a full sync from another node (docs/tutorial.md, Durability)");
+}
+
+// A family whose name was lost to a build that did not refuse it carries TidesDB's name for its id, which
+// LarderKV gives none of its own. The MANIFEST is whole by then and says no more, and the family may hold
+// anything from a whole keyspace to nothing, so the server starts and says so each time.
+constexpr std::string_view kUnnamedPrefix = "cf_";
+
+void ReportUnnamedFamilies(tidesdb_t* db, const std::string& path) {
+  char** names = nullptr;
+  int count = 0;
+  if (const int rc = tidesdb_list_column_families(db, &names, &count); rc != TDB_SUCCESS) {
+    spdlog::warn("cannot list the column families of {}: {}", path, tidesdb_strerror(rc));
+    return;
+  }
+  std::string unnamed;
+  for (int i = 0; i < count; ++i) {
+    if (const std::string_view name(names[i]); name.substr(0, kUnnamedPrefix.size()) == kUnnamedPrefix) {
+      unnamed.append(unnamed.empty() ? "" : ", ").append(name);
+    }
+    tidesdb_free(names[i]);
+  }
+  tidesdb_free(reinterpret_cast<void*>(names));
+  if (unnamed.empty()) return;
+  spdlog::error(
+      "{} was rebuilt from a damaged MANIFEST by an older version: {} may hold keys that are not served. "
+      "They are kept; to serve them, start on a copy of the whole data directory made before that, or on an "
+      "empty directory with a full sync from a node that has them (docs/tutorial.md, Durability)",
+      path, unnamed);
+}
+
 }  // namespace
 
 struct TidesStorage::Impl {
@@ -505,12 +546,15 @@ Result<std::unique_ptr<TidesStorage>> TidesStorage::Open(const StorageOptions& o
   cfg.memtable_whole_key_bloom = o.memtable_bloom ? 1 : 0;
   cfg.memtable_l0_queue_max_bytes = QueueBudget(o.memtable_queue_max_bytes, cfg.memtable_write_buffer_size);
   impl->memtable_queue_max_bytes = cfg.memtable_l0_queue_max_bytes;
+  cfg.refuse_unnamed_rebuild = 1;  // a family under a made-up name would be served as an empty one
 
   const int rc = tidesdb_open(&cfg, &impl->db);
   if (rc == TDB_ERR_LOCKED) {
     return Status::Busy("open " + o.path + ": data directory is locked by another process or handle");
   }
+  if (rc == TDB_ERR_NAMES_LOST) return LostNames(o.path);
   if (rc != TDB_SUCCESS) return FromTdb(rc, "open " + o.path);
+  ReportUnnamedFamilies(impl->db, o.path);
   const Compression comp = Effective(o.compression);
   const FamilySettings settings{comp, o.l1_file_count_trigger, o.btree_block_size, o.compression_start_level};
   for (ColumnFamily cf : kAllColumnFamilies) {

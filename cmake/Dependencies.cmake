@@ -102,7 +102,44 @@ set(TIDESDB_PATCHES
   # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
   # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
+  # the sequence clock recovered from the tables counts the range deletes they carry, not their keys alone:
+  # after a kill -9 that left FLUSHDBs as the newest flushed writes, the deleted keys were back and later
+  # acknowledged writes were hidden. a merge split over threads hands its range deletes on to its outputs, and a
+  # flush or merge that could not copy them fails: both wrote tables without them, and deleted keys came back
+  # (a FLUSHDB of 1.8M keys was undone at the defaults). a merge gathers the range deletes it carries in one
+  # sweep instead of one at a time, which cost the square of their number
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-range-delete-clock.patch"
+  # a failed read or allocation at open was taken for a damaged table (cut to its header, skipped at L1,
+  # its range deletes dropped) or a damaged MANIFEST (removed): the open fails, and no table is cut at
+  # open. A drop removes its tables, and a flush or reclaim their values, only once its commit landed
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch"
+  # the same for logs and value log segments: a failed read, allocation or directory listing was taken
+  # for their end, and what lay past it was lost. A torn tail still ends a log as before. And a start
+  # reuses a value log segment with nothing in it instead of adding one each time
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch"
+  # a damaged manifest block that valid blocks follow self-heals instead of passing for a torn tail, whose
+  # sweep deleted the tables named after it; nothing is appended past a real torn tail; and a block that cannot
+  # be read fails the open (the file header is covered by tidesdb-selfheal-until-rebuilt.patch below)
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-midlog-corruption.patch"
+  # the rebuild after manifest damage keeps the names and configs the blocks before it hold, and the levels unless
+  # a newer key could be hidden (those go to L1); it drops only entries whose file is gone (ENOENT). a family
+  # registered past the damage still loses its name, and a key deleted by an unread merge may come back
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-rebuild-keeps-prefix.patch"
+  # a damaged manifest stays at its path until the rebuild's own commit replaces it, so an open killed or failed
+  # before that heals again; a manifest header, an L1 table or a log that could not be read fails that open, and so
+  # does a damaged table that the readable part of the manifest still names, before the rebuild commits; an empty
+  # manifest beside tables or logged writes is rebuilt, as is one whose last block is damaged (not cut) and
+  # named a family a log has writes of; families only a log has writes of are registered too, unless the readable
+  # part of the manifest dropped them; a key log the rebuild cannot use is renamed so that no open sweeps it
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-selfheal-until-rebuilt.patch"
+  # an open option (refuse_unnamed_rebuild) that fails an open before it changes a file, the creation of a missing
+  # LOCK apart, when a family with a key log or logged writes is not named: any over a damaged, empty or missing
+  # manifest, one whose id it never handed out over a manifest that ends early. and wording of messages and docs
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-refuse-unnamed-rebuild.patch"
+  # a table below L1 that the manifest names and that cannot be opened ends the rebuild before it commits, as one
+  # at L1 does: committed, a manifest that named it failed every later open, also once the file was moved away
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-safety-followup.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

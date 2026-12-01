@@ -59,7 +59,7 @@ endforeach()
 # tidesdb-l0-queue-byte-budget.patch adds, the cache bypass suite tidesdb-iter-no-cache-fill.patch adds, and the upstream sstable suite that guards the builder it changes. the upstream btree suite is not built: it calls btree_node_deserialize_direct, which TidesDB
 # compiles only with TDB_TEST_INTERNALS, defined when TIDESDB_BUILD_TESTS is on (Dependencies.cmake turns
 # it off)
-foreach(suite cache merge_iter random_read range_covering compaction_partition btree_single_pass btree_arena io_trim compression_start_level wal_flusher commit_gate flush_wait sstable lazy_level_cursors memtable_bloom btree_node_arena l0_queue_bytes iter_no_cache_fill)
+foreach(suite cache merge_iter random_read range_covering compaction_partition btree_single_pass btree_arena io_trim compression_start_level wal_flusher commit_gate flush_wait sstable lazy_level_cursors memtable_bloom btree_node_arena l0_queue_bytes iter_no_cache_fill crash_recovery)
   add_executable(tidesdb_${suite}_tests ${tidesdb_SOURCE_DIR}/test/${suite}__tests.c)
   target_include_directories(tidesdb_${suite}_tests PRIVATE ${tidesdb_SOURCE_DIR}/src)
   # the btree internals include xxhash.h, which TidesDB keeps under external/
@@ -124,6 +124,17 @@ add_test(NAME TidesDbMemtableBloom COMMAND tidesdb_memtable_bloom_tests WORKING_
 # recovery case's child process reopens
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/l0_queue_bytes_scratch)
 add_test(NAME TidesDbL0QueueBytes COMMAND tidesdb_l0_queue_bytes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/l0_queue_bytes_scratch)
+# the crash recovery suite starts children that die without closing a database under the working directory.
+# its torn-write rounds need TidesDB's fault injection, which is off here; tidesdb-range-delete-clock.patch
+# adds the ones that run without it
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/crash_recovery_scratch)
+add_test(NAME TidesDbCrashRecovery COMMAND tidesdb_crash_recovery_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/crash_recovery_scratch)
+# it took 116 s in Release beside load and 278 s under ASan+UBSan, and CI runners are up to 3.5x slower
+set(crash_recovery_timeout 600)
+if(LARDERKV_SANITIZE)
+  set(crash_recovery_timeout 1500)
+endif()
+set_tests_properties(TidesDbCrashRecovery PROPERTIES TIMEOUT ${crash_recovery_timeout})
 # the cache bypass suite writes its scratch database under the working directory
 add_test(NAME TidesDbIterNoCacheFill COMMAND tidesdb_iter_no_cache_fill_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
@@ -145,9 +156,11 @@ if(INTEGRATION_SOURCES AND TARGET larderkv-server)
   #   ListZsetIT.LargeListAcrossManyFlushes                         22 s TSan in the full suite; 58 s in CI
   # In CI run 39108774940 the first two timed out at 60 s under ASan and TSan, the third under ASan (34 s
   # under TSan), and the last passed both with 2 s to spare.
+  # CompactionIT.FlushedDbStaysEmptyThroughSplitMerges was added later and not measured this way.
   set(SLOW_INTEGRATION_TESTS
       CollectionConcurrencyIT.ConcurrentCreatesCrossALeaseBoundary
       CompactionIT.FlushDbPhysicallyReclaimsThatDbsKeys
+      CompactionIT.FlushedDbStaysEmptyThroughSplitMerges
       ScriptingIT.KillDuringEvalIsAllOrNothing
       ListZsetIT.LargeListAcrossManyFlushes)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)

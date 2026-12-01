@@ -1,0 +1,2614 @@
+diff --git a/doc/05-internals/block-manager.md b/doc/05-internals/block-manager.md
+index f5054a6..71e9316 100644
+--- a/doc/05-internals/block-manager.md
++++ b/doc/05-internals/block-manager.md
+@@ -228,8 +228,10 @@ database costs nothing while a busy one still reacts on the signal rather than t
+ 
+ ## Recovery
+ 
+-Opening an existing file validates the last block. A crash mid-append leaves a torn record,
+-and the two modes differ in what that means:
++A file can be asked to validate its last block. A crash mid-append leaves a torn record, and the
++two modes differ in what that means. Nothing the engine opens is validated this way: a table's last
++block is looked for without changing the file, and a log's end is where its records stop being
++sound. A read that fails is never taken for a torn record in either mode:
+ 
+ - **Permissive** truncates back to the last valid block. This is what a write-ahead log and
+   the manifest want: the torn record was never acknowledged, so discarding it is correct and
+diff --git a/doc/05-internals/recovery.md b/doc/05-internals/recovery.md
+index 89b00c6..11dffea 100644
+--- a/doc/05-internals/recovery.md
++++ b/doc/05-internals/recovery.md
+@@ -165,9 +165,10 @@ resolved, not reported as in doubt.
+ 
+ ## Self-healing a torn flush
+ 
+-A crash during a flush can leave a partially written sstable. Its key log is a block-manager
+-file, so the same last-block validation that repairs a torn log applies: the file is truncated
+-back to its last valid block.
++A crash during a flush can leave a partially written sstable, which nothing names. Every table the
++manifest does name has to open, whichever level it is at: one that is missing, damaged or cannot be
++read fails the open, and no table is truncated. Nothing on disk says whether the log a given table
++was flushed from is one of those still there, so a table is never passed over for its log.
+ 
+ The reason this is safe is the ordering established elsewhere — the manifest names a table only
+ after that table is durable. A partially written sstable is therefore not in the catalogue, and
+diff --git a/src/column_family/column_family.c b/src/column_family/column_family.c
+index 33fed6b..8d11325 100644
+--- a/src/column_family/column_family.c
++++ b/src/column_family/column_family.c
+@@ -12,15 +12,10 @@
+ #include <string.h>
+ 
+ #include "base/errors.h"     /* TDB_SUCCESS and the TDB_ERR_* result codes */
+-#include "base/log.h"        /* TDB_DEBUG_LOG for the recovery self-heal notice */
++#include "base/log.h"        /* TDB_DEBUG_LOG for a table that will not open */
+ #include "compat.h"          /* PATH_SEPARATOR */
+ #include "sstable/sstable.h" /* sstable_open_from_manifest for rebuilding the level set */
+ 
+-/* whether cf_load_entries may self-heal past an unreadable sstable: strict fails on any load error,
+- * self-heal skips an unreadable L1 segment on crash recovery since its data replays from the WAL */
+-#define CF_LOAD_STRICT    0
+-#define CF_LOAD_SELF_HEAL 1
+-
+ /* the directory a family's key logs live in, which is the database directory itself -- a family
+  * has none of its own, and each of its key logs carries the family id in its own filename. that is
+  * what makes a rename a change of name and nothing else: no path an open sstable recorded is
+@@ -62,12 +57,10 @@ static int cf_dir_path(char *dst, const size_t cap, const char *db_dir)
+ }
+ 
+ /* open every manifest sstable entry belonging to this family and install it at its recorded level.
+- * when self_heal is set (crash recovery), an L1 segment that will not load is skipped rather than
+- * failing the open, since a torn flush output's data is still in its WAL generation and replay
+- * re-applies it; a deeper level is a compaction output whose inputs are already gone, so it has no
+- * WAL to fall back on and a torn one fails loudly. outside recovery every entry must load */
+-static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int sync_mode,
+-                           const int self_heal)
++ * every entry must load, at L1 as below it. a flush unlinks its log once the manifest names the
++ * table, and nothing on disk says whether a given table's log is one of those still there, so going
++ * on without a table would be going on without its keys and its deletes */
++static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int sync_mode)
+ {
+     const int count = tidesdb_manifest_copy_entries(manifest, cf->cf_id, NULL, 0);
+     if (count <= 0) return count == 0 ? 0 : -1;
+@@ -87,18 +80,13 @@ static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int syn
+     for (int i = 0; i < got && result == 0; i++)
+     {
+         sstable_t *sst = NULL;
+-        if (sstable_open_from_manifest(&sst, cf->dir, cf->name, &entries[i], sync_mode,
+-                                       cf->encodings, cf->cache, cf->fdm, cf->arena_pool,
+-                                       cf->now) != TDB_SUCCESS)
++        const int open_rc =
++            sstable_open_from_manifest(&sst, cf->dir, cf->name, &entries[i], sync_mode,
++                                       cf->encodings, cf->cache, cf->fdm, cf->arena_pool, cf->now);
++        if (open_rc != TDB_SUCCESS)
+         {
+-            if (self_heal && entries[i].level == LEVEL_SET_L1)
+-            {
+-                TDB_DEBUG_LOG(TDB_LOG_WARN,
+-                              "cf %s skipping unreadable l1 sstable %llu on recovery, its data "
+-                              "replays from the wal",
+-                              cf->name, (unsigned long long)entries[i].id);
+-                continue;
+-            }
++            TDB_DEBUG_LOG(TDB_LOG_ERROR, "cf %s could not open sstable %llu at level %d, rc=%d",
++                          cf->name, (unsigned long long)entries[i].id, entries[i].level, open_rc);
+             result = -1;
+             break;
+         }
+@@ -246,7 +234,7 @@ int cf_open(const char *db_dir, tidesdb_manifest_t *manifest, const uint64_t cf_
+         return -1;
+     }
+     atomic_store_explicit(&cf->levels, fresh, memory_order_release);
+-    if (cf_load_entries(cf, manifest, sync_mode, CF_LOAD_SELF_HEAL) != 0)
++    if (cf_load_entries(cf, manifest, sync_mode) != 0)
+     {
+         cf_free(cf);
+         return -1;
+@@ -279,7 +267,7 @@ int cf_reload_levels(cf_t *cf, tidesdb_manifest_t *manifest, const int sync_mode
+      * null in between, and a scheduler tick loading the field in that window read no set at all --
+      * an overlap depth of zero for a family that had one, which is the signal ingestion paces on */
+     *out_displaced = atomic_exchange_explicit(&cf->levels, fresh, memory_order_acq_rel);
+-    return cf_load_entries(cf, manifest, sync_mode, CF_LOAD_STRICT) == 0 ? 0 : -1;
++    return cf_load_entries(cf, manifest, sync_mode) == 0 ? 0 : -1;
+ }
+ 
+ void cf_free(cf_t *cf)
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 0dc4ab7..fe283e5 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -927,7 +927,14 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
+         tidesdb_manifest_commit(db->manifest, db->manifest->path, engine_durable_writes(db)) != 0)
+         result = TDB_ERR_IO;
+ 
+-    TDB_DEBUG_LOG(TDB_LOG_INFO, "cf %s dropped, id %llu retired", name, (unsigned long long)cf_id);
++    if (result == TDB_SUCCESS)
++        TDB_DEBUG_LOG(TDB_LOG_INFO, "cf %s dropped, id %llu retired", name,
++                      (unsigned long long)cf_id);
++    else
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "cf %s, id %llu, left the catalogue in memory only, its files stay until a "
++                      "commit lands",
++                      name, (unsigned long long)cf_id);
+ 
+     /* deferred rather than freed here. the family is out of the published view so nothing new can
+      * reach it, but a view published before the removal still names it and a flush holds one of
+@@ -936,8 +943,9 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
+     cf_registry_retire_cf(db->cfs, cf, engine_cf_reclaim);
+ 
+     /* the manifest no longer names them, so a file left behind here is unreachable rather than
+-     * dangerous: the next open cannot adopt what nothing points at */
+-    for (int i = 0; i < n_files; i++)
++     * dangerous: the next open cannot adopt what nothing points at. a commit that failed has left
++     * it naming them still, and without its files the family fails every open that follows */
++    for (int i = 0; i < n_files && result == TDB_SUCCESS; i++)
+     {
+         char filename[ENGINE_PATH_BUF_SIZE], path[ENGINE_PATH_BUF_SIZE];
+         if (sstable_klog_filename(&files[i], filename, sizeof(filename)) != TDB_SUCCESS) continue;
+diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
+index b464732..adf0648 100644
+--- a/src/engine/engine_compaction.c
++++ b/src/engine/engine_compaction.c
+@@ -432,6 +432,10 @@ void engine_vlog_gc(tidesdb_t *db)
+ {
+     if (!db || !db->vlog) return;
+ 
++    /* a family whose drop has not landed is counted by nothing below, and the file on disk names it
++     * still, so its values are not dead yet */
++    if (tidesdb_manifest_owes_snapshot(db->manifest)) return;
++
+     /* liveness is restated from the tables installed right now rather than adjusted as they come
+      * and go. every sstable already records which segments its separated values live in, so this
+      * reads no file and touches no key -- deriving the same answer by scanning every key of every
+diff --git a/src/fdmanager/fdmanager.c b/src/fdmanager/fdmanager.c
+index bdefec5..db757b2 100644
+--- a/src/fdmanager/fdmanager.c
++++ b/src/fdmanager/fdmanager.c
+@@ -116,12 +116,15 @@ void fd_manager_wake_reaper(fd_manager_t *fdm)
+     if (fn) fn(fdm->wake_ctx);
+ }
+ 
+-int fd_manager_bm_open(fd_manager_t *fdm, block_manager_t **bm, const char *path, int sync_mode,
+-                       const fd_manager_label_t label)
++/* the open behind the two below, which differ in whether a missing file is created */
++static int fd_manager_bm_open_any(fd_manager_t *fdm, block_manager_t **bm, const char *path,
++                                  int sync_mode, const fd_manager_label_t label, const int existing)
+ {
+     for (int attempt = 0;; attempt++)
+     {
+-        if (block_manager_open(bm, path, sync_mode) == 0)
++        const int rc = existing ? block_manager_open_existing(bm, path, sync_mode)
++                                : block_manager_open(bm, path, sync_mode);
++        if (rc == 0)
+         {
+             block_manager_set_io_stat(*bm, &fdm->io[label]);
+             return 0;
+@@ -133,7 +136,7 @@ int fd_manager_bm_open(fd_manager_t *fdm, block_manager_t **bm, const char *path
+             if (errno == EMFILE || errno == ENFILE)
+                 TDB_DEBUG_LOG(TDB_LOG_ERROR, "descriptors exhausted opening %s after %d attempts",
+                               path, attempt + 1);
+-            return -1;
++            return rc;
+         }
+         /* fd table is full but idle sstables can usually be closed -- wake the reaper and give it a
+          * moment to reclaim descriptors before retrying. */
+@@ -142,6 +145,18 @@ int fd_manager_bm_open(fd_manager_t *fdm, block_manager_t **bm, const char *path
+     }
+ }
+ 
++int fd_manager_bm_open(fd_manager_t *fdm, block_manager_t **bm, const char *path, int sync_mode,
++                       const fd_manager_label_t label)
++{
++    return fd_manager_bm_open_any(fdm, bm, path, sync_mode, label, 0);
++}
++
++int fd_manager_bm_open_existing(fd_manager_t *fdm, block_manager_t **bm, const char *path,
++                                int sync_mode, const fd_manager_label_t label)
++{
++    return fd_manager_bm_open_any(fdm, bm, path, sync_mode, label, 1);
++}
++
+ int fd_manager_bm_open_pre(fd_manager_t *fdm, block_manager_t **bm, const char *path, int sync_mode,
+                            uint64_t prealloc_chunk, const fd_manager_label_t label)
+ {
+diff --git a/src/fdmanager/fdmanager.h b/src/fdmanager/fdmanager.h
+index 0680e69..01fde42 100644
+--- a/src/fdmanager/fdmanager.h
++++ b/src/fdmanager/fdmanager.h
+@@ -190,6 +190,19 @@ void fd_manager_set_reaper_wake(fd_manager_t *fdm, fd_manager_wake_fn fn, void *
+ int fd_manager_bm_open(fd_manager_t *fdm, block_manager_t **bm, const char *path, int sync_mode,
+                        fd_manager_label_t label);
+ 
++/**
++ * fd_manager_bm_open_existing
++ * like fd_manager_bm_open but only for a file that is there, which it changes nothing about
++ * @param fdm the fd manager whose budget and wake hook apply
++ * @param bm output, set to the opened block manager
++ * @param path the file to open
++ * @param sync_mode the block manager sync mode
++ * @param label the resource type the opened file is accounted under
++ * @return what block_manager_open_existing returns
++ */
++int fd_manager_bm_open_existing(fd_manager_t *fdm, block_manager_t **bm, const char *path,
++                                int sync_mode, fd_manager_label_t label);
++
+ /**
+  * fd_manager_bm_open_pre
+  * like fd_manager_bm_open but with a caller-chosen preallocation chunk, so a file known to stay
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 7afb0a1..2d388a9 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -479,7 +479,16 @@ static void flush_retract_uninstalled(const flush_ctx_t *fx, flush_output_t *out
+ 
+ static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outputs, int n_out)
+ {
+-    if (n_out == 0) return TDB_SUCCESS;
++    const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
++    if (n_out == 0)
++    {
++        /* nothing to name, as when every run was a dropped family's. the log goes after this, so a
++         * drop whose commit failed has to land first: until it does the file on disk names the
++         * family, and a crash would bring it back without what only the log held */
++        if (!tidesdb_manifest_owes_snapshot(fx->manifest)) return TDB_SUCCESS;
++        return tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) == 0 ? TDB_SUCCESS
++                                                                                      : TDB_ERR_IO;
++    }
+ 
+     /* every family's output is named in one group or none is, so nothing is left to take back
+      * when it fails. nothing will ever name the files either, since the retry builds its own, so
+@@ -490,7 +499,6 @@ static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outpu
+         return TDB_ERR_IO;
+     }
+ 
+-    const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+     {
+         /* a commit that fails drops the records it was carrying but keeps the live set it already
+diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index b4370dc..26fb24f 100644
+--- a/src/io/block_manager.h
++++ b/src/io/block_manager.h
+@@ -717,11 +717,61 @@ int block_manager_cursor_at_second(block_manager_cursor_t *cursor);
+  * @param validation the type of validation to apply, either strict or permissive
+  * @return 0 if valid or successfully recovered, -1 if validation fails. in strict mode any
+  *         corruption returns -1 and the file is left untouched; in permissive mode the file is
+- *         truncated to the last valid block
++ *         truncated to the last valid block, which is for a log being appended to -- the bytes it
++ *         drops are gone, so a table is looked into with block_manager_find_last_block. a read that
++ *         fails returns -1 in both modes and truncates nothing
+  */
+ int block_manager_validate_last_block(block_manager_t *bm,
+                                       tidesdb_block_validation_mode_t validation);
+ 
++/* what a read of something on disk found out. damage is a verdict on bytes that were read, so only
++ * it may be acted on: a file that failed to give its bytes may hold all of them */
++#define BLOCK_MANAGER_READ_OK      0
++#define BLOCK_MANAGER_READ_DAMAGED 1
++#define BLOCK_MANAGER_READ_FAILED  (-1)
++
++/**
++ * block_manager_open_existing
++ * opens a file that has to be there already and changes nothing about it -- a missing one is not
++ * created, and one shorter than its header is not given one
++ * @param bm the block manager to open
++ * @param file_path the path of the file
++ * @param sync_mode the sync mode (TDB_SYNC_NONE, TDB_SYNC_FULL)
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes read are not a block
++ *         manager file's header, or BLOCK_MANAGER_READ_FAILED with errno set. every other open of a
++ *         block manager answers the same way
++ */
++int block_manager_open_existing(block_manager_t **bm, const char *file_path, int sync_mode);
++
++/**
++ * block_manager_find_last_block
++ * finds the last block of a file nothing is appending to, and changes nothing about it. the footer
++ * at the end of the file names it, and where the file ends in something else -- the zeroes of an
++ * extent a crash kept from being trimmed -- a scan from the front does
++ * @param bm the block manager
++ * @param out_offset receives where the block starts
++ * @param out_end receives one past where it ends
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes read hold no last block,
++ *         or BLOCK_MANAGER_READ_FAILED
++ */
++int block_manager_find_last_block(const block_manager_t *bm, uint64_t *out_offset,
++                                  uint64_t *out_end);
++
++/**
++ * block_manager_read_block
++ * reads the block at offset, telling a block that is not sound from one that could not be read.
++ * block_manager_cursor_read answers NULL for both
++ * @param bm the block manager
++ * @param offset where the block starts
++ * @param out_block receives the block, owned by the caller, on BLOCK_MANAGER_READ_OK alone
++ * @param out_size receives the size field found at offset, 0 when there is none
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes read are not a sound
++ *         block or there are too few of them, or BLOCK_MANAGER_READ_FAILED when they could not be
++ *         read or held
++ */
++int block_manager_read_block(const block_manager_t *bm, uint64_t offset,
++                             block_manager_block_t **out_block, uint32_t *out_size);
++
+ /**
+  * convert_sync_mode
+  * converts TidesDB sync mode enum values to block manager sync mode enum values
+diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
+index 677fbd5..9c4d0df 100644
+--- a/src/io/block_manager_core.c
++++ b/src/io/block_manager_core.c
+@@ -89,28 +89,29 @@ int write_header(const int fd)
+ 
+ /**
+  * read_header
+- * read and validate file header using pread
++ * read and validate file header using pread, of a file whose size says it has one
+  * @param fd the file descriptor to read from
+- * @return 0 if successful, -1 otherwise
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes are not a header of
++ * ours, BLOCK_MANAGER_READ_FAILED when they could not be read
+  */
+ static int read_header(const int fd)
+ {
+     unsigned char header[BLOCK_MANAGER_HEADER_SIZE];
+ 
+-    const ssize_t nread = pread(fd, header, BLOCK_MANAGER_HEADER_SIZE, 0);
+-    if (nread != BLOCK_MANAGER_HEADER_SIZE) return -1;
++    if (bm_read_exact(fd, header, BLOCK_MANAGER_HEADER_SIZE, 0) != 0)
++        return BLOCK_MANAGER_READ_FAILED;
+ 
+     /* decode magic using little-endian conversion for cross-platform compatibility */
+     uint32_t magic = decode_uint32_le_compat(header);
+     magic &= BLOCK_MANAGER_MAGIC_MASK;
+ 
+-    if (magic != BLOCK_MANAGER_MAGIC) return -1;
++    if (magic != BLOCK_MANAGER_MAGIC) return BLOCK_MANAGER_READ_DAMAGED;
+ 
+     uint8_t version;
+     memcpy(&version, header + BLOCK_MANAGER_MAGIC_SIZE, BLOCK_MANAGER_VERSION_SIZE);
+-    if (version != BLOCK_MANAGER_VERSION) return -1;
++    if (version != BLOCK_MANAGER_VERSION) return BLOCK_MANAGER_READ_DAMAGED;
+ 
+-    return 0;
++    return BLOCK_MANAGER_READ_OK;
+ }
+ 
+ /**
+@@ -285,9 +286,11 @@ static void bm_init_fields(block_manager_t *m, const block_manager_sync_mode_t s
+  * and -1 with errno set on any io failure, leaving the caller to close and free the handle
+  * @param m the handle whose fd is already open
+  * @param file_exists nonzero when the file predated this open and its header must be read back
+- * @return 0 on success, -1 with errno set on failure
++ * @param existing nonzero to refuse a file without a full header rather than write it one
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED, or BLOCK_MANAGER_READ_FAILED with
++ * errno set on an io failure
+  */
+-static int bm_open_header(block_manager_t *m, int file_exists)
++static int bm_open_header(block_manager_t *m, int file_exists, int existing)
+ {
+     /* a crash between creating a file and finishing its header leaves a stub smaller than one full
+      * header -- most often a just-rotated WAL. treat such a stub, and an empty existing file, as
+@@ -295,9 +298,12 @@ static int bm_open_header(block_manager_t *m, int file_exists)
+      * rejecting the torn one */
+     if (file_exists)
+     {
++        /* a size that could not be had is not a stub's, and a header written then could be written
++         * over a whole file */
+         uint64_t file_size = 0;
+-        if (get_file_size(m->fd, &file_size) == 0 && file_size >= BLOCK_MANAGER_HEADER_SIZE)
+-            return read_header(m->fd);
++        if (get_file_size(m->fd, &file_size) != 0) return BLOCK_MANAGER_READ_FAILED;
++        if (file_size >= BLOCK_MANAGER_HEADER_SIZE) return read_header(m->fd);
++        if (existing) return BLOCK_MANAGER_READ_DAMAGED;
+     }
+     if (write_header(m->fd) != 0) return -1;
+     return bm_sync_after_write(m);
+@@ -311,24 +317,29 @@ static int bm_open_header(block_manager_t *m, int file_exists)
+  * @param file_path the path of the file
+  * @param sync_mode the sync mode driving durability
+  * @param prealloc_chunk the on-disk extend granularity, or 0 to disable preallocation
+- * @return 0 on success, -1 on error with errno preserved
++ * @param existing nonzero to open only a file that is there, and write nothing to it
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the header read is not ours, or
++ *         BLOCK_MANAGER_READ_FAILED with errno preserved
+  */
+ static int block_manager_open_internal(block_manager_t **bm, const char *file_path,
+                                        const block_manager_sync_mode_t sync_mode,
+-                                       const uint64_t prealloc_chunk)
++                                       const uint64_t prealloc_chunk, const int existing)
+ {
+     block_manager_t *new_bm = malloc(sizeof(block_manager_t));
+     if (!new_bm)
+     {
+         *bm = NULL;
++        errno = ENOMEM;
+         return -1;
+     }
+ 
+     bm_init_fields(new_bm, sync_mode, prealloc_chunk);
+ 
+-    const int file_exists = access(file_path, F_OK) == 0;
++    /* only a lookup that says so means there is no file: taking any other failure for that would
++     * write a fresh header over one */
++    const int file_exists = existing || access(file_path, F_OK) == 0 || errno != ENOENT;
+ 
+-    int flags = O_RDWR | O_CREAT;
++    int flags = existing ? O_RDWR : O_RDWR | O_CREAT;
+ 
+     /* O_DSYNC gives synchronous data writes in SYNC_FULL mode
+      * this ensures each pwrite is durable before returning, eliminating
+@@ -371,19 +382,22 @@ static int block_manager_open_internal(block_manager_t **bm, const char *file_pa
+     strncpy(new_bm->file_path, file_path, MAX_FILE_PATH_LENGTH - 1);
+     new_bm->file_path[MAX_FILE_PATH_LENGTH - 1] = '\0';
+ 
+-    if (bm_open_header(new_bm, file_exists) != 0)
++    errno = 0;
++    const int hdr_rc = bm_open_header(new_bm, file_exists, existing);
++    if (hdr_rc != BLOCK_MANAGER_READ_OK)
+     {
+         const int hdr_errno = errno;
+         /* a file that opened but whose header would not read is the interesting case, since it
+          * means the bytes on disk are not what this build expects rather than the descriptor being
+          * denied */
+-        TDB_DEBUG_LOG(TDB_LOG_ERROR, "header read failed on %s, existing %d, %s", file_path,
+-                      file_exists, strerror(hdr_errno));
++        TDB_DEBUG_LOG(
++            TDB_LOG_ERROR, "header read failed on %s, existing %d, %s", file_path, file_exists,
++            hdr_rc == BLOCK_MANAGER_READ_DAMAGED ? "not a header of ours" : strerror(hdr_errno));
+         close(new_bm->fd);
+         free(new_bm);
+         *bm = NULL;
+         errno = hdr_errno;
+-        return -1;
++        return hdr_rc;
+     }
+ 
+     /* set current_file_size if not already set by validation */
+@@ -398,7 +412,19 @@ static int block_manager_open_internal(block_manager_t **bm, const char *file_pa
+         {
+             /* if the size is unavailable, use lseek to get current position (end of file) */
+             const off_t pos = lseek(new_bm->fd, 0, SEEK_END);
+-            atomic_store(&new_bm->current_file_size, (pos >= 0) ? (uint64_t)pos : 0);
++            if (pos < 0)
++            {
++                /* with no size there is no telling what it holds, and nothing is not an answer */
++                const int size_errno = errno;
++                TDB_DEBUG_LOG(TDB_LOG_ERROR, "size of %s could not be had, %s", file_path,
++                              strerror(size_errno));
++                close(new_bm->fd);
++                free(new_bm);
++                *bm = NULL;
++                errno = size_errno;
++                return BLOCK_MANAGER_READ_FAILED;
++            }
++            atomic_store(&new_bm->current_file_size, (uint64_t)pos);
+         }
+     }
+ 
+@@ -465,8 +491,8 @@ int block_manager_close(block_manager_t *bm)
+     const uint64_t prealloc = atomic_load(&bm->preallocated_size);
+     if (prealloc != UINT64_MAX && prealloc > valid_size && bm->fd >= 0)
+     {
+-        /* best-effort -- if it fails, next-open validate_last_block tolerates the
+-         * trailing-zero preallocation tail. (void) cast doesn't suppress glibc's
++        /* best-effort -- if it fails, the next open reads up to the
++         * trailing-zero preallocation tail and leaves it. (void) cast doesn't suppress glibc's
+          * warn_unused_result, hence the explicit if. */
+         if (ftruncate(bm->fd, (off_t)valid_size) != 0)
+         {
+@@ -659,14 +685,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
+ {
+     if (!bm || !file_path) return -1;
+     return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
+-                                       BLOCK_MANAGER_PREALLOC_CHUNK);
++                                       BLOCK_MANAGER_PREALLOC_CHUNK, 0);
++}
++
++int block_manager_open_existing(block_manager_t **bm, const char *file_path, const int sync_mode)
++{
++    if (!bm || !file_path) return -1;
++    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
++                                       BLOCK_MANAGER_PREALLOC_CHUNK, 1);
+ }
+ 
+ int block_manager_open_pre(block_manager_t **bm, const char *file_path, const int sync_mode,
+                            const uint64_t prealloc_chunk)
+ {
+     if (!bm || !file_path) return -1;
+-    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode), prealloc_chunk);
++    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode), prealloc_chunk,
++                                       0);
+ }
+ 
+ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, const int sync_mode,
+@@ -674,7 +708,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
+ {
+     if (!bm || !file_path) return -1;
+     int rc = block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
+-                                         BLOCK_MANAGER_PREALLOC_CHUNK);
++                                         BLOCK_MANAGER_PREALLOC_CHUNK, 0);
+     if (rc != 0) return rc;
+     block_manager_t *b = *bm;
+ 
+diff --git a/src/io/block_manager_internal.h b/src/io/block_manager_internal.h
+index 9b60745..e55fca4 100644
+--- a/src/io/block_manager_internal.h
++++ b/src/io/block_manager_internal.h
+@@ -56,6 +56,19 @@
+ #define BM_FLUSH_PARKED    1 /* waiting for the frontier record; any completing appender wakes it */
+ #define BM_FLUSH_GATHERING 2 /* gathering; only an urgent appender (watermark, waiter) wakes it */
+ 
++/**
++ * bm_read_exact
++ * read n bytes that the file's size says are there. a read that meets a page the device cannot
++ * return gives the bytes before it and no error, so a short read is gone on from, and the one that
++ * starts in the page says what it is
++ * @param fd the file descriptor
++ * @param buf receives the bytes
++ * @param n how many
++ * @param offset where in the file they start
++ * @return 0 when all of them were read, -1 with errno set otherwise
++ */
++int bm_read_exact(int fd, unsigned char *buf, size_t n, uint64_t offset);
++
+ /**
+  * bm_note_write_failure
+  * record the errno of a failed write or sync on the handle so block_manager_last_errno can tell a
+diff --git a/src/io/block_manager_recover.c b/src/io/block_manager_recover.c
+index b9fd7b1..e723be5 100644
+--- a/src/io/block_manager_recover.c
++++ b/src/io/block_manager_recover.c
+@@ -9,12 +9,39 @@
+ #include "base/log.h"
+ #include "block_manager_internal.h"
+ 
++/**
++ * bm_range_readable
++ * whether every byte of [start, end) can be read, which is what a truncation that drops them asks
++ * first: a verdict reached without them could be about a file that is whole
++ * @param fd the file descriptor
++ * @param start start offset (inclusive)
++ * @param end   end offset (exclusive)
++ * @return 1 when all of them were read, 0 otherwise
++ */
++static int bm_range_readable(const int fd, const uint64_t start, const uint64_t end)
++{
++    enum
++    {
++        RANGE_CHUNK = 8 * 1024
++    };
++    unsigned char buf[RANGE_CHUNK];
++    for (uint64_t pos = start; pos < end;)
++    {
++        const size_t want = end - pos < RANGE_CHUNK ? (size_t)(end - pos) : RANGE_CHUNK;
++        if (bm_read_exact(fd, buf, want, pos) != 0) return 0;
++        pos += want;
++    }
++    return 1;
++}
++
+ /* discard a tail the validator could not vouch for. permissive recovery has already decided the
+  * file is to be salvaged rather than refused, so the bytes go either way -- what matters is that
+- * the loss is on the record, because a silent truncation is indistinguishable afterwards from data
+- * that was never written. */
+-static int recover_truncate_to_header(block_manager_t *bm, const char *reason)
++ * they were read, and that the loss is on the record, because a silent truncation is
++ * indistinguishable afterwards from data that was never written. */
++static int recover_truncate_to_header(block_manager_t *bm, const uint64_t file_size,
++                                      const char *reason)
+ {
++    if (!bm_range_readable(bm->fd, BLOCK_MANAGER_HEADER_SIZE, file_size)) return -1;
+     TDB_DEBUG_LOG(TDB_LOG_WARN, "block manager discarding all blocks in %s, %s", bm->file_path,
+                   reason);
+     return truncate_to_header(bm);
+@@ -49,14 +76,13 @@ static int is_trailing_zero(const int fd, const uint64_t start, const uint64_t e
+         size_t want = SCAN_CHUNK;
+         if ((uint64_t)want > end - pos) want = (size_t)(end - pos);
+ 
+-        const ssize_t got = pread(fd, buf, want, (off_t)pos);
+-        if (got <= 0) return -1;
++        if (bm_read_exact(fd, buf, want, pos) != 0) return -1;
+ 
+-        for (ssize_t i = 0; i < got; i++)
++        for (size_t i = 0; i < want; i++)
+         {
+             if (buf[i] != 0) return 0;
+         }
+-        pos += (uint64_t)got;
++        pos += (uint64_t)want;
+     }
+     return 1;
+ }
+@@ -142,10 +168,13 @@ int block_manager_count_blocks(block_manager_t *bm)
+  * than a clean end of data (a zero size field, the preallocation tail or a hole)
+  * @param bm the block manager
+  * @param file_size the on-disk file size the scan is bounded by
++ * @param out_end receives the offset one past the last valid block
++ * @param out_last receives where that block starts, left alone when there is none
+  * @param corrupt out set to 1 on garbage or a partial block, 0 on a clean end of data
+- * @return the offset one past the last valid block
++ * @return 0 when the scan saw what ended it, -1 when a read failed and so it knows nothing
+  */
+-static uint64_t validate_scan_extent(block_manager_t *bm, uint64_t file_size, int *corrupt)
++static int validate_scan_extent(const block_manager_t *bm, uint64_t file_size, uint64_t *out_end,
++                                uint64_t *out_last, int *corrupt)
+ {
+     const uint64_t min_block_size = BLOCK_MANAGER_BLOCK_HEADER_SIZE + BLOCK_MANAGER_FOOTER_SIZE;
+     uint64_t scan_pos = BLOCK_MANAGER_HEADER_SIZE;
+@@ -155,18 +184,13 @@ static uint64_t validate_scan_extent(block_manager_t *bm, uint64_t file_size, in
+     while (scan_pos + min_block_size <= file_size)
+     {
+         unsigned char size_buf[BLOCK_MANAGER_SIZE_FIELD_SIZE];
+-        if (pread(bm->fd, size_buf, BLOCK_MANAGER_SIZE_FIELD_SIZE, (off_t)scan_pos) !=
+-            BLOCK_MANAGER_SIZE_FIELD_SIZE)
+-        {
+-            *corrupt = 1;
+-            break;
+-        }
++        if (bm_read_exact(bm->fd, size_buf, sizeof(size_buf), scan_pos) != 0) return -1;
+ 
+         const uint32_t block_size = decode_uint32_le_compat(size_buf);
+         if (block_size == 0) break; /* end of data; the tail is either prealloc or a hole */
+ 
+         const uint64_t total_block_size =
+-            BLOCK_MANAGER_BLOCK_HEADER_SIZE + block_size + BLOCK_MANAGER_FOOTER_SIZE;
++            BLOCK_MANAGER_BLOCK_HEADER_SIZE + (uint64_t)block_size + BLOCK_MANAGER_FOOTER_SIZE;
+         if (scan_pos + total_block_size > file_size)
+         {
+             *corrupt = 1; /* declared size overruns the file */
+@@ -174,14 +198,9 @@ static uint64_t validate_scan_extent(block_manager_t *bm, uint64_t file_size, in
+         }
+ 
+         unsigned char footer_buf[BLOCK_MANAGER_FOOTER_SIZE];
+-        const off_t block_footer_offset =
+-            (off_t)(scan_pos + total_block_size - BLOCK_MANAGER_FOOTER_SIZE);
+-        if (pread(bm->fd, footer_buf, BLOCK_MANAGER_FOOTER_SIZE, block_footer_offset) !=
+-            BLOCK_MANAGER_FOOTER_SIZE)
+-        {
+-            *corrupt = 1;
+-            break;
+-        }
++        if (bm_read_exact(bm->fd, footer_buf, sizeof(footer_buf),
++                          scan_pos + total_block_size - BLOCK_MANAGER_FOOTER_SIZE) != 0)
++            return -1;
+ 
+         const uint32_t block_footer_size = decode_uint32_le_compat(footer_buf);
+         const uint32_t block_footer_magic =
+@@ -192,11 +211,13 @@ static uint64_t validate_scan_extent(block_manager_t *bm, uint64_t file_size, in
+             break;
+         }
+ 
++        *out_last = scan_pos;
+         valid_size = scan_pos + total_block_size;
+         scan_pos += total_block_size;
+     }
+ 
+-    return valid_size;
++    *out_end = valid_size;
++    return 0;
+ }
+ 
+ /**
+@@ -212,7 +233,9 @@ static int validate_recover_no_magic(block_manager_t *bm, uint64_t file_size,
+                                      tidesdb_block_validation_mode_t validation)
+ {
+     int hit_corruption = 0;
+-    const uint64_t valid_size = validate_scan_extent(bm, file_size, &hit_corruption);
++    uint64_t valid_size = 0, last_start = 0;
++    if (validate_scan_extent(bm, file_size, &valid_size, &last_start, &hit_corruption) != 0)
++        return -1;
+ 
+     if (validation == BLOCK_MANAGER_STRICT_BLOCK_VALIDATION)
+     {
+@@ -230,6 +253,10 @@ static int validate_recover_no_magic(block_manager_t *bm, uint64_t file_size,
+      * self-describing on next open */
+     if (valid_size != file_size)
+     {
++        /* the scan stops at the first thing that is not a block, so what it would drop it has not
++         * seen */
++        if (!bm_range_readable(bm->fd, valid_size, file_size)) return -1;
++
+         /* trailing garbage and an unused preallocation tail are indistinguishable to a permissive
+          * recovery, so say which one the scan thought it saw -- a corrupt tail is a torn write and
+          * lost data, a clean one is only the file being right-sized */
+@@ -263,13 +290,13 @@ static int validate_tail_block(block_manager_t *bm, uint64_t file_size, uint32_t
+     if (file_size < min_required + BLOCK_MANAGER_HEADER_SIZE)
+     {
+         if (validation == BLOCK_MANAGER_STRICT_BLOCK_VALIDATION) return -1;
+-        return recover_truncate_to_header(bm, "the last block runs past the end of the file");
++        return recover_truncate_to_header(bm, file_size,
++                                          "the last block runs past the end of the file");
+     }
+ 
+     const uint64_t block_start = file_size - min_required;
+     unsigned char header_size_buf[BLOCK_MANAGER_SIZE_FIELD_SIZE];
+-    if (pread(bm->fd, header_size_buf, BLOCK_MANAGER_SIZE_FIELD_SIZE, (off_t)block_start) !=
+-        BLOCK_MANAGER_SIZE_FIELD_SIZE)
++    if (bm_read_exact(bm->fd, header_size_buf, sizeof(header_size_buf), block_start) != 0)
+         return -1; /* cannot read the block header, an io error in both modes */
+ 
+     const uint32_t header_size = decode_uint32_le_compat(header_size_buf);
+@@ -304,18 +331,14 @@ int block_manager_validate_last_block(block_manager_t *bm,
+     if (file_size < BLOCK_MANAGER_HEADER_SIZE + min_block_size)
+     {
+         if (validation == BLOCK_MANAGER_STRICT_BLOCK_VALIDATION) return -1;
+-        return recover_truncate_to_header(bm, "the file is too small to hold one block");
++        return recover_truncate_to_header(bm, file_size, "the file is too small to hold one block");
+     }
+ 
+     /* O(1) validation reads the footer of the last block */
+     unsigned char footer_buf[BLOCK_MANAGER_FOOTER_SIZE];
+-    const off_t footer_offset = (off_t)(file_size - BLOCK_MANAGER_FOOTER_SIZE);
+-    if (pread(bm->fd, footer_buf, BLOCK_MANAGER_FOOTER_SIZE, footer_offset) !=
+-        BLOCK_MANAGER_FOOTER_SIZE)
+-    {
+-        if (validation == BLOCK_MANAGER_STRICT_BLOCK_VALIDATION) return -1;
+-        return recover_truncate_to_header(bm, "the last block footer could not be read");
+-    }
++    if (bm_read_exact(bm->fd, footer_buf, sizeof(footer_buf),
++                      file_size - BLOCK_MANAGER_FOOTER_SIZE) != 0)
++        return -1; /* an io error in both modes, and no evidence about the file */
+ 
+     const uint32_t footer_size = decode_uint32_le_compat(footer_buf);
+     const uint32_t footer_magic =
+@@ -325,3 +348,96 @@ int block_manager_validate_last_block(block_manager_t *bm,
+         return validate_recover_no_magic(bm, file_size, validation);
+     return validate_tail_block(bm, file_size, footer_size, validation);
+ }
++
++int block_manager_find_last_block(const block_manager_t *bm, uint64_t *out_offset,
++                                  uint64_t *out_end)
++{
++    if (!bm || !out_offset || !out_end) return BLOCK_MANAGER_READ_FAILED;
++
++    uint64_t file_size = 0;
++    if (get_file_size(bm->fd, &file_size) != 0) return BLOCK_MANAGER_READ_FAILED;
++
++    const uint64_t min_block_size = BLOCK_MANAGER_BLOCK_HEADER_SIZE + BLOCK_MANAGER_FOOTER_SIZE;
++    if (file_size < BLOCK_MANAGER_HEADER_SIZE + min_block_size) return BLOCK_MANAGER_READ_DAMAGED;
++
++    unsigned char footer[BLOCK_MANAGER_FOOTER_SIZE];
++    if (bm_read_exact(bm->fd, footer, sizeof(footer), file_size - sizeof(footer)) != 0)
++        return BLOCK_MANAGER_READ_FAILED;
++
++    const uint32_t magic = decode_uint32_le_compat(footer + BLOCK_MANAGER_FOOTER_MAGIC_OFFSET);
++    if (magic == BLOCK_MANAGER_FOOTER_MAGIC)
++    {
++        const uint64_t framed = block_manager_framed_size(decode_uint32_le_compat(footer));
++        if (framed > file_size - BLOCK_MANAGER_HEADER_SIZE) return BLOCK_MANAGER_READ_DAMAGED;
++        *out_offset = file_size - framed;
++        *out_end = file_size;
++        return BLOCK_MANAGER_READ_OK;
++    }
++
++    int corrupt = 0;
++    uint64_t last = 0;
++    if (validate_scan_extent(bm, file_size, out_end, &last, &corrupt) != 0)
++        return BLOCK_MANAGER_READ_FAILED;
++    if (last == 0) return BLOCK_MANAGER_READ_DAMAGED;
++    *out_offset = last;
++    return BLOCK_MANAGER_READ_OK;
++}
++
++int block_manager_read_block(const block_manager_t *bm, const uint64_t offset,
++                             block_manager_block_t **out_block, uint32_t *out_size)
++{
++    if (!bm || !out_block || !out_size) return BLOCK_MANAGER_READ_FAILED;
++    *out_block = NULL;
++    *out_size = 0;
++
++    const uint64_t extent = atomic_load_explicit(&bm->current_file_size, memory_order_acquire);
++    if (offset > extent || extent - offset < BLOCK_MANAGER_BLOCK_HEADER_SIZE)
++        return BLOCK_MANAGER_READ_DAMAGED;
++
++    /* the header with a guess of the payload behind it, as any other block read. the guess may run
++     * into a page that cannot be read and that the block does not reach, so only what the block
++     * needs has to come back, and a short read is gone on from */
++    const uint64_t room = extent - offset;
++    size_t have = BLOCK_MANAGER_BLOCK_HEADER_SIZE + BM_READ_HINT_BYTES;
++    if (have > room) have = (size_t)room;
++    errno = ENOMEM; /* what a refused buffer is, since the allocator may not say */
++    uint8_t *buf = bm_get_read_buf(have);
++    if (!buf) return BLOCK_MANAGER_READ_FAILED;
++    ssize_t got = pread(bm->fd, buf, have, (off_t)offset);
++    if (got < 0 && errno != EINTR) return BLOCK_MANAGER_READ_FAILED;
++    if (got < (ssize_t)BLOCK_MANAGER_BLOCK_HEADER_SIZE)
++    {
++        got = BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++        if (bm_read_exact(bm->fd, buf, (size_t)got, offset) != 0) return BLOCK_MANAGER_READ_FAILED;
++    }
++    have = (size_t)got - BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++
++    const uint32_t size = decode_uint32_le_compat(buf);
++    const uint32_t checksum = decode_uint32_le_compat(buf + BLOCK_MANAGER_SIZE_FIELD_SIZE);
++    *out_size = size;
++    if (size == 0 || block_manager_framed_size(size) > room) return BLOCK_MANAGER_READ_DAMAGED;
++
++    if (have < size)
++    {
++        errno = ENOMEM;
++        buf = bm_get_read_buf(BLOCK_MANAGER_BLOCK_HEADER_SIZE + (size_t)size);
++        if (!buf || bm_read_exact(bm->fd, buf + BLOCK_MANAGER_BLOCK_HEADER_SIZE + have, size - have,
++                                  offset + BLOCK_MANAGER_BLOCK_HEADER_SIZE + have) != 0)
++            return BLOCK_MANAGER_READ_FAILED;
++    }
++    const uint8_t *payload = buf + BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++    if (verify_checksum(payload, size, checksum) != 0) return BLOCK_MANAGER_READ_DAMAGED;
++
++    block_manager_block_t *block = malloc(sizeof(*block) + size);
++    if (!block)
++    {
++        errno = ENOMEM;
++        return BLOCK_MANAGER_READ_FAILED;
++    }
++    block->size = size;
++    block->data = (uint8_t *)(block + 1);
++    block->inline_data = 1;
++    memcpy(block->data, payload, size);
++    *out_block = block;
++    return BLOCK_MANAGER_READ_OK;
++}
+diff --git a/src/io/block_manager_util.c b/src/io/block_manager_util.c
+index 8877fa2..f63cab9 100644
+--- a/src/io/block_manager_util.c
++++ b/src/io/block_manager_util.c
+@@ -139,3 +139,22 @@ uint32_t block_manager_checksum(const void *data, const size_t size)
+ {
+     return compute_checksum(data, size);
+ }
++
++int bm_read_exact(const int fd, unsigned char *buf, const size_t n, const uint64_t offset)
++{
++    size_t total = 0;
++    while (total < n)
++    {
++        const ssize_t got = pread(fd, buf + total, n - total, (off_t)(offset + total));
++        if (got < 0 && errno == EINTR) continue;
++        if (got < 0) return -1;
++        if (got == 0)
++        {
++            /* the bytes the size promised are not there, which no read can make sense of */
++            errno = EIO;
++            return -1;
++        }
++        total += (size_t)got;
++    }
++    return 0;
++}
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 8d4e20e..a73b01d 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -223,6 +223,15 @@ int tidesdb_manifest_add_cf(tidesdb_manifest_t *manifest, uint64_t cf_id, const
+  */
+ int tidesdb_manifest_drop_cf(tidesdb_manifest_t *manifest, uint64_t cf_id);
+ 
++/**
++ * tidesdb_manifest_owes_snapshot
++ * whether a commit failed and none since has made it good, so the file on disk may still name what
++ * the set has let go of. whatever only that held must outlive the next commit
++ * @param manifest the manifest
++ * @return non-zero while the set and the file may differ that way
++ */
++int tidesdb_manifest_owes_snapshot(tidesdb_manifest_t *manifest);
++
+ /**
+  * tidesdb_manifest_cf_id_by_name
+  * looks up a column family's id by its name
+diff --git a/src/manifest/manifest_api.c b/src/manifest/manifest_api.c
+index fe60024..c7586bb 100644
+--- a/src/manifest/manifest_api.c
++++ b/src/manifest/manifest_api.c
+@@ -44,13 +44,25 @@ int tidesdb_manifest_drop_cf(tidesdb_manifest_t *manifest, const uint64_t cf_id)
+     if (manifest_cf_drop_unlocked(manifest, cf_id))
+     {
+         result = manifest_pending_add_cf_drop(manifest, cf_id);
+-        if (result == 0) manifest->records_since_snapshot++;
++        if (result == 0)
++            manifest->records_since_snapshot++;
++        else
++            manifest->needs_snapshot = 1; /* the set has let go of it and no record says so */
+     }
+     tdb_wprwlock_unlock(&manifest->lock);
+     atomic_fetch_sub(&manifest->active_ops, 1);
+     return result;
+ }
+ 
++int tidesdb_manifest_owes_snapshot(tidesdb_manifest_t *manifest)
++{
++    if (!manifest) return 0;
++    tdb_wprwlock_rdlock(&manifest->lock);
++    const int owes = manifest->needs_snapshot;
++    tdb_wprwlock_unlock(&manifest->lock);
++    return owes;
++}
++
+ int tidesdb_manifest_cf_id_by_name(tidesdb_manifest_t *manifest, const char *name, uint64_t *out_id)
+ {
+     if (!manifest || !name || !out_id) return -1;
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index e57c054..ff75f5d 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -415,33 +415,30 @@ static void manifest_free_unopened(tidesdb_manifest_t *manifest)
+  */
+ static int manifest_discard_empty_file(const char *path)
+ {
+-    FILE *sf = tdb_fopen(path, "rb");
+-    if (!sf) return errno == ENOENT ? 0 : -1;
+-
+-    char probe;
+-    const int file_empty = (fread(&probe, 1, sizeof(probe), sf) == 0);
+-    fclose(sf);
+-
+-    if (file_empty) remove(path);
++    /* asked of its size, since a read that fails gives no bytes either */
++    struct STAT_STRUCT st;
++    if (STAT_FUNC(path, &st) != 0) return errno == ENOENT ? 0 : -1;
++    if (st.st_size == 0) remove(path);
+     return 0;
+ }
+ 
+ /**
+  * manifest_open_log
+- * open the append-only log, self-healing past a header that will not validate. an unreadable
+- * manifest is discarded for a fresh log rather than failing the open, and the caller checks
+- * tidesdb_manifest_self_healed to know it must readopt the sstables on disk into the empty
+- * catalogue this leaves behind
++ * open the append-only log, self-healing past a header that will not validate. a manifest whose
++ * bytes are not a header is discarded for a fresh log rather than failing the open, and the caller
++ * checks tidesdb_manifest_self_healed to know it must readopt the sstables on disk into the empty
++ * catalogue this leaves behind. one that could not be opened or read is kept for an open that can
+  * @param manifest the manifest whose log to open, marked self-healed if it had to be discarded
+- * @return 0 on success, -1 when even a fresh log could not be created
++ * @return 0 on success, -1 when the log could not be read or even a fresh one not created
+  */
+ static int manifest_open_log(tidesdb_manifest_t *manifest)
+ {
+-    if (block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE,
+-                               0 /* preallocation disabled */) == 0)
+-        return 0;
++    const int opened = block_manager_open_pre(&manifest->bm, manifest->path,
++                                              BLOCK_MANAGER_SYNC_NONE, 0 /* no preallocation */);
++    if (opened == BLOCK_MANAGER_READ_OK) return 0;
+ 
+     manifest->bm = NULL;
++    if (opened != BLOCK_MANAGER_READ_DAMAGED) return -1;
+     manifest->self_healed = 1;
+     TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest unreadable header in %s self-healing to a fresh log",
+                   manifest->path[0] ? manifest->path : "(unknown)");
+diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
+index fd0b3a0..190782c 100644
+--- a/src/sstable/sstable.c
++++ b/src/sstable/sstable.c
+@@ -8,6 +8,7 @@
+  */
+ #include "sstable.h"
+ 
++#include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -90,18 +91,48 @@ void sstable_note_newest_seq(sstable_t *sst)
+     sst->newest_seq = interval_seq > sst->max_seq ? interval_seq : sst->max_seq;
+ }
+ 
++/* say which key log would not open and why, the one line that tells a disk that fails from a file
++ * that is damaged, since every layer above reduces either to a code. err is errno as the failure
++ * left it, which is the cause of an io failure and says nothing about damage */
++static void sstable_log_unopened(const char *klog_path, const int rc, const int err,
++                                 const char *part)
++{
++    const char *cause = strerror(err);
++    if (rc == TDB_ERR_CORRUPTION)
++        cause = "the bytes read are damaged";
++    else if (rc == TDB_ERR_MEMORY)
++        cause = "out of memory";
++    else if (err == ENOENT)
++        cause = "the file is missing";
++    TDB_DEBUG_LOG(TDB_LOG_ERROR, "sstable %s could not be opened, %s: %s", klog_path, part, cause);
++}
++
++/* the result code for a read of a key log */
++static int sstable_read_rc(const int read)
++{
++    if (read == BLOCK_MANAGER_READ_OK) return TDB_SUCCESS;
++    return read == BLOCK_MANAGER_READ_DAMAGED ? TDB_ERR_CORRUPTION : TDB_ERR_IO;
++}
++
+ /* read and parse the footer, the last block of the klog, into out; the caller owns out's key
+- * buffers */
+-static int sstable_read_footer(block_manager_t *bm, sstable_footer_t *out)
++ * buffers. a klog may be left at its preallocated size, a run of blocks before a tail of zeroes, so
++ * the last block is looked for. the tail is not trimmed: an open that goes on to fail must have
++ * changed nothing, and reads go by offset and never meet it */
++static int sstable_read_footer(const block_manager_t *bm, sstable_footer_t *out)
+ {
+-    block_manager_cursor_t cursor;
+-    if (block_manager_cursor_init_stack(&cursor, bm) != 0) return TDB_ERR_IO;
+-    if (block_manager_cursor_goto_last(&cursor) != 0) return TDB_ERR_CORRUPTION;
++    uint64_t offset = 0, end = 0;
++    int rc = sstable_read_rc(block_manager_find_last_block(bm, &offset, &end));
++    if (rc != TDB_SUCCESS) return rc;
+ 
+-    block_manager_block_t *block = block_manager_cursor_read(&cursor);
+-    if (!block) return TDB_ERR_CORRUPTION;
++    uint32_t size = 0;
++    block_manager_block_t *block = NULL;
++    rc = sstable_read_rc(block_manager_read_block(bm, offset, &block, &size));
++    if (rc != TDB_SUCCESS) return rc;
+ 
+-    const int rc = sstable_footer_parse(block->data, block->size, out);
++    /* the frame the end of the file gave has to be the one its own header gives */
++    rc = offset + block_manager_framed_size(size) == end
++             ? sstable_footer_parse(block->data, block->size, out)
++             : TDB_ERR_CORRUPTION;
+     block_manager_block_free(block);
+     return rc;
+ }
+@@ -152,34 +183,29 @@ static void sstable_adopt_footer(sstable_t *sst, sstable_footer_t *footer)
+  * @param bm the klog, still open from the footer read
+  * @param offset where the block was written
+  * @param size how large it is
+- * @param id the table's id, for the notice when the block will not parse
+- * @return the set, or NULL when the table carries none or the block would not read back. a block
+- *         that will not parse is not fatal, since the intervals it held are still in the logs
++ * @param out receives the set, or NULL when the table carries none
++ * @return TDB_SUCCESS, TDB_ERR_IO or TDB_ERR_MEMORY when the block could not be read or held, or
++ *         TDB_ERR_CORRUPTION when it is not sound. the log that held the intervals went with the
++ *         flush, so a table opened without the ones it carries brings back what they deleted
+  */
+-static range_tombstone_set_t *sstable_read_range_dels(block_manager_t *bm, uint64_t offset,
+-                                                      uint32_t size, uint64_t id)
++static int sstable_read_range_dels(const block_manager_t *bm, uint64_t offset, uint32_t size,
++                                   range_tombstone_set_t **out)
+ {
+-    if (size == 0) return NULL;
+-
+-    /* through a cursor rather than a raw read at the offset, since what a write_raw left there is a
+-     * framed block and the payload starts past its header */
+-    block_manager_cursor_t cursor;
+-    if (block_manager_cursor_init_stack(&cursor, bm) != 0) return NULL;
+-    if (block_manager_cursor_goto(&cursor, offset) != 0) return NULL;
+-
+-    block_manager_block_t *block = block_manager_cursor_read(&cursor);
+-    if (!block) return NULL;
++    *out = NULL;
++    if (size == 0) return TDB_SUCCESS;
++
++    /* read as a block rather than raw at the offset, since what a write_raw left there is a framed
++     * one and the payload starts past its header */
++    uint32_t framed = 0;
++    block_manager_block_t *block = NULL;
++    int rc = sstable_read_rc(block_manager_read_block(bm, offset, &block, &framed));
++    if (rc != TDB_SUCCESS) return rc;
+ 
+-    range_tombstone_set_t *set = NULL;
+-    if (block->size != size ||
+-        range_tombstone_set_deserialize(block->data, block->size, &set) != TDB_SUCCESS)
+-    {
+-        TDB_DEBUG_LOG(TDB_LOG_WARN, "sstable %llu range tombstone block would not read back",
+-                      (unsigned long long)id);
+-        set = NULL;
+-    }
++    rc = block->size == size ? range_tombstone_set_deserialize(block->data, block->size, out)
++                             : TDB_ERR_CORRUPTION;
+     block_manager_block_free(block);
+-    return set;
++    if (rc != TDB_SUCCESS) *out = NULL;
++    return rc;
+ }
+ 
+ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *cf_name,
+@@ -203,31 +229,31 @@ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *
+      */
+     block_manager_t *bm = NULL;
+     const int open_rc =
+-        fdm ? fd_manager_bm_open(fdm, &bm, klog_path, sync_mode, FD_LABEL_SSTABLE_KLOG)
+-            : block_manager_open(&bm, klog_path, sync_mode);
++        fdm ? fd_manager_bm_open_existing(fdm, &bm, klog_path, sync_mode, FD_LABEL_SSTABLE_KLOG)
++            : block_manager_open_existing(&bm, klog_path, sync_mode);
+     if (open_rc != 0)
+     {
++        rc = sstable_read_rc(open_rc);
++        sstable_log_unopened(klog_path, rc, errno, "header");
+         free(klog_path);
+-        return TDB_ERR_IO;
+-    }
+-
+-    /* a crash can leave the klog at its preallocated size, a run of valid blocks followed by a zero
+-     * tail, since the trim to logical size only happens on a clean close. locate the true logical
+-     * end (and trim the tail) so the footer read finds the last real block instead of the trailing
+-     * zeros */
+-    if (block_manager_validate_last_block(bm, BLOCK_MANAGER_PERMISSIVE_BLOCK_VALIDATION) != 0)
+-    {
+-        (void)block_manager_close(bm);
+-        free(klog_path);
+-        return TDB_ERR_IO;
++        return rc;
+     }
+ 
+     sstable_footer_t footer;
++    range_tombstone_set_t *range_tombstones = NULL;
+     rc = sstable_read_footer(bm, &footer);
+-    range_tombstone_set_t *range_tombstones =
+-        rc == TDB_SUCCESS
+-            ? sstable_read_range_dels(bm, footer.range_del_offset, footer.range_del_size, entry->id)
+-            : NULL;
++    if (rc == TDB_SUCCESS)
++    {
++        rc = sstable_read_range_dels(bm, footer.range_del_offset, footer.range_del_size,
++                                     &range_tombstones);
++        if (rc != TDB_SUCCESS)
++        {
++            sstable_log_unopened(klog_path, rc, errno, "range tombstones");
++            sstable_footer_free(&footer);
++        }
++    }
++    else
++        sstable_log_unopened(klog_path, rc, errno, "footer");
+     (void)block_manager_close(
+         bm); /* the footer is cached from here on; the lazy reopen owns the resident fd */
+     if (rc != TDB_SUCCESS)
+@@ -263,6 +289,10 @@ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *
+             tidesdb_encoding_resolve(sst->encodings, sst->encoding_pipeline, sst->encoding_count,
+                                      sst->codec, TDB_ENCODING_PIPELINE_MAX) < 0)
+         {
++            TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                          "sstable %s could not be opened, its footer names an encoding this build "
++                          "does not carry",
++                          sst->klog_path);
+             sstable_close(sst);
+             return TDB_ERR_CORRUPTION;
+         }
+diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
+index a4b039f..21ae6cc 100644
+--- a/src/sstable/sstable.h
++++ b/src/sstable/sstable.h
+@@ -324,7 +324,8 @@ int sstable_klog_filename(const tidesdb_manifest_entry_t *entry, char *out, size
+  * @param now borrowed db-wide clock the ticker publishes the current second to, read instead
+  * of calling time(NULL) on every entry, or NULL to read the clock directly
+  * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, TDB_ERR_IO on an open or read failure,
+- *         TDB_ERR_CORRUPTION on a bad footer, or TDB_ERR_MEMORY
++ *         TDB_ERR_CORRUPTION when the bytes read are not a sound footer or not sound range
++ *         tombstones the footer names, or TDB_ERR_MEMORY. the file is never changed
+  */
+ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *cf_name,
+                                const tidesdb_manifest_entry_t *entry, int sync_mode,
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 62fbe5c..67d578b 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -991,6 +991,122 @@ static void af_range_sweep(const char *phase)
+     (void)remove_directory(AF_DIR);
+ }
+ 
++/* ===== a refused allocation while a database is opened ===== */
++
++#define AF_OPEN_FILES 32
++
++typedef struct
++{
++    char name[256];
++    unsigned char *bytes;
++    size_t size;
++} af_file_t;
++
++static int af_load_dir(af_file_t *out)
++{
++    DIR *d = opendir(AF_DIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        if (e->d_name[0] == '.') continue;
++        ASSERT_TRUE(n < AF_OPEN_FILES);
++        char path[512];
++        snprintf(path, sizeof(path), "%s%s%s", AF_DIR, PATH_SEPARATOR, e->d_name);
++        snprintf(out[n].name, sizeof(out[n].name), "%s", e->d_name);
++        FILE *f = fopen(path, "rb");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fseek(f, 0, SEEK_END), 0);
++        out[n].size = (size_t)ftell(f);
++        ASSERT_EQ(fseek(f, 0, SEEK_SET), 0);
++        out[n].bytes = malloc(out[n].size + 1);
++        ASSERT_TRUE(out[n].bytes != NULL);
++        ASSERT_EQ(fread(out[n].bytes, 1, out[n].size, f), out[n].size);
++        ASSERT_EQ(fclose(f), 0);
++        n++;
++    }
++    closedir(d);
++    return n;
++}
++
++static void af_free_dir(af_file_t *files, const int n)
++{
++    for (int i = 0; i < n; i++) free(files[i].bytes);
++}
++
++static int af_count_changed(const af_file_t *files, const int n)
++{
++    af_file_t now[AF_OPEN_FILES];
++    const int m = af_load_dir(now);
++    /* a log or a segment an open made for its appends holds only a header, and one that fails
++     * leaves it, as it always has */
++    int changed = 0;
++    for (int j = 0; j < m; j++)
++    {
++        int known = now[j].size == 8;
++        for (int i = 0; i < n; i++) known |= strcmp(now[j].name, files[i].name) == 0;
++        changed += !known;
++    }
++    for (int i = 0; i < n; i++)
++    {
++        int same = 0;
++        for (int j = 0; j < m; j++)
++            if (strcmp(now[j].name, files[i].name) == 0)
++                same = now[j].size == files[i].size &&
++                       memcmp(now[j].bytes, files[i].bytes, files[i].size) == 0;
++        changed += !same;
++    }
++    af_free_dir(now, m);
++    return changed;
++}
++
++/* how many adds may be staged beside the drop, enough to fill the batch it would be staged in */
++#define AF_DROP_STAGED_MAX 200
++
++/* a drop whose record could not be staged has left the set all the same, so it is owed: whatever
++ * commits next, with the changes staged beside it, has to leave the family out of the file too */
++void test_alloc_failure_staging_a_drop_is_owed(void)
++{
++    char path[512];
++    snprintf(path, sizeof(path), "%s%sMANIFEST", AF_DIR, PATH_SEPARATOR);
++    int refused = 0;
++    for (int staged = 0; staged <= AF_DROP_STAGED_MAX && refused < 3; staged++)
++    {
++        (void)remove_directory(AF_DIR);
++        ASSERT_EQ(mkdir(AF_DIR, 0755), 0);
++        alloc_fault_arm(0);
++        tidesdb_manifest_t *m = tidesdb_manifest_open(path);
++        ASSERT_TRUE(m != NULL);
++        const uint8_t blob[] = {1};
++        ASSERT_EQ(tidesdb_manifest_add_cf(m, 1, "going", blob, sizeof(blob)), 0);
++        ASSERT_EQ(tidesdb_manifest_add_cf(m, 2, "staying", blob, sizeof(blob)), 0);
++        ASSERT_EQ(tidesdb_manifest_commit(m, path, 1), 0);
++        for (int i = 0; i < staged; i++)
++            ASSERT_EQ(
++                tidesdb_manifest_add_sstable(m, 2, 1, (uint64_t)i + 1, 1, 1, MANIFEST_NO_PARTITION),
++                0);
++        alloc_fault_arm(1);
++        const int rc = tidesdb_manifest_drop_cf(m, 1);
++        alloc_fault_arm(0);
++        ASSERT_EQ(tidesdb_manifest_owes_snapshot(m), rc != 0);
++        refused += rc != 0;
++        ASSERT_EQ(tidesdb_manifest_commit(m, path, 1), 0);
++        tidesdb_manifest_close(m);
++
++        m = tidesdb_manifest_open(path);
++        ASSERT_TRUE(m != NULL);
++        uint64_t id = 0;
++        ASSERT_TRUE(tidesdb_manifest_cf_id_by_name(m, "going", &id) != 0);
++        ASSERT_EQ(tidesdb_manifest_cf_id_by_name(m, "staying", &id), 0);
++        ASSERT_EQ(tidesdb_manifest_copy_entries(m, 2, NULL, 0), staged);
++        tidesdb_manifest_close(m);
++    }
++    printf("staged drop sweep: %d refused\n", refused);
++    ASSERT_TRUE(refused > 0);
++    (void)remove_directory(AF_DIR);
++}
++
+ /* the union a merge carries its intervals in is whole or refused. the inputs are sets alone, which
+  * is all a merge below the largest level asks of them */
+ #define AF_UNION_INPUTS 3
+@@ -1044,6 +1160,49 @@ void test_alloc_failure_in_a_merge_keeps_range_deletes(void)
+     af_range_sweep(AF_PHASE_MERGE);
+ }
+ 
++/* an allocation refused while the manifest's log is opened says nothing about the file, which
++ * stays. the log holds no block, since a replay's allocations are the replay's to answer for */
++void test_alloc_failure_opening_a_manifest_keeps_the_file(void)
++{
++    (void)remove_directory(AF_DIR);
++    ASSERT_EQ(mkdir(AF_DIR, 0755), 0);
++    char path[512];
++    snprintf(path, sizeof(path), "%s%sMANIFEST", AF_DIR, PATH_SEPARATOR);
++    alloc_fault_arm(0);
++    tidesdb_manifest_t *m = tidesdb_manifest_open(path);
++    ASSERT_TRUE(m != NULL);
++    tidesdb_manifest_close(m);
++    af_file_t files[AF_OPEN_FILES];
++    const int n = af_load_dir(files);
++    ASSERT_EQ(n, 1);
++
++    alloc_fault_arm(0);
++    m = tidesdb_manifest_open(path);
++    ASSERT_TRUE(m != NULL);
++    const uint64_t reach = alloc_fault_count();
++    tidesdb_manifest_close(m);
++    int refused = 0;
++    for (uint64_t nth = 1; nth <= reach; nth++)
++    {
++        alloc_fault_arm(nth);
++        m = tidesdb_manifest_open(path);
++        alloc_fault_arm(0);
++        if (m)
++        {
++            ASSERT_EQ(tidesdb_manifest_self_healed(m), 0);
++            tidesdb_manifest_close(m);
++        }
++        else
++            refused++;
++        ASSERT_EQ(af_count_changed(files, n), 0);
++    }
++    printf("manifest open sweep: %llu allocations, %d refused the open\n",
++           (unsigned long long)reach, refused);
++    ASSERT_TRUE(refused > 0);
++    af_free_dir(files, n);
++    (void)remove_directory(AF_DIR);
++}
++
+ int main(int argc, char **argv)
+ {
+     af_exe = argv[0];
+@@ -1063,6 +1222,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_in_a_union_is_reported, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_flush_keeps_range_deletes, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_merge_keeps_range_deletes, tests_passed);
++    RUN_TEST(test_alloc_failure_staging_a_drop_is_owed, tests_passed);
++    RUN_TEST(test_alloc_failure_opening_a_manifest_keeps_the_file, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/block_manager__tests.c b/test/block_manager__tests.c
+index 18364db..950adb9 100644
+--- a/test/block_manager__tests.c
++++ b/test/block_manager__tests.c
+@@ -13,8 +13,13 @@
+ #include "test_utils.h"
+ #ifndef _WIN32
+ #include <signal.h>
++#include <sys/stat.h>
+ #include <sys/time.h>
+ #endif
++#ifdef __linux__
++#include <sys/syscall.h> /* the pread this file defines in place of the library's */
++#include <unistd.h>
++#endif
+ 
+ static int tests_passed = 0;
+ static int tests_failed = 0;
+@@ -2156,6 +2161,138 @@ void test_block_manager_validate_zero_size_file(void)
+     remove("test_zero.db");
+ }
+ 
++#ifdef __linux__
++/* which of this thread's reads is to fail, counted from 1; 0 for none. or, when bad_page is not
++ * negative, every read that starts in that page, one that runs into it giving the bytes before */
++static __thread int bad_read = 0;
++static __thread int reads_seen = 0;
++static __thread int reads_failed = 0;
++static __thread int64_t bad_page = -1;
++#define BAD_PAGE_SIZE 4096
++
++ssize_t pread(int fd, void *buf, size_t count, off_t offset)
++{
++    reads_seen++;
++    const int in_page = bad_page >= 0 && offset >= bad_page && offset < bad_page + BAD_PAGE_SIZE;
++    if (in_page || (bad_read != 0 && reads_seen == bad_read))
++    {
++        reads_failed++;
++        errno = EIO;
++        return -1;
++    }
++    if (bad_page >= 0 && offset < bad_page && offset + (int64_t)count > bad_page)
++        count = (size_t)(bad_page - offset);
++    return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
++}
++
++#define VALIDATE_PATH   "validate_unread.db"
++#define VALIDATE_BLOCKS 40 /* enough to span several pages */
++#define VALIDATE_LEN    400
++#define VALIDATE_MAX    (VALIDATE_BLOCKS * (VALIDATE_LEN + 16) + 4 * BAD_PAGE_SIZE)
++
++/* the shapes a permissive validation would cut */
++enum
++{
++    VALIDATE_WHOLE,
++    VALIDATE_ZERO_TAIL,
++    VALIDATE_GARBAGE_TAIL,
++    VALIDATE_LYING_FOOTER,
++    VALIDATE_TOO_SMALL,
++    VALIDATE_SHAPES
++};
++
++static size_t validate_make(const int shape, unsigned char *out)
++{
++    (void)remove(VALIDATE_PATH);
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open(&bm, VALIDATE_PATH, BLOCK_MANAGER_SYNC_NONE), 0);
++    char data[VALIDATE_LEN];
++    for (int i = 0; i < VALIDATE_BLOCKS && shape != VALIDATE_TOO_SMALL; i++)
++    {
++        memset(data, 'a' + i % 26, sizeof(data));
++        ASSERT_TRUE(block_manager_write_raw(bm, (uint8_t *)data, sizeof(data)) >= 0);
++    }
++    ASSERT_EQ(block_manager_close(bm), 0);
++    FILE *f = fopen(VALIDATE_PATH, "rb");
++    ASSERT_TRUE(f != NULL);
++    memset(out, 0, VALIDATE_MAX);
++    size_t size = fread(out, 1, VALIDATE_MAX, f);
++    ASSERT_EQ(fclose(f), 0);
++    if (shape == VALIDATE_ZERO_TAIL) size += 2 * BAD_PAGE_SIZE;
++    if (shape == VALIDATE_GARBAGE_TAIL)
++    {
++        memset(out + size, 0xAB, BAD_PAGE_SIZE);
++        size += BAD_PAGE_SIZE;
++    }
++    if (shape == VALIDATE_LYING_FOOTER)
++        encode_uint32_le_compat(out + size - BLOCK_MANAGER_FOOTER_SIZE, 1u << 30);
++    if (shape == VALIDATE_TOO_SMALL) size += 5;
++    return size;
++}
++
++static int validate_same(const unsigned char *bytes, const size_t size)
++{
++    static unsigned char now[VALIDATE_MAX + 1];
++    FILE *f = fopen(VALIDATE_PATH, "rb");
++    ASSERT_TRUE(f != NULL);
++    const size_t got = fread(now, 1, sizeof(now), f);
++    ASSERT_EQ(fclose(f), 0);
++    return got == size && memcmp(now, bytes, size) == 0;
++}
++
++/* validate the shape permissively under whatever fault is set, returning whether one was met */
++static int validate_round(const unsigned char *bytes, const size_t size, const int nth,
++                          const int64_t page)
++{
++    FILE *f = fopen(VALIDATE_PATH, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(bytes, 1, size, f), size);
++    ASSERT_EQ(fclose(f), 0);
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open(&bm, VALIDATE_PATH, BLOCK_MANAGER_SYNC_NONE), 0);
++    reads_seen = reads_failed = 0;
++    bad_read = nth;
++    bad_page = page;
++    const int rc = block_manager_validate_last_block(bm, BLOCK_MANAGER_PERMISSIVE_BLOCK_VALIDATION);
++    const int met = reads_failed > 0;
++    bad_read = 0;
++    bad_page = -1;
++    ASSERT_EQ(block_manager_close(bm), 0);
++    if (met)
++    {
++        ASSERT_EQ(rc, -1);
++        ASSERT_TRUE(validate_same(bytes, size));
++    }
++    /* nor is a page dropped that was never asked for */
++    struct stat st;
++    ASSERT_EQ(stat(VALIDATE_PATH, &st), 0);
++    if (page >= 0) ASSERT_TRUE((size_t)st.st_size == size || st.st_size > page + BAD_PAGE_SIZE);
++    return met;
++}
++#endif
++
++/* a permissive validation truncates on what it read. a read that fails, whichever it is and
++ * whatever the file looks like, fails the validation and leaves every byte */
++void test_block_manager_validate_keeps_what_it_could_not_read(void)
++{
++#ifdef __linux__
++    static unsigned char bytes[VALIDATE_MAX];
++    for (int shape = 0; shape < VALIDATE_SHAPES; shape++)
++    {
++        const size_t size = validate_make(shape, bytes);
++        int met = 0;
++        for (int nth = 1; validate_round(bytes, size, nth, -1); nth++) met++;
++        for (int64_t page = BAD_PAGE_SIZE; page < (int64_t)size; page += BAD_PAGE_SIZE)
++            met += validate_round(bytes, size, 0, page);
++        ASSERT_TRUE(met > 0);
++        /* and with nothing failing it does what it did */
++        ASSERT_EQ(validate_round(bytes, size, 0, -1), 0);
++        ASSERT_EQ(validate_same(bytes, size), shape == VALIDATE_WHOLE);
++    }
++    (void)remove(VALIDATE_PATH);
++#endif
++}
++
+ void test_block_manager_footer_corruption_mid_file(void)
+ {
+     (void)remove("test_mid_corrupt.db");
+@@ -3337,6 +3474,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_block_manager_goto_last_after_reopen, tests_passed);
+     RUN_TEST(test_block_manager_concurrent_file_extension, tests_passed);
+     RUN_TEST(test_block_manager_open_safety, tests_passed);
++    RUN_TEST(test_block_manager_validate_keeps_what_it_could_not_read, tests_passed);
+     RUN_TEST(test_block_manager_validate_last_block, tests_passed);
+     RUN_TEST(test_block_manager_get_size, tests_passed);
+     RUN_TEST(test_block_manager_seek_and_goto, tests_passed);
+diff --git a/test/column_family__tests.c b/test/column_family__tests.c
+index ab2950a..3bd618b 100644
+--- a/test/column_family__tests.c
++++ b/test/column_family__tests.c
+@@ -282,10 +282,9 @@ static void corrupt_klog(const char *dir, uint64_t cf_id, uint64_t id)
+     ASSERT_EQ(fclose(f), 0);
+ }
+ 
+-/* crash recovery self-heals past an unreadable L1 segment rather than refusing the open, since a
+- * torn flush output's data still replays from its WAL generation; a good sstable at a deeper level
+- * loads */
+-void test_cf_open_self_heals_torn_l1(void)
++/* a torn L1 segment fails the open as a deeper one does: nothing on disk says that the log its
++ * flush wrote from is still there to replay it */
++void test_cf_open_fails_on_torn_l1(void)
+ {
+     db_services_t dv;
+     db_services_open(&dv);
+@@ -319,14 +318,11 @@ void test_cf_open_self_heals_torn_l1(void)
+               0);
+ 
+     cf_t *opened = NULL;
+-    ASSERT_EQ(cf_open(TEST_CF_DB_DIR, manifest, TEST_CF_ID, TEST_CF_NAME, blob, blob_len, NULL,
+-                      dv.vlog, dv.cache, &dv.fdm, BLOCK_MANAGER_SYNC_NONE, NULL, NULL, &opened),
+-              0);
+-    ASSERT_TRUE(opened != NULL);
+-    ASSERT_EQ(level_set_count(opened->levels, 1), 0); /* the torn L1 was skipped */
+-    ASSERT_EQ(level_set_count(opened->levels, 2), 1); /* the good deeper sstable loaded */
++    ASSERT_TRUE(cf_open(TEST_CF_DB_DIR, manifest, TEST_CF_ID, TEST_CF_NAME, blob, blob_len, NULL,
++                        dv.vlog, dv.cache, &dv.fdm, BLOCK_MANAGER_SYNC_NONE, NULL, NULL,
++                        &opened) != 0);
++    ASSERT_TRUE(opened == NULL);
+ 
+-    cf_free(opened);
+     free(blob);
+     tidesdb_manifest_close(manifest);
+     db_services_close(&dv);
+@@ -411,7 +407,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_cf_create_invalid, tests_passed);
+     RUN_TEST(test_cf_open_empty, tests_passed);
+     RUN_TEST(test_cf_open_rebuilds_levels, tests_passed);
+-    RUN_TEST(test_cf_open_self_heals_torn_l1, tests_passed);
++    RUN_TEST(test_cf_open_fails_on_torn_l1, tests_passed);
+     RUN_TEST(test_cf_open_fails_on_torn_deep_level, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
+index ed436b7..5b75eac 100644
+--- a/test/crash_recovery__tests.c
++++ b/test/crash_recovery__tests.c
+@@ -9,10 +9,23 @@
+ #include <stdatomic.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __linux__
++#include <dirent.h>
++#include <fcntl.h>
++#include <stdarg.h>
++#include <sys/stat.h>
++#include <sys/syscall.h> /* the pread and others this file defines in place of the library's */
++#include <sys/uio.h>
++#include <unistd.h>
++#endif
+ 
+ #include "../include/db.h"
+-#include "../src/compat.h" /* pthreads and usleep via the platform shim */
++#include "../src/column_family/cf_config.h" /* cf_config_serialize, for a seeded record */
++#include "../src/compat.h"                  /* pthreads and usleep via the platform shim */
++#include "../src/engine/engine.h"           /* engine_vlog_gc, for a direct value-log reclaim */
++#include "../src/io/block_manager.h"        /* block_manager_checksum */
+ #include "../src/io/block_manager_fault.h"
++#include "../src/manifest/manifest.h"
+ #include "test_utils.h" /* spawn-self and the stdio sync, plus _exit on either platform */
+ 
+ static int tests_passed = 0;
+@@ -37,6 +50,8 @@ static int tests_failed = 0;
+ #define CR_PHASE_MERGED  "merged"
+ #define CR_PHASE_SPLIT   "split"
+ #define CR_PHASE_REOPEN  "reopen"
++#define CR_PHASE_STORE   "store"
++#define CR_PHASE_DROP    "drop"
+ 
+ /* how the open phase's child reports what tidesdb_open returned, distinct from each other and from
+  * the status of a child that failed to start */
+@@ -102,6 +117,17 @@ static tidesdb_config_t cr_config(char *dir)
+     return cfg;
+ }
+ 
++#if defined(TDB_FAULT_INJECTION) || defined(__linux__)
++static _Atomic(int) cr_flush_done = 0;
++
++static void *cr_flush_thread(void *arg)
++{
++    (void)tidesdb_flush_memtable((tidesdb_t *)arg);
++    atomic_store_explicit(&cr_flush_done, 1, memory_order_release);
++    return NULL;
++}
++#endif
++
+ /* the rounds that tear a write need the injector, which only a build of the library for tests has;
+  * a library built without it still runs the rest */
+ #ifdef TDB_FAULT_INJECTION
+@@ -114,15 +140,6 @@ static void cr_run_round(const char *phase, uint64_t nth)
+     ASSERT_EQ(test_spawn_self(cr_exe, CR_CHILD_FLAG, phase, nth_text, NULL), 0);
+ }
+ 
+-static _Atomic(int) cr_flush_done = 0;
+-
+-static void *cr_flush_thread(void *arg)
+-{
+-    (void)tidesdb_flush_memtable((tidesdb_t *)arg);
+-    atomic_store_explicit(&cr_flush_done, 1, memory_order_release);
+-    return NULL;
+-}
+-
+ /* the child: commit CR_KEYS spillable keys, arm a torn write at the nth flush write, run the flush
+  * on a thread, and crash the moment the tear lands (or the flush finishes cleanly for a large n) */
+ static void cr_child(char *dir, uint64_t nth)
+@@ -730,6 +747,941 @@ void test_crash_recovery_clock_covers_range_deletes_a_split_merge_carried(void)
+     (void)remove_directory(CR_DIR);
+ }
+ 
++#ifdef __linux__
++/* ===== reads that fail while a database is opened ===== */
++
++#define CR_BAD_PAGE      4096
++#define CR_STORE_DIR     "." PATH_SEPARATOR "test_crash_recovery_store"
++#define CR_DROP_SEGMENT  2048 /* so a few values fill one */
++#define CR_STORE_LOGS    "." PATH_SEPARATOR "test_crash_recovery_logs"
++#define CR_STORE_KEYS    240   /* per part, enough that every file spans several pages */
++#define CR_STORE_DEEP    "def" /* parts that only make the deeper level outweigh L1 */
++#define CR_STORE_PARTS   "abc" CR_STORE_DEEP
++#define CR_STORE_GONE    40 /* keys of the deepest part a range delete in L1 covers */
++#define CR_STORE_VAL_MAX CR_VAL_LEN
++#define CR_STORE_INLINE  40 /* under the spill threshold, so these stay in the key logs */
++#define CR_STORE_TAIL    8192
++#define CR_STORE_FILES   64
++#define CR_NTH_MAX       24
++#define CR_WAL_EXT       ".log"
++#define CR_VLOG_EXT      ".vlog"
++#define CR_KLOG_EXT      ".klog"
++
++/* the file whose reads fail, by inode, 0 for none, and which of them: those that reach the page at
++ * cr_bad_page, or when that is negative the cr_bad_nth read of the file alone. only the thread that
++ * armed it is failed, so what background work reads afterwards is not counted as the open's. a read
++ * that runs into a bad page gives the bytes before it and only one that starts in it fails, which
++ * is how a device reports one */
++static __thread uint64_t cr_bad_inode = 0;
++static __thread int64_t cr_bad_page = -1;
++static __thread int cr_bad_nth = 0;
++static __thread int cr_bad_seen = 0;
++static __thread int cr_bad_trips = 0;
++
++/* which of this thread's calls is to fail, counted from 1 and naming the file when a path is given;
++ * 0 for none. the stat of a file and the open of one */
++static __thread int cr_bad_fstat = 0;
++static __thread int cr_bad_lseek = 0; /* and every seek of the file as well */
++static __thread const char *cr_bad_open = NULL;
++/* set to refuse every write to a manifest or the snapshot that would replace it, on any thread */
++static _Atomic(int) cr_no_manifest_writes = 0;
++
++static int cr_real_fstat(int fd, struct stat *st)
++{
++    return (int)syscall(SYS_newfstatat, fd, "", st, AT_EMPTY_PATH);
++}
++
++int fstat(int fd, struct stat *st)
++{
++    if (cr_bad_fstat != 0)
++    {
++        struct stat own;
++        if (cr_bad_inode == 0 ||
++            (cr_real_fstat(fd, &own) == 0 && (uint64_t)own.st_ino == cr_bad_inode))
++        {
++            if (--cr_bad_fstat == 0)
++            {
++                cr_bad_trips++;
++                errno = EIO;
++                return -1;
++            }
++        }
++    }
++    return cr_real_fstat(fd, st);
++}
++
++off_t lseek(int fd, off_t offset, int whence)
++{
++    struct stat st;
++    if (cr_bad_lseek && cr_bad_inode != 0 && cr_real_fstat(fd, &st) == 0 &&
++        (uint64_t)st.st_ino == cr_bad_inode)
++    {
++        errno = EIO;
++        return -1;
++    }
++    return (off_t)syscall(SYS_lseek, fd, offset, whence);
++}
++
++int open(const char *path, int flags, ...)
++{
++    mode_t mode = 0;
++    if (flags & O_CREAT)
++    {
++        va_list ap;
++        va_start(ap, flags);
++        mode = (mode_t)va_arg(ap, int);
++        va_end(ap);
++    }
++    if (cr_bad_open && strcmp(path, cr_bad_open) == 0)
++    {
++        cr_bad_trips++;
++        errno = EIO;
++        return -1;
++    }
++    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
++}
++
++static int cr_refuses_write(int fd)
++{
++    if (!atomic_load(&cr_no_manifest_writes)) return 0;
++    char link[64], target[512];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return 0;
++    target[n] = '\0';
++    return strstr(target, "MANIFEST") != NULL;
++}
++
++ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
++{
++    if (cr_refuses_write(fd))
++    {
++        errno = ENOSPC;
++        return -1;
++    }
++    return (ssize_t)syscall(SYS_pwrite64, fd, buf, count, offset);
++}
++
++ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
++{
++    if (cr_refuses_write(fd))
++    {
++        errno = ENOSPC;
++        return -1;
++    }
++    return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
++}
++
++ssize_t pread(int fd, void *buf, size_t count, off_t offset)
++{
++    struct stat st;
++    if (cr_bad_inode != 0 && cr_bad_fstat == 0 && cr_real_fstat(fd, &st) == 0 &&
++        (uint64_t)st.st_ino == cr_bad_inode)
++    {
++        if (cr_bad_page < 0)
++        {
++            if (++cr_bad_seen == cr_bad_nth)
++            {
++                cr_bad_trips++;
++                errno = EIO;
++                return -1;
++            }
++        }
++        else if (offset + (int64_t)count > cr_bad_page && offset < cr_bad_page + CR_BAD_PAGE &&
++                 cr_bad_page < st.st_size)
++        {
++            if (offset >= cr_bad_page)
++            {
++                cr_bad_trips++;
++                errno = EIO;
++                return -1;
++            }
++            count = (size_t)(cr_bad_page - offset);
++        }
++    }
++    return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
++}
++
++static void cr_fault_page(const char *path, const int64_t page)
++{
++    struct stat st;
++    ASSERT_EQ(stat(path, &st), 0);
++    cr_bad_page = page;
++    cr_bad_trips = 0;
++    cr_bad_inode = (uint64_t)st.st_ino;
++}
++
++static void cr_fault_nth(const char *path, const int nth)
++{
++    struct stat st;
++    ASSERT_EQ(stat(path, &st), 0);
++    cr_bad_page = -1;
++    cr_bad_nth = nth;
++    cr_bad_seen = 0;
++    cr_bad_trips = 0;
++    cr_bad_inode = (uint64_t)st.st_ino;
++}
++
++static void cr_fault_clear(void)
++{
++    cr_bad_inode = 0;
++    cr_bad_fstat = 0;
++    cr_bad_lseek = 0;
++    cr_bad_open = NULL;
++}
++
++/* one file of a directory as it was */
++typedef struct
++{
++    char name[256];
++    unsigned char *bytes;
++    size_t size;
++} cr_file_t;
++
++static void cr_path(char *out, const size_t cap, const char *dir, const char *name)
++{
++    const int n = snprintf(out, cap, "%s%s%s", dir, PATH_SEPARATOR, name);
++    ASSERT_TRUE(n > 0 && (size_t)n < cap);
++}
++
++static int cr_has_ext(const char *name, const char *ext)
++{
++    const size_t n = strlen(name), e = strlen(ext);
++    return n > e && strcmp(name + n - e, ext) == 0;
++}
++
++static unsigned char *cr_read_file(const char *path, size_t *out_size)
++{
++    FILE *f = fopen(path, "rb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fseek(f, 0, SEEK_END), 0);
++    const long size = ftell(f);
++    ASSERT_TRUE(size >= 0);
++    ASSERT_EQ(fseek(f, 0, SEEK_SET), 0);
++    unsigned char *bytes = malloc((size_t)size + 1);
++    ASSERT_TRUE(bytes != NULL);
++    ASSERT_EQ(fread(bytes, 1, (size_t)size, f), (size_t)size);
++    ASSERT_EQ(fclose(f), 0);
++    *out_size = (size_t)size;
++    return bytes;
++}
++
++static void cr_write_file(const char *path, const unsigned char *bytes, const size_t size)
++{
++    FILE *f = fopen(path, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(bytes, 1, size, f), size);
++    ASSERT_EQ(fclose(f), 0);
++}
++
++static int cr_load_dir(const char *dir, cr_file_t *out)
++{
++    DIR *d = opendir(dir);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        if (e->d_name[0] == '.') continue;
++        ASSERT_TRUE(n < CR_STORE_FILES);
++        char path[512];
++        cr_path(path, sizeof(path), dir, e->d_name);
++        snprintf(out[n].name, sizeof(out[n].name), "%s", e->d_name);
++        out[n].bytes = cr_read_file(path, &out[n].size);
++        n++;
++    }
++    closedir(d);
++    return n;
++}
++
++static void cr_free_dir(cr_file_t *files, const int n)
++{
++    for (int i = 0; i < n; i++) free(files[i].bytes);
++}
++
++static void cr_restore_dir(const char *dir, const cr_file_t *files, const int n)
++{
++    (void)remove_directory(dir);
++    ASSERT_EQ(mkdir(dir, 0755), 0);
++    for (int i = 0; i < n; i++)
++    {
++        char path[512];
++        cr_path(path, sizeof(path), dir, files[i].name);
++        cr_write_file(path, files[i].bytes, files[i].size);
++    }
++}
++
++/* how many files of dir differ from the ones given, a file added or gone counted too. a log or a
++ * segment of nothing but a header is not: an open makes the ones it will append to, and one that
++ * fails leaves them, as it always has */
++static int cr_count_changed(const char *dir, const cr_file_t *files, const int n)
++{
++    cr_file_t now[CR_STORE_FILES];
++    const int m = cr_load_dir(dir, now);
++    int changed = 0;
++    for (int i = 0; i < n; i++)
++    {
++        int same = 0;
++        for (int j = 0; j < m; j++)
++            if (strcmp(now[j].name, files[i].name) == 0)
++                same = now[j].size == files[i].size &&
++                       memcmp(now[j].bytes, files[i].bytes, files[i].size) == 0;
++        if (!same) fprintf(stderr, "  %s of %zu bytes was changed\n", files[i].name, files[i].size);
++        changed += !same;
++    }
++    for (int j = 0; j < m; j++)
++    {
++        int known = 0;
++        for (int i = 0; i < n; i++) known |= strcmp(now[j].name, files[i].name) == 0;
++        if (known || (now[j].size == 8 && (cr_has_ext(now[j].name, CR_WAL_EXT) ||
++                                           cr_has_ext(now[j].name, CR_VLOG_EXT))))
++            continue;
++        fprintf(stderr, "  %s of %zu bytes appeared\n", now[j].name, now[j].size);
++        changed++;
++    }
++    cr_free_dir(now, m);
++    return changed;
++}
++
++/* key i of a part, its value, which is inline for the even ones, and whether it was deleted */
++static size_t cr_store_kv(const char part, const int i, char *key, uint8_t *val)
++{
++    snprintf(key, 16, "%c%04d", part, i);
++    const size_t len = i % 4 == 0 ? CR_STORE_VAL_MAX : CR_STORE_INLINE;
++    memset(val, 'a' + (i % 26), len);
++    val[0] = (uint8_t)part;
++    return len;
++}
++
++static void cr_store_put_part(tidesdb_t *db, tidesdb_column_family_t *cf, const char part)
++{
++    for (int i = 0; i < CR_STORE_KEYS; i++)
++    {
++        char key[16];
++        uint8_t val[CR_STORE_VAL_MAX];
++        const size_t len = cr_store_kv(part, i, key, val);
++        tidesdb_txn_t *t = NULL;
++        if (tidesdb_txn_begin(db, &t) != TDB_SUCCESS) _exit(1);
++        const int put = tidesdb_txn_put(t, cf, (const uint8_t *)key, strlen(key), val, len, -1);
++        if (put != TDB_SUCCESS || tidesdb_txn_commit(t) != TDB_SUCCESS) _exit(1);
++        tidesdb_txn_free(t);
++    }
++}
++
++/* cut the preallocated tail of a log down to a size worth copying, keeping some of it, since a tail
++ * of zeroes is what a crash leaves after the last record */
++static void cr_shorten_tail(cr_file_t *f)
++{
++    size_t end = f->size;
++    while (end > 0 && f->bytes[end - 1] == 0) end--;
++    if (f->size > end + CR_STORE_TAIL) f->size = end + CR_STORE_TAIL;
++}
++
++/* copy the logs aside as they are before a flush unlinks them */
++static void cr_store_keep_logs(const char *dir)
++{
++    (void)remove_directory(CR_STORE_LOGS);
++    if (mkdir(CR_STORE_LOGS, 0755) != 0) _exit(1);
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_load_dir(dir, files);
++    for (int i = 0; i < n; i++)
++    {
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_LOGS, files[i].name);
++        cr_shorten_tail(&files[i]);
++        if (cr_has_ext(files[i].name, CR_WAL_EXT))
++            cr_write_file(path, files[i].bytes, files[i].size);
++    }
++    cr_free_dir(files, n);
++}
++
++/* the child: part a merged below L1, part b and a range delete over the start of a in L1, part c in
++ * the log alone, and values of each in the value log. it then dies without a close */
++static void cr_store_child(char *dir)
++{
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    if (tidesdb_open(&cfg, &db) != TDB_SUCCESS) _exit(1);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    /* no merge of its own accord, so what each file holds is known */
++    cc.l1_file_count_trigger = 0;
++    cc.tombstone_density_trigger = 0;
++    cc.level_size_ratio = 2;
++    if (tidesdb_create_column_family(db, CR_CF, &cc) != TDB_SUCCESS) _exit(1);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, CR_CF);
++
++    cr_store_put_part(db, cf, 'a');
++    for (const char *p = CR_STORE_DEEP; *p; p++) cr_store_put_part(db, cf, *p);
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    int merged;
++    while ((merged = tidesdb_compact(db, cf)) == TDB_ERR_LOCKED) usleep(1000);
++    if (merged != TDB_SUCCESS) _exit(1);
++
++    char key[16], hi[16];
++    uint8_t val[CR_STORE_VAL_MAX];
++    (void)cr_store_kv('a', 0, key, val);
++    (void)cr_store_kv('a', CR_STORE_GONE, hi, val);
++    tidesdb_txn_t *t = NULL;
++    if (tidesdb_txn_begin(db, &t) != TDB_SUCCESS) _exit(1);
++    if (tidesdb_txn_delete_range(t, cf, (const uint8_t *)key, strlen(key), (const uint8_t *)hi,
++                                 strlen(hi)) != TDB_SUCCESS ||
++        tidesdb_txn_commit(t) != TDB_SUCCESS)
++        _exit(1);
++    tidesdb_txn_free(t);
++    cr_store_put_part(db, cf, 'b');
++    cr_store_keep_logs(dir);
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    cr_store_put_part(db, cf, 'c');
++    _exit(0);
++}
++
++/* how many keys of the parts do not read as the child left them */
++static int cr_store_wrong(tidesdb_t *db, const char *family, const char *parts)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, family);
++    if (!cf) return -1;
++    int wrong = 0;
++    for (const char *p = parts; *p; p++)
++        for (int i = 0; i < CR_STORE_KEYS; i++)
++        {
++            char key[16];
++            uint8_t val[CR_STORE_VAL_MAX];
++            const size_t len = cr_store_kv(*p, i, key, val);
++            const int gone = *p == 'a' && i < CR_STORE_GONE;
++            uint8_t *v = NULL;
++            size_t vs = 0;
++            tidesdb_txn_t *rt = NULL;
++            ASSERT_EQ(tidesdb_txn_begin(db, &rt), TDB_SUCCESS);
++            const int rc = tidesdb_txn_get(rt, cf, (const uint8_t *)key, strlen(key), &v, &vs);
++            if (gone)
++                wrong += rc != TDB_ERR_NOT_FOUND;
++            else
++                wrong += rc != TDB_SUCCESS || vs != len || memcmp(v, val, len) != 0;
++            if (rc == TDB_SUCCESS) free(v);
++            (void)tidesdb_txn_rollback(rt);
++            tidesdb_txn_free(rt);
++        }
++    return wrong;
++}
++
++static int cr_make_store(cr_file_t *files)
++{
++    (void)remove_directory(CR_STORE_DIR);
++    int code = -1;
++    ASSERT_EQ(test_spawn_self(cr_exe, CR_CHILD_FLAG, CR_PHASE_STORE, "0", &code), 0);
++    ASSERT_EQ(code, 0);
++    const int n = cr_load_dir(CR_STORE_DIR, files);
++    int klogs = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (cr_has_ext(files[i].name, CR_WAL_EXT) || cr_has_ext(files[i].name, CR_VLOG_EXT))
++            cr_shorten_tail(&files[i]);
++        fprintf(stderr, "store file %s %zu bytes\n", files[i].name, files[i].size);
++        klogs += cr_has_ext(files[i].name, CR_KLOG_EXT);
++    }
++    ASSERT_EQ(klogs, 2);
++    (void)remove_directory(CR_STORE_DIR);
++    return n;
++}
++
++/* what one open under a fault did */
++typedef struct
++{
++    int tripped;
++    int rc;
++    int lost; /* whether a file of a failed open changed, or a key did not read back after it */
++    int bad;  /* that, or an open that met the fault and succeeded all the same */
++} cr_round_t;
++
++/* open the store with the fault the caller armed, then again with none. an open that met the fault
++ * must fail and leave every file as it was, and the one after it must find every key */
++static cr_round_t cr_fault_round(const char *what, const char *name, const long at,
++                                 const cr_file_t *files, const int n, const char *family)
++{
++    cr_round_t r = {0};
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    r.rc = tidesdb_open(&cfg, &db);
++    r.tripped = cr_bad_trips > 0;
++    cr_fault_clear();
++    int changed = 0;
++    if (r.rc == TDB_SUCCESS)
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    else
++        changed = cr_count_changed(CR_STORE_DIR, files, n);
++
++    db = NULL;
++    const int again = tidesdb_open(&cfg, &db);
++    const int wrong = again == TDB_SUCCESS ? cr_store_wrong(db, family, CR_STORE_PARTS) : -1;
++    if (again == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    r.lost = changed > 0 || wrong != 0;
++    r.bad = r.lost || (r.tripped && r.rc == TDB_SUCCESS);
++    if (r.bad)
++        fprintf(stderr,
++                "%s %s at %ld: tripped %d, open %d, %d files changed, next open %d, "
++                "%d keys wrong\n",
++                what, name, at, r.tripped, r.rc, changed, again, wrong);
++    return r;
++}
++
++/* fail every page, then every read by its place in the order, of every file with the extension */
++static void cr_sweep_faults(const char *ext)
++{
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    int rounds = 0, tripped = 0, bad = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (!cr_has_ext(files[i].name, ext)) continue;
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[i].name);
++        for (int64_t page = 0; page < (int64_t)files[i].size; page += CR_BAD_PAGE)
++        {
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_page(path, page);
++            const cr_round_t r = cr_fault_round("page", files[i].name, (long)page, files, n, CR_CF);
++            rounds++;
++            tripped += r.tripped;
++            bad += r.bad;
++        }
++        for (int nth = 1; nth <= CR_NTH_MAX; nth++)
++        {
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_nth(path, nth);
++            const cr_round_t r = cr_fault_round("read", files[i].name, nth, files, n, CR_CF);
++            rounds++;
++            tripped += r.tripped;
++            bad += r.bad;
++            if (!r.tripped) break;
++        }
++    }
++    fprintf(stderr, "%s: %d rounds, %d met the fault, %d bad\n", ext, rounds, tripped, bad);
++    ASSERT_TRUE(tripped > 0);
++    ASSERT_EQ(bad, 0);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++}
++#endif
++
++/* a read that fails says nothing about the table, so the open fails, every file stays byte for
++ * byte, and the keys are all back once the reads succeed. at L1 as well, where a table proven
++ * unfinished is passed over */
++void test_open_keeps_a_table_it_could_not_read(void)
++{
++#ifdef __linux__
++    cr_sweep_faults(CR_KLOG_EXT);
++#endif
++}
++
++#ifdef __linux__
++static int cr_find_ext(const cr_file_t *files, const int n, const char *ext, const int last)
++{
++    int at = -1;
++    for (int i = 0; i < n; i++)
++        if (cr_has_ext(files[i].name, ext) &&
++            (at < 0 || (strcmp(files[i].name, files[at].name) > 0) == last))
++            at = i;
++    ASSERT_TRUE(at >= 0);
++    return at;
++}
++#endif
++
++/* a table that is not whole fails the open, at L1 as below it, whatever its logs hold, and nothing
++ * is written: put back as it was, it opens with every key. lengths a torn output can have, none of
++ * it, and a byte changed anywhere in its footer or in the range deletes the footer names */
++void test_open_refuses_a_damaged_table_and_leaves_it(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    const int l1 = cr_find_ext(files, n, CR_KLOG_EXT, 1);
++    const size_t whole = files[l1].size;
++    const size_t cuts[] = {0, 4, 8, 20, whole / 2, whole - 1};
++    const int n_cuts = (int)(sizeof(cuts) / sizeof(cuts[0]));
++    unsigned char *good = files[l1].bytes;
++
++    /* the last block is the footer and the one before it the range deletes */
++    uint32_t footer_len = 0, dels_len = 0;
++    memcpy(&footer_len, good + whole - 8, sizeof(footer_len));
++    const size_t footer_at = whole - footer_len - 16;
++    memcpy(&dels_len, good + footer_at - 8, sizeof(dels_len));
++    const size_t dels_at = footer_at - dels_len - 16;
++
++    int refused = 0;
++    for (int c = -1; c < n_cuts + (int)(whole - dels_at); c++)
++    {
++        unsigned char *bytes = malloc(whole);
++        ASSERT_TRUE(bytes != NULL);
++        memcpy(bytes, good, whole);
++        size_t size = whole;
++        if (c >= 0 && c < n_cuts) size = cuts[c];
++        const size_t flip = c >= n_cuts ? dels_at + (size_t)(c - n_cuts) : 0;
++        /* a frame's own trailing size and magic are not read for a block a footer names */
++        if (c >= n_cuts && flip >= footer_at - 8 && flip < footer_at)
++        {
++            free(bytes);
++            continue;
++        }
++        if (c >= n_cuts) bytes[flip] ^= 0x41;
++        files[l1].bytes = bytes;
++        files[l1].size = size;
++        cr_restore_dir(CR_STORE_DIR, files, n);
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[l1].name);
++        if (c < 0) ASSERT_EQ(remove(path), 0);
++
++        char dir[] = CR_STORE_DIR;
++        tidesdb_config_t cfg = cr_config(dir);
++        tidesdb_t *db = NULL;
++        const int rc = tidesdb_open(&cfg, &db);
++        if (rc == TDB_SUCCESS)
++            fprintf(stderr, "damaged l1 case %d opened with %d keys wrong\n", c,
++                    cr_store_wrong(db, CR_CF, CR_STORE_PARTS));
++        ASSERT_TRUE(rc != TDB_SUCCESS);
++        refused++;
++        struct stat st;
++        if (c < 0)
++            ASSERT_TRUE(stat(path, &st) != 0 && errno == ENOENT);
++        else
++            ASSERT_EQ(cr_count_changed(CR_STORE_DIR, files, n), 0);
++
++        cr_write_file(path, good, whole);
++        files[l1].bytes = good;
++        files[l1].size = whole;
++        free(bytes);
++        /* reading it back is the slow part, so only for the shapes that differ in kind */
++        if (c > n_cuts) continue;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(cr_store_wrong(db, CR_CF, CR_STORE_PARTS), 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    fprintf(stderr, "damaged l1 table: %d shapes refused\n", refused);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
++/* a crash between a flush's commit and the unlink of its log leaves both, and replay then asks the
++ * tables about every record. a table read that fails there may fail the open or not, and either way
++ * every key is right */
++void test_failed_reads_while_replaying_a_flushed_log_lose_nothing(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES], logs[CR_STORE_FILES];
++    int n = cr_make_store(files);
++    const int n_logs = cr_load_dir(CR_STORE_LOGS, logs);
++    ASSERT_TRUE(n_logs > 0);
++    for (int i = 0; i < n_logs; i++)
++    {
++        int known = 0;
++        for (int j = 0; j < n; j++) known |= strcmp(files[j].name, logs[i].name) == 0;
++        if (known)
++            free(logs[i].bytes);
++        else
++            files[n++] = logs[i];
++    }
++    int lost = 0, met = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (!cr_has_ext(files[i].name, CR_KLOG_EXT)) continue;
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[i].name);
++        for (int nth = 1; nth <= 4 * CR_NTH_MAX; nth++)
++        {
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_nth(path, nth);
++            const cr_round_t r = cr_fault_round("replay read", files[i].name, nth, files, n, CR_CF);
++            lost += r.lost;
++            met += r.tripped;
++            if (!r.tripped) break;
++        }
++    }
++    fprintf(stderr, "flushed log beside its table: %d faults met, %d lost something\n", met, lost);
++    ASSERT_EQ(lost, 0);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
++/* a file whose size cannot be had is not an empty one to write a header to, and a manifest that
++ * cannot be opened, measured or read is not a damaged one: removed and rebuilt, every family would
++ * be renamed for its id */
++void test_open_keeps_a_file_it_could_not_stat(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    int bad = 0, met = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (strcmp(files[i].name, "LOCK") == 0) continue;
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[i].name);
++        for (int nth = 1; nth <= CR_NTH_MAX; nth++)
++        {
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_page(path, -1);
++            cr_bad_fstat = nth;
++            const cr_round_t r = cr_fault_round("fstat", files[i].name, nth, files, n, CR_CF);
++            /* a second look at a size already had is one the open can do without */
++            bad += nth == 1 ? r.bad : r.lost;
++            met += r.tripped;
++            if (!r.tripped) break;
++
++            /* a size that no call gives is not one of nothing */
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_page(path, -1);
++            cr_bad_fstat = nth;
++            cr_bad_lseek = 1;
++            bad += cr_fault_round("fstat and lseek", files[i].name, nth, files, n, CR_CF).bad;
++        }
++    }
++    fprintf(stderr, "fstat: %d met, %d bad\n", met, bad);
++    ASSERT_TRUE(met >= n - 1);
++    ASSERT_EQ(bad, 0);
++
++    char manifest[512];
++    cr_path(manifest, sizeof(manifest), CR_STORE_DIR, "MANIFEST");
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    cr_bad_trips = 0;
++    cr_bad_open = manifest;
++    ASSERT_EQ(cr_fault_round("open", "MANIFEST", 0, files, n, CR_CF).bad, 0);
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    cr_fault_nth(manifest, 1);
++    ASSERT_EQ(cr_fault_round("header", "MANIFEST", 1, files, n, CR_CF).bad, 0);
++
++    /* one whose bytes were read and are no header is still rebuilt from */
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    cr_write_file(manifest, (const unsigned char *)"not a manifest", 14);
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_TRUE(tidesdb_get_column_family(db, "cf_0000000000") != NULL);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
++/* range deletes whose block is whole by its checksum and says nothing sensible fail the open too */
++void test_open_refuses_range_deletes_it_cannot_parse(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    const int l1 = cr_find_ext(files, n, CR_KLOG_EXT, 1);
++    unsigned char *b = files[l1].bytes;
++    uint32_t footer_len = 0, dels_len = 0;
++    memcpy(&footer_len, b + files[l1].size - 8, sizeof(footer_len));
++    const size_t footer_at = files[l1].size - footer_len - 16;
++    memcpy(&dels_len, b + footer_at - 8, sizeof(dels_len));
++    unsigned char *dels = b + footer_at - dels_len - 8;
++    memset(dels, 0xFF, dels_len);
++    const uint32_t sum = block_manager_checksum(dels, dels_len);
++    memcpy(dels - 4, &sum, sizeof(sum));
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_TRUE(tidesdb_open(&cfg, &db) != TDB_SUCCESS);
++    ASSERT_EQ(cr_count_changed(CR_STORE_DIR, files, n), 0);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
++#ifdef __linux__
++/* what the drop phase's child does, by its crash point: stop after the drop that failed, flush the
++ * log first, reclaim the value log first, close instead, or make the family again and close */
++enum
++{
++    CR_DROP_STOP,
++    CR_DROP_FLUSH,
++    CR_DROP_RECLAIM,
++    CR_DROP_CLOSE,
++    CR_DROP_AGAIN
++};
++
++static void cr_drop_put(tidesdb_t *db, const char *family, const char *key)
++{
++    tidesdb_txn_t *t = NULL;
++    uint8_t val[CR_VAL_LEN];
++    memset(val, 'v', sizeof(val));
++    if (tidesdb_txn_begin(db, &t) != TDB_SUCCESS ||
++        tidesdb_txn_put(t, tidesdb_get_column_family(db, family), (const uint8_t *)key, strlen(key),
++                        val, sizeof(val), -1) != TDB_SUCCESS ||
++        tidesdb_txn_commit(t) != TDB_SUCCESS)
++        _exit(1);
++    tidesdb_txn_free(t);
++}
++
++/* whether a family's key reads back whole, -1 when there is no such family */
++static int cr_drop_has(tidesdb_t *db, const char *family, const char *key)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, family);
++    if (!cf) return -1;
++    tidesdb_txn_t *t = NULL;
++    uint8_t *v = NULL;
++    size_t vs = 0;
++    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++    const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &v, &vs);
++    const int whole = rc == TDB_SUCCESS && vs == CR_VAL_LEN;
++    if (rc == TDB_SUCCESS) free(v);
++    (void)tidesdb_txn_rollback(t);
++    tidesdb_txn_free(t);
++    return whole;
++}
++
++static void cr_drop_child(char *dir, uint64_t mode)
++{
++    tidesdb_config_t cfg = cr_config(dir);
++    cfg.vlog_segment_size = CR_DROP_SEGMENT;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    if (tidesdb_open(&cfg, &db) != TDB_SUCCESS ||
++        tidesdb_create_column_family(db, "d", &cc) != TDB_SUCCESS ||
++        tidesdb_create_column_family(db, "e", &cc) != TDB_SUCCESS)
++        _exit(1);
++    cr_drop_put(db, "d", "flushed");
++    /* on to another segment, so the first is the dropped family's alone and one a reclaim may take
++     */
++    for (int i = 0; i < 2 * CR_DROP_SEGMENT / CR_VAL_LEN; i++) cr_drop_put(db, "d", "rolled");
++    cr_drop_put(db, "e", "flushed");
++    if (tidesdb_flush_memtable(db) != TDB_SUCCESS) _exit(1);
++    cr_drop_put(db, "d", "logged");
++
++    atomic_store(&cr_no_manifest_writes, 1);
++    if (tidesdb_drop_column_family(db, "d") == TDB_SUCCESS) _exit(3);
++    /* the handle is gone with the first try, so a second finds nothing to drop and does no harm */
++    if (tidesdb_drop_column_family(db, "d") != TDB_ERR_NOT_FOUND) _exit(4);
++    if (mode == CR_DROP_FLUSH)
++    {
++        /* every run in it is the dropped family's, so the flush has nothing to name. it may report
++         * that it could not finish, and then the log has to be there */
++        pthread_t th;
++        if (pthread_create(&th, NULL, cr_flush_thread, db) != 0) _exit(1);
++        for (int i = 0; i < 1000 && !atomic_load(&cr_flush_done); i++) usleep(1000);
++    }
++    if (mode == CR_DROP_RECLAIM) engine_vlog_gc(db);
++    if (mode <= CR_DROP_RECLAIM) _exit(0);
++    atomic_store(&cr_no_manifest_writes, 0);
++    if (mode == CR_DROP_AGAIN)
++    {
++        if (tidesdb_create_column_family(db, "d", &cc) != TDB_SUCCESS) _exit(5);
++        cr_drop_put(db, "d", "again");
++    }
++    _exit(tidesdb_close(db) == TDB_SUCCESS ? 0 : 6);
++}
++#endif
++
++/* a drop whose commit failed has not happened on disk, so a crash brings the family back and it
++ * must come back whole: the files stay, and so does the log of what was not flushed. a later
++ * commit, a close's included, makes the drop good */
++void test_drop_whose_commit_failed_keeps_the_family(void)
++{
++#ifdef __linux__
++    for (int mode = CR_DROP_STOP; mode <= CR_DROP_AGAIN; mode++)
++    {
++        (void)remove_directory(CR_DIR);
++        char text[16];
++        snprintf(text, sizeof(text), "%d", mode);
++        int code = -1;
++        ASSERT_EQ(test_spawn_self(cr_exe, CR_CHILD_FLAG, CR_PHASE_DROP, text, &code), 0);
++        ASSERT_EQ(code, 0);
++        char dir[] = CR_DIR;
++        tidesdb_config_t cfg = cr_config(dir);
++        tidesdb_t *db = NULL;
++        const int rc = tidesdb_open(&cfg, &db);
++        const int flushed = rc == TDB_SUCCESS ? cr_drop_has(db, "d", "flushed") : -9;
++        const int logged = rc == TDB_SUCCESS ? cr_drop_has(db, "d", "logged") : -9;
++        fprintf(stderr, "failed drop, mode %d: open %d, flushed %d, logged %d\n", mode, rc, flushed,
++                logged);
++        ASSERT_EQ(rc, TDB_SUCCESS);
++        ASSERT_EQ(cr_drop_has(db, "e", "flushed"), 1);
++        if (mode <= CR_DROP_RECLAIM)
++        {
++            ASSERT_EQ(flushed, 1);
++            ASSERT_EQ(logged, 1);
++        }
++        else if (mode == CR_DROP_CLOSE)
++            ASSERT_EQ(flushed, -1);
++        else
++        {
++            ASSERT_EQ(flushed, 0);
++            ASSERT_EQ(cr_drop_has(db, "d", "again"), 1);
++        }
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(CR_DIR);
++#endif
++}
++
++/* a table left at its preallocated size reads as it did, and is left at that size: an open that
++ * goes on to fail has changed nothing */
++void test_table_with_a_preallocated_tail_is_read_and_left_alone(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    for (int i = 0; i < n; i++)
++    {
++        if (!cr_has_ext(files[i].name, CR_KLOG_EXT)) continue;
++        const size_t grown = files[i].size + 3 * CR_BAD_PAGE + 100;
++        unsigned char *bytes = calloc(1, grown);
++        ASSERT_TRUE(bytes != NULL);
++        memcpy(bytes, files[i].bytes, files[i].size);
++        free(files[i].bytes);
++        files[i].bytes = bytes;
++        files[i].size = grown;
++    }
++    cr_restore_dir(CR_STORE_DIR, files, n);
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(cr_store_wrong(db, CR_CF, CR_STORE_PARTS), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    for (int i = 0; i < n; i++)
++    {
++        if (!cr_has_ext(files[i].name, CR_KLOG_EXT)) continue;
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[i].name);
++        struct stat st;
++        /* the flush of the log may have had one merged away by now */
++        if (stat(path, &st) == 0) ASSERT_EQ((size_t)st.st_size, files[i].size);
++    }
++
++    /* every read of the scan that looks for the end is one that may fail too */
++    int bad = 0;
++    for (int i = 0; i < n; i++)
++    {
++        if (!cr_has_ext(files[i].name, CR_KLOG_EXT)) continue;
++        char path[512];
++        cr_path(path, sizeof(path), CR_STORE_DIR, files[i].name);
++        for (int nth = 1; nth <= 4 * CR_NTH_MAX; nth++)
++        {
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            cr_fault_nth(path, nth);
++            const cr_round_t r = cr_fault_round("tail read", files[i].name, nth, files, n, CR_CF);
++            bad += r.bad;
++            if (!r.tripped) break;
++        }
++    }
++    ASSERT_EQ(bad, 0);
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
+ /* the child half of a round -- run the named phase at the given crash point and never return. an
+  * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
+  * doing nothing at all */
+@@ -748,6 +1700,11 @@ static void cr_run_child(const char *phase, uint64_t nth)
+     if (strcmp(phase, CR_PHASE_MERGED) == 0) cr_ranges_child(dir, 1);
+     if (strcmp(phase, CR_PHASE_SPLIT) == 0) cr_split_child(dir);
+     if (strcmp(phase, CR_PHASE_REOPEN) == 0) cr_reopen_child(dir);
++#ifdef __linux__
++    char store_dir[] = CR_STORE_DIR;
++    if (strcmp(phase, CR_PHASE_STORE) == 0) cr_store_child(store_dir);
++    if (strcmp(phase, CR_PHASE_DROP) == 0) cr_drop_child(dir, nth);
++#endif
+     _exit(2);
+ }
+ 
+@@ -773,6 +1730,13 @@ int main(int argc, char **argv)
+     RUN_TEST(test_crash_recovery_clock_covers_range_deletes_a_merge_carried, tests_passed);
+     RUN_TEST(test_crash_recovery_clock_covers_range_deletes_a_split_merge_carried, tests_passed);
+     RUN_TEST(test_open_refused_across_processes_after_a_same_process_refusal, tests_passed);
++    RUN_TEST(test_open_keeps_a_table_it_could_not_read, tests_passed);
++    RUN_TEST(test_open_refuses_a_damaged_table_and_leaves_it, tests_passed);
++    RUN_TEST(test_failed_reads_while_replaying_a_flushed_log_lose_nothing, tests_passed);
++    RUN_TEST(test_table_with_a_preallocated_tail_is_read_and_left_alone, tests_passed);
++    RUN_TEST(test_open_keeps_a_file_it_could_not_stat, tests_passed);
++    RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
++    RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
