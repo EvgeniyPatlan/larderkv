@@ -139,7 +139,11 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-refuse-unnamed-rebuild.patch"
   # a table below L1 that the manifest names and that cannot be opened ends the rebuild before it commits, as one
   # at L1 does: committed, a manifest that named it failed every later open, also once the file was moved away
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-safety-followup.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-safety-followup.patch"
+  # a memtable is not installed before an older one whose flush failed: the older one was read above it, so an
+  # overwritten value or a deleted key was served, and a merge could make a delete's end final. a failed flush is
+  # tried again without a rotation, every flush held by it follows, and a table that is not installed is removed
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-failed-flush-order.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
