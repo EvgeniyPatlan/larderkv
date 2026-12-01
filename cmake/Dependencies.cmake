@@ -102,7 +102,14 @@ set(TIDESDB_PATCHES
   # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
   # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
+  # the sequence clock recovered from the tables counts the range deletes they carry, not their keys alone:
+  # after a kill -9 that left FLUSHDBs as the newest flushed writes, the deleted keys were back and later
+  # acknowledged writes were hidden. a merge split over threads hands its range deletes on to its outputs, and a
+  # flush or merge that could not copy them fails: both wrote tables without them, and deleted keys came back
+  # (a FLUSHDB of 1.8M keys was undone at the defaults). a merge gathers the range deletes it carries in one
+  # sweep instead of one at a time, which cost the square of their number
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-range-delete-clock.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
