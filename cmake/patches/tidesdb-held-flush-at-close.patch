@@ -1,0 +1,130 @@
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index 78f390e..a117ed7 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -507,18 +507,17 @@ void engine_drain_immutables(tidesdb_t *db, int do_flush)
+     int flush = do_flush;
+     while ((imm = tidesdb_l0_dequeue_immutable(db->l0)) != NULL)
+     {
+-        if (flush)
+-            /* the pool is stopped, so pass the current install sequence as the ticket and this
+-             * flush installs immediately with nothing to order against. the ones after one that
+-             * failed are newer and stay in their logs with it */
+-            flush = engine_flush_one(db, imm, db->flush_install_seq) == TDB_SUCCESS;
+-        else
+-        {
+-            /* reclaim does not close the WAL, so close it here without unlinking -- the data must
+-             * survive to be recovered on the next open */
+-            block_manager_t *wal = atomic_load_explicit(&imm->wal, memory_order_acquire);
+-            tidesdb_l0_reclaim(db->l0, imm);
+-            engine_close_wal(db, wal);
+-        }
++        /* the pool is stopped, so pass the current install sequence as the ticket and this flush
++         * installs immediately with nothing to order against. the ones after one that failed are
++         * newer and stay in their logs with it */
++        if (flush) flush = engine_flush_one(db, imm, db->flush_install_seq) == TDB_SUCCESS;
++        if (flush) continue;
++
++        /* not in a table, and no longer in the queue either, so nothing else will free it. reclaim
++         * does not close the WAL, so close it here without unlinking -- the data must survive to be
++         * recovered on the next open */
++        block_manager_t *wal = atomic_load_explicit(&imm->wal, memory_order_acquire);
++        tidesdb_l0_reclaim(db->l0, imm);
++        engine_close_wal(db, wal);
+     }
+ }
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 0d8dd38..38d1680 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -12141,6 +12141,82 @@ void test_engine_a_failed_flush_keeps_the_log_that_cancels(void)
+ #endif
+ }
+ 
++#ifdef __linux__
++/* how many descriptors of this process are open on a write-ahead log */
++static int engine_open_log_descriptors(void)
++{
++    int found = 0;
++    DIR *d = opendir("/proc/self/fd");
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        char target[ENGINE_TEST_PATH_MAX];
++        const ssize_t n = readlinkat(dirfd(d), e->d_name, target, sizeof(target) - 1);
++        if (n <= 0) continue;
++        target[n] = '\0';
++        if (n > 4 && strcmp(target + n - 4, ".log") == 0) found++;
++    }
++    closedir(d);
++    return found;
++}
++#endif
++
++#ifdef __linux__
++static int engine_log_exists(const uint64_t gen)
++{
++    char name[ENGINE_WAL_NAME_MAX], path[ENGINE_TEST_PATH_MAX];
++    ASSERT_EQ(tidesdb_wal_filename(gen, name, sizeof(name)), TDB_SUCCESS);
++    snprintf(path, sizeof(path), "%s%s%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR, name);
++    return access(path, F_OK) == 0;
++}
++#endif
++
++/* a close whose flush fails lets go of the memtables and their descriptors, and leaves their logs
++ * for the next open, the one of a newer memtable that could have been flushed too */
++void test_engine_a_close_that_cannot_flush_leaks_nothing(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int over = 0; over < ENGINE_TEST_OVERS; over++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        const int held = engine_open_log_descriptors();
++        tidesdb_t *db = NULL;
++        tidesdb_column_family_t *cf = NULL;
++        engine_open_for_flushes(db_path, TDB_SYNC_FULL, &db, &cf);
++        engine_put_flushed(db, cf, "z", "z");
++        atomic_store(&engine_fail_behind, NULL);
++        atomic_store(&engine_flush_failures, 0);
++        atomic_store(&engine_failing_creates, INT_MAX);
++        const uint64_t older = tidesdb_l0_active_generation(db->l0);
++        engine_put_value(db, cf, "k", "old");
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        engine_wait_failures(1);
++        const uint64_t newer = tidesdb_l0_active_generation(db->l0);
++        engine_write_over(db, cf, "k", over);
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        engine_wait_failures(2);
++        atomic_store(&engine_passing_after, 1);
++        atomic_store(&engine_first_failed, 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_end_failures();
++        /* a retry in the background may have met the failure in place of the close */
++        if (engine_log_exists(older)) ASSERT_TRUE(engine_log_exists(newer));
++        ASSERT_EQ(engine_open_log_descriptors(), held);
++
++        engine_open_for_flushes(db_path, TDB_SYNC_FULL, &db, &cf);
++        const char *expect = over == ENGINE_TEST_OVER_PUT ? "new" : NULL;
++        engine_assert_committed(db, cf, "k", expect);
++        ASSERT_TRUE(engine_wait_queued(db, 0));
++        engine_merge_family(db, cf);
++        engine_assert_committed(db, cf, "k", expect);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ /* while no flush can land, commits go on, and what the failed flushes wrote is not left behind, a
+  * table of another family included. once one can, the queue drains without a write to wake it */
+ void test_engine_a_lasting_flush_failure_is_recovered_from(void)
+@@ -12469,6 +12545,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_newer_flush_waits_for_a_failed_older_one, tests_passed);
+     RUN_TEST(test_engine_a_failed_flush_keeps_an_abandoned_commit_hidden, tests_passed);
+     RUN_TEST(test_engine_a_failed_flush_keeps_the_log_that_cancels, tests_passed);
++    RUN_TEST(test_engine_a_close_that_cannot_flush_leaks_nothing, tests_passed);
+     RUN_TEST(test_engine_a_lasting_flush_failure_is_recovered_from, tests_passed);
+     RUN_TEST(test_engine_flushes_that_fail_at_random_keep_their_order, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
