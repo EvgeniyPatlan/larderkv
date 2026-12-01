@@ -110,7 +110,11 @@ set(TIDESDB_PATCHES
   # the rebuild after manifest damage keeps the names and configs the blocks before it hold, and the levels unless
   # a newer key could be hidden (those go to L1); it drops only entries whose file is gone (ENOENT). a family
   # registered past the damage still loses its name, and a key deleted by an unread merge may come back
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-rebuild-keeps-prefix.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-rebuild-keeps-prefix.patch"
+  # a damaged manifest stays at its path until the rebuild's own commit replaces it, so an open killed or failed
+  # before that heals again; a manifest header, or an L1 table, that could not be read fails the open; an empty
+  # manifest beside tables is rebuilt, and a key log the rebuild cannot use is renamed so that no open sweeps it
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-selfheal-until-rebuilt.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

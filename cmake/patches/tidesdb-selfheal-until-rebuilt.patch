@@ -1,0 +1,2528 @@
+diff --git a/doc/03-administration/troubleshooting.md b/doc/03-administration/troubleshooting.md
+index a6a7367..d1534d5 100644
+--- a/doc/03-administration/troubleshooting.md
++++ b/doc/03-administration/troubleshooting.md
+@@ -130,9 +130,9 @@ MariaDB's internal two-phase commit with the binary log enabled does exactly tha
+ sstable leaves a `.klog` the manifest never named, and possibly a `.klog.lstmp` beside it. These are
+ swept at the next open, so a restart reclaims them; a build that fails without the process dying
+ already cleans up after itself. The sweep is deliberately skipped when the log records a self-healed
+-manifest, since that catalogue was rebuilt from the files themselves — if you see that warning and
+-the space does not come back, the leftovers are sstables the rebuild could not read, and they are
+-worth looking at rather than deleting.
++manifest, since that catalogue was rebuilt from the files themselves — files ending in `.unreadable`
++are sstables such a rebuild could not use, no open removes them, and they are worth looking at rather
++than deleting.
+ 
+ A store written by a version before the sweep existed keeps whatever it accumulated until it is
+ reopened once.
+@@ -184,7 +184,8 @@ lacking the operations the engine needs.
+ does *not* produce this; it self-heals and logs at warn level.
+ 
+ **It opens but logs a self-heal warning** — the manifest was damaged and was rebuilt from the
+-sstables. The data is intact. Investigate the storage; check nothing else is writing into the
++sstables. An error naming a file set aside as `.unreadable` means what that file held is not being
++served; without one, the tables are all there. Investigate the storage; check nothing else is writing into the
+ directory.
+ 
+ ## Recovery is slow on open
+diff --git a/doc/05-internals/manifest.md b/doc/05-internals/manifest.md
+index 1c5fe1b..b88b3e1 100644
+--- a/doc/05-internals/manifest.md
++++ b/doc/05-internals/manifest.md
+@@ -147,16 +147,22 @@ The interesting decision is what happens when the manifest is damaged. It could
+ open. It does not — because **the sstables on disk are the real ground truth**, and their
+ footers are self-describing enough to rebuild the catalogue from.
+ 
+-Two cases, both self-healing:
++Three cases, all self-healing:
+ 
+-- **The header will not validate** — a garbage or truncated file. The manifest is discarded and a
+-  fresh log started, then **rebuilt from the files on disk**: the database directory is scanned,
+-  every `.klog` in it reopened, and each one whose footer reads back is re-registered under the
+-  family id its filename carries.
++- **The header will not validate** — a garbage or truncated file. The catalogue is **rebuilt from
++  the files on disk**: the database directory is scanned, every `.klog` in it reopened, and each one
++  whose footer reads back is re-registered under the family id its filename carries.
+   Without that step the sstables would still be there and still be readable, and nothing would
+   reference them.
+-- **Corruption partway through** — the readable prefix is kept and the log is immediately
+-  rewritten as a clean snapshot, discarding the unreadable remainder.
++- **Corruption partway through** — the readable prefix is kept and the files complete it.
++- **Nothing in it, beside key logs** — missing, empty, or with no block that reads. A database that
++  has tables has committed, so this is a log that was lost. A directory without key logs opens as
++  the new database it is.
++
++The damaged log stays at its path until the rebuild's own commit replaces it with a snapshot of the
++whole catalogue. An open that is killed or fails before that leaves the damage for the next open to
++heal. A manifest, or a table the rebuild needs, that could not be *read* is not damage: the open
++fails with both left as they are.
+ 
+ The rebuild recovers what the files carry and no more, which sets two limits worth knowing before
+ you rely on it:
+@@ -170,10 +176,11 @@ you rely on it:
+   members may overlap, so it is the only placement that cannot be wrong. Versions resolve by
+   sequence rather than by level, so this costs compaction work rather than correctness.
+ 
+-A `.klog` whose footer will not read — a file a crash left half-written — is skipped and left on
+-disk rather than adopted.
++A `.klog` that does not end in a footer — a file a crash left half-written, or one that is damaged —
++or whose name no table could have had is renamed to end in `.unreadable` rather than adopted, so that
++no later open sweeps it.
+ 
+-Both are reported at warn level in the log, not through the return value, so
++All of it is reported at warn level in the log, not through the return value, so
+ [`tidesdb_open`](/reference/database#tidesdb_open) succeeds. That is a deliberate trade:
+ refusing to open a database whose data is intact, because its index was damaged, is worse than
+ rebuilding the index.
+diff --git a/doc/05-internals/recovery.md b/doc/05-internals/recovery.md
+index 89b00c6..de845e9 100644
+--- a/doc/05-internals/recovery.md
++++ b/doc/05-internals/recovery.md
+@@ -48,8 +48,8 @@ The manifest is replayed to reconstruct the family registry and each family's le
+ it names, exists; what it does not name, does not — so orphaned files from an interrupted flush
+ or compaction are never half-adopted. Having established that, recovery then deletes them: a key
+ log outside the catalogue can never be reached again, so leaving it costs disk and buys nothing.
+-The one exception is a self-healed manifest, where the catalogue was derived from the files and
+-sweeping against it would destroy what the rebuild could not adopt.
++The one exception is a self-healed manifest, where the catalogue was derived from the files. What
++its rebuild cannot adopt it renames to end in `.unreadable`, so a later sweep passes over it.
+ 
+ A manifest may name one family twice, two records of one name under different ids. Releases
+ through 10.1.0 let a create that lost a race to another create of the same name persist its record
+@@ -62,17 +62,15 @@ unflushed writes. With no data anywhere, either is the same empty family and the
+ Two records holding data is no state a create could leave, and the open is refused rather than
+ guessing which to keep.
+ 
+-A manifest that will not read back does not fail the open. The discarded catalogue is rebuilt from
+-the sstables themselves: the database directory is scanned and every `.klog` whose footer reads back
++A damaged manifest does not fail the open. The catalogue is rebuilt from the sstables themselves: the database directory is scanned and every `.klog` whose footer reads back
+ is re-registered at L1, its owning family taken from the family id in its filename. The footer is
+ self-describing enough to adopt a file, but it records neither the family's name nor the level the
+ file sat at -- so a rebuilt family is named `cf_` followed by its zero-padded id, carries the default
+ configuration, and its tables land in the one tier that permits overlap. See [Manifest](/internals/manifest) for the two cases and the limits of the rebuild.
+ 
+-The rebuild adopts at most 4096 families, a guard against a corrupt directory rather than a limit a
+-real database approaches. It says how many families and sstables it took at warn either way, and
+-says separately, at error, when it stopped at that bound — a count on its own reads as the whole
+-directory, and the families past the bound are left uncatalogued with their files still on disk.
++The rebuild is all or nothing. A table that cannot be opened or read, a directory listing that stops
++short, or a refused allocation fails the open before anything is committed, and the damaged manifest
++stays in place for the next open. It says how many families and sstables it took at warn.
+ 
+ ## Replaying the logs
+ 
+@@ -206,4 +204,5 @@ superset, not a subset.
+ | An entry the sstables already superseded is not applied | Reads take the first source that answers and memtables come before sstables, so an entry restored from a log that outlived its flush would shadow the write that retired it |
+ | A log is unlinked only after its data reaches L1 | Until then it is the only durable copy |
+ | The orphan sweep runs after the catalogue and before the workers | The catalogue says what is reachable; a running worker legitimately holds a file the manifest has not named yet |
+-| A self-healed manifest is never swept against | Its catalogue came from the files, so the sweep would delete exactly what the rebuild could not adopt |
++| A self-healed manifest is never swept against | Its catalogue came from the files, so the files are not judged by it |
++| A damaged manifest is replaced only by the rebuild's own commit | It is the one record that the catalogue has to be rebuilt; a clean log naming part of the tables would have the next open sweep the rest |
+diff --git a/src/column_family/column_family.c b/src/column_family/column_family.c
+index 61eb210..e71fa1a 100644
+--- a/src/column_family/column_family.c
++++ b/src/column_family/column_family.c
+@@ -11,6 +11,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include "base/encoding/serialization.h" /* TDB_SSTABLE_KLOG_NAME_MAX */
+ #include "base/errors.h"     /* TDB_SUCCESS and the TDB_ERR_* result codes */
+ #include "base/log.h"        /* TDB_DEBUG_LOG for the recovery self-heal notice */
+ #include "compat.h"          /* PATH_SEPARATOR */
+@@ -61,9 +62,19 @@ static int cf_dir_path(char *dst, const size_t cap, const char *db_dir)
+     return 0;
+ }
+ 
++/* whether a key log that would not open is broken, which only the bytes it was read as can say. one
++ * that could not be read, or not for want of memory, may be whole */
++static int cf_klog_broken(const cf_t *cf, const tidesdb_manifest_entry_t *entry)
++{
++    char filename[TDB_SSTABLE_KLOG_NAME_MAX], path[CF_DIR_PATH_LEN + TDB_SSTABLE_KLOG_NAME_MAX];
++    if (sstable_klog_filename(entry, filename, sizeof(filename)) != TDB_SUCCESS) return 0;
++    snprintf(path, sizeof(path), "%s%s%s", cf->dir, PATH_SEPARATOR, filename);
++    return sstable_klog_check(path) == TDB_ERR_CORRUPTION;
++}
++
+ /* open every manifest sstable entry belonging to this family and install it at its recorded level.
+- * when self_heal is set (crash recovery), an L1 segment that will not load is skipped rather than
+- * failing the open, since a torn flush output's data is still in its WAL generation and replay
++ * when self_heal is set (crash recovery), an L1 segment whose bytes are broken is skipped rather
++ * than failing the open, since a torn flush output's data is still in its WAL generation and replay
+  * re-applies it; a deeper level is a compaction output whose inputs are already gone, so it has no
+  * WAL to fall back on and a torn one fails loudly. outside recovery every entry must load */
+ static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int sync_mode,
+@@ -94,7 +105,7 @@ static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int syn
+             /* a table born deeper and raised to L1 by a rebuild is a merge's output like any other
+              * below the tier, so it fails the open as it did there */
+             if (self_heal && entries[i].level == LEVEL_SET_L1 &&
+-                entries[i].birth_level == LEVEL_SET_L1)
++                entries[i].birth_level == LEVEL_SET_L1 && cf_klog_broken(cf, &entries[i]))
+             {
+                 TDB_DEBUG_LOG(TDB_LOG_WARN,
+                               "cf %s skipping unreadable l1 sstable %llu on recovery, its data "
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 300c93d..b46b3ff 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -6,6 +6,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
++#include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -34,10 +35,6 @@ static uint64_t engine_recovered_max_sstable_id(const tidesdb_manifest_t *manife
+     return max_id;
+ }
+ 
+-/* the highest id a key log on disk carries, 0 for none. an entry dropped because its file is gone
+- * no longer holds the id sequence above a file nothing names */
+-static uint64_t engine_max_klog_id(const char *dir);
+-
+ /* the highest sequence any recovered sstable holds, so the clock reseeds past data whose WAL a
+  * flush already unlinked. after a flush retires an immutable and drops its WAL, the sstable is the
+  * only record of those sequences, and a crash with no clean close leaves the manifest sequence
+@@ -69,10 +66,19 @@ uint64_t engine_recovered_max_sstable_seq(tidesdb_t *db)
+     return max_seq;
+ }
+ 
+-/* families a rebuild will adopt from a directory of orphaned key logs. a rebuild is a last resort
+- * over whatever survived, so the bound is a guard against a corrupt directory rather than a limit
+- * any real database approaches */
+-#define ENGINE_REBUILD_MAX_FAMILIES 4096
++/* a table id past this was never handed out. they count up from one, one to a table, so a file that
++ * carries a larger one is not a table of this database, and adopting it would have the next id wrap
++ */
++#define ENGINE_REBUILD_MAX_ID (UINT64_MAX / 2)
++
++/* what a key log the catalogue cannot name is renamed to end in. the sweep of a later open goes by
++ * the extension, so under this name its bytes stay for an operator to look at */
++#define ENGINE_ASIDE_EXT     ".unreadable"
++#define ENGINE_ASIDE_MAX     1000 /* files of one name set aside before */
++#define ENGINE_ASIDE_EXT_MAX 24   /* the extension with a number behind it */
++
++/* how many key logs a listing has room for before it grows */
++#define ENGINE_KLOG_LIST_INIT 64
+ 
+ /* the level an adopted sstable is placed at. no file records the level it sat at, and L1 is the
+  * one tier whose members may overlap in key range, so it is the only placement that cannot be
+@@ -120,19 +126,88 @@ static int engine_parse_klog_name(const char *name, uint64_t *out_cf_id, uint64_
+     return 1;
+ }
+ 
+-static uint64_t engine_max_klog_id(const char *dir)
++/* a key log found on disk
++ * @param cf_id the family its name carries
++ * @param id the table id its name carries
++ * @param ours whether the name is one this database could have given a table
++ * @param aside whether the rebuild is to set it aside, since it is no table that can be named
++ */
++typedef struct
+ {
+-    uint64_t max_id = 0;
++    uint64_t cf_id;
++    uint64_t id;
++    char name[TDB_SSTABLE_KLOG_NAME_MAX];
++    int ours;
++    int aside;
++} engine_klog_t;
++
++/* whether a table of this database could be named this. the name is written out again from the ids
++ * it was read as, since a table is opened by that and not by what the directory holds -- digits
++ * that do not fit an id, or are padded another way, read as ids whose file is a different one */
++static int engine_klog_is_ours(const engine_klog_t *k)
++{
++    const tidesdb_manifest_entry_t e = {.column_family_id = k->cf_id, .id = k->id};
++    char name[TDB_SSTABLE_KLOG_NAME_MAX];
++    return k->cf_id <= TDB_CF_INDEX_MAX && k->id <= ENGINE_REBUILD_MAX_ID &&
++           sstable_klog_filename(&e, name, sizeof(name)) == TDB_SUCCESS &&
++           strcmp(name, k->name) == 0;
++}
++
++/* the next entry of a listing, NULL at its end and on a listing that failed, whose errno
++ * *out_failed receives: what a listing did not reach is not thereby absent */
++static struct dirent *engine_next_entry(DIR *d, int *out_failed)
++{
++    errno = 0;
++    struct dirent *ent = readdir(d);
++    if (!ent && errno != 0) *out_failed = errno;
++    return ent;
++}
++
++/* list the key logs in dir. returns how many, with out owned by the caller, TDB_ERR_IO when the
++ * directory could not be read to its end, or TDB_ERR_MEMORY */
++static int engine_list_klogs(const char *dir, engine_klog_t **out)
++{
++    *out = NULL;
++    int failed = 0, n = 0, cap = 0, rc = TDB_SUCCESS;
+     DIR *d = opendir(dir);
+-    if (!d) return 0;
++    if (!d) failed = errno ? errno : EIO;
++
++    engine_klog_t *klogs = NULL;
+     const struct dirent *e;
+-    while ((e = readdir(d)) != NULL)
++    while (d && rc == TDB_SUCCESS && (e = engine_next_entry(d, &failed)) != NULL)
+     {
+-        uint64_t cf_id = 0, id = 0;
+-        if (engine_parse_klog_name(e->d_name, &cf_id, &id) && id > max_id) max_id = id;
++        engine_klog_t k = {0};
++        if (!engine_parse_klog_name(e->d_name, &k.cf_id, &k.id)) continue;
++        if (n == cap)
++        {
++            cap = cap ? cap * 2 : ENGINE_KLOG_LIST_INIT;
++            engine_klog_t *grown = realloc(klogs, (size_t)cap * sizeof(*grown));
++            if (!grown)
++            {
++                rc = TDB_ERR_MEMORY;
++                break;
++            }
++            klogs = grown;
++        }
++        /* a name that parses is no longer than two ids and the extension */
++        memcpy(k.name, e->d_name, strnlen(e->d_name, sizeof(k.name) - 1));
++        k.ours = engine_klog_is_ours(&k);
++        klogs[n++] = k;
+     }
+-    closedir(d);
+-    return max_id;
++    if (d) closedir(d);
++    if (failed)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "%s could not be listed for key logs: %s", dir,
++                      strerror(failed));
++        rc = TDB_ERR_IO;
++    }
++    if (rc != TDB_SUCCESS)
++    {
++        free(klogs);
++        return rc;
++    }
++    *out = klogs;
++    return n;
+ }
+ 
+ /* whether name ends with the leaf staging suffix, so a file abandoned mid-build is recognisable */
+@@ -182,8 +257,8 @@ int engine_sweep_orphan_sstables(tidesdb_t *db)
+     if (!db || !db->manifest) return TDB_SUCCESS;
+ 
+     /* a self-healed manifest was rebuilt from whatever sstables were on disk, so the files are the
+-     * catalogue's source rather than the other way round. sweeping against it would delete exactly
+-     * the ones the rebuild could not adopt, which is the last copy of that data */
++     * catalogue's source rather than the other way round. what it could not adopt it has set aside,
++     * and a staging file beside them waits for the next open */
+     if (tidesdb_manifest_self_healed(db->manifest)) return TDB_SUCCESS;
+ 
+     /* one pass over the database directory rather than one per family: every key log names the
+@@ -198,16 +273,23 @@ int engine_sweep_orphan_sstables(tidesdb_t *db)
+     return TDB_SUCCESS;
+ }
+ 
++/* the path of the key log an entry names. returns 0, or -1 when it does not fit */
++static int engine_klog_path(const tidesdb_t *db, const tidesdb_manifest_entry_t *entry, char *path,
++                            const size_t size)
++{
++    char filename[TDB_SSTABLE_KLOG_NAME_MAX];
++    if (sstable_klog_filename(entry, filename, sizeof(filename)) != TDB_SUCCESS) return -1;
++    const int n = snprintf(path, size, "%s%s%s", db->db_path, PATH_SEPARATOR, filename);
++    return n > 0 && (size_t)n < size ? 0 : -1;
++}
++
+ /* whether the key log an entry names is not there. only ENOENT says so -- a file that is there and
+  * cannot be reached still holds its data, and the open that cannot read it is what reports that. it
+  * is asked of the path rather than by opening it, since an open creates what it does not find */
+ static int engine_klog_absent(const tidesdb_t *db, const tidesdb_manifest_entry_t *entry)
+ {
+-    char filename[TDB_SSTABLE_KLOG_NAME_MAX], path[CF_DIR_PATH_LEN];
+-    if (sstable_klog_filename(entry, filename, sizeof(filename)) != TDB_SUCCESS) return 0;
+-    if (snprintf(path, sizeof(path), "%s%s%s", db->db_path, PATH_SEPARATOR, filename) >=
+-        (int)sizeof(path))
+-        return 0;
++    char path[CF_DIR_PATH_LEN];
++    if (engine_klog_path(db, entry, path, sizeof(path)) != 0) return 0;
+     struct stat st;
+     return stat(path, &st) != 0 && errno == ENOENT;
+ }
+@@ -261,14 +343,56 @@ static uint64_t engine_sstable_min_seq(sstable_t *sst)
+     return min_seq;
+ }
+ 
++/* open a table on disk for the rebuild. the file is looked into before it is opened, since the
++ * answer to what is wrong with one that will not open is in its bytes, and only in bytes that were
++ * read. returns TDB_SUCCESS, TDB_ERR_CORRUPTION when they are not a table's -- a build that was cut
++ * short, or damage -- TDB_ERR_MEMORY, or TDB_ERR_IO when the file could not be opened or read or
++ * this build cannot read it, so that it may well be whole. out_bytes receives the file's size */
++static int engine_rebuild_open(tidesdb_t *db, const char *cf_name,
++                               const tidesdb_manifest_entry_t *entry, sstable_t **out,
++                               uint64_t *out_bytes)
++{
++    *out = NULL;
++    char path[CF_DIR_PATH_LEN];
++    if (engine_klog_path(db, entry, path, sizeof(path)) != 0) return TDB_ERR_IO;
++
++    struct stat st;
++    int rc = sstable_klog_check(path);
++    if (rc == TDB_SUCCESS)
++    {
++        rc = sstable_open_from_manifest(out, db->db_path, cf_name, entry, ENGINE_REBUILD_SYNC,
++                                        &db->encodings, db->cache, &db->fdm, db->arena,
++                                        &db->now_seconds);
++        /* the footer was read a moment ago, so whatever the open met is no verdict on it */
++        if (rc != TDB_SUCCESS && rc != TDB_ERR_MEMORY) rc = TDB_ERR_IO;
++    }
++    if (rc == TDB_SUCCESS && stat(path, &st) != 0)
++    {
++        if (sstable_unref(*out)) sstable_close(*out);
++        rc = TDB_ERR_IO;
++    }
++    if (rc == TDB_SUCCESS)
++    {
++        *out_bytes = (uint64_t)st.st_size;
++        return TDB_SUCCESS;
++    }
++    *out = NULL;
++    TDB_DEBUG_LOG(TDB_LOG_WARN, "rebuild cannot use %s, %s", path,
++                  rc == TDB_ERR_CORRUPTION ? "its bytes are not a whole table"
++                                           : "it could not be opened or read");
++    return rc;
++}
++
+ /* a table the catalogue names, held open while its family is weighed
+  * @param e the entry
+- * @param sst the table, or NULL when it could not be opened or measured, so nothing is known of it
++ * @param sst the table, or NULL when it could not be opened, so nothing is known of it
++ * @param bytes the size of its file, when it was opened
+  */
+ typedef struct
+ {
+     tidesdb_manifest_entry_t e;
+     sstable_t *sst;
++    uint64_t bytes;
+ } engine_named_t;
+ 
+ /* give back what engine_open_named handed out */
+@@ -280,7 +404,11 @@ static void engine_close_named(engine_named_t *named, const int n)
+ }
+ 
+ /* open every table the catalogue names for a family, so one answer about each serves everything
+- * asked of it. returns how many, with out owned by the caller, or -1 when memory ran out */
++ * asked of it. one that could not be read is taken for the newest when it sits below L1. at L1 it
++ * could be neither placed nor weighed against, and the open that follows passes over an unreadable
++ * flush there, so the rebuild stops instead. one whose bytes are damaged stays named, for that open
++ * to judge as it does one under a whole manifest. returns how many, with out owned by the caller,
++ * or a TDB_ERR code */
+ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf_name,
+                              engine_named_t **out)
+ {
+@@ -293,18 +421,23 @@ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf
+     {
+         free(entries);
+         free(named);
+-        return -1;
++        return TDB_ERR_MEMORY;
+     }
+     (void)tidesdb_manifest_copy_entries(db->manifest, cf_id, entries, n);
+-    for (int i = 0; i < n; i++)
++    int rc = TDB_SUCCESS;
++    for (int i = 0; i < n && rc == TDB_SUCCESS; i++)
+     {
+         named[i].e = entries[i];
+-        if (sstable_open_from_manifest(&named[i].sst, db->db_path, cf_name, &entries[i],
+-                                       ENGINE_REBUILD_SYNC, &db->encodings, db->cache, &db->fdm,
+-                                       db->arena, &db->now_seconds) != TDB_SUCCESS)
+-            named[i].sst = NULL;
++        rc = engine_rebuild_open(db, cf_name, &entries[i], &named[i].sst, &named[i].bytes);
++        if (rc == TDB_ERR_CORRUPTION || (rc == TDB_ERR_IO && entries[i].level > LEVEL_SET_L1))
++            rc = TDB_SUCCESS;
+     }
+     free(entries);
++    if (rc != TDB_SUCCESS)
++    {
++        engine_close_named(named, n);
++        return rc;
++    }
+     *out = named;
+     return n;
+ }
+@@ -313,19 +446,12 @@ static int engine_open_named(tidesdb_t *db, const uint64_t cf_id, const char *cf
+  * again after a restart once every table at or above it is gone, so the blocks before the damage
+  * can name a table the ones past it removed, and whose id a later table took. a merge counts the
+  * distinct keys it wrote as the footer does, while a flush counts versions, which are at least as
+- * many. a file that will not be measured is let go of, as one that would not open */
+-static int engine_named_replaced(engine_named_t *named)
++ * many */
++static int engine_named_replaced(const engine_named_t *named)
+ {
+-    struct stat st;
+     if (!named->sst) return 0;
+-    if (stat(named->sst->klog_path, &st) != 0)
+-    {
+-        if (sstable_unref(named->sst)) sstable_close(named->sst);
+-        named->sst = NULL;
+-        return 0;
+-    }
+     const uint64_t keys = named->sst->distinct_key_count;
+-    return (uint64_t)st.st_size != named->e.size_bytes || named->e.num_entries < keys ||
++    return named->bytes != named->e.size_bytes || named->e.num_entries < keys ||
+            (named->e.birth_level > ENGINE_REBUILD_LEVEL && named->e.num_entries != keys);
+ }
+ 
+@@ -334,9 +460,7 @@ static int engine_named_replaced(engine_named_t *named)
+  * take it. out_min_seq is lowered to what the table holds */
+ static int engine_restate_replaced(tidesdb_t *db, engine_named_t *named, uint64_t *out_min_seq)
+ {
+-    struct stat st;
+     tidesdb_manifest_entry_t *e = &named->e;
+-    if (stat(named->sst->klog_path, &st) != 0) return -1;
+     TDB_DEBUG_LOG(TDB_LOG_WARN,
+                   "rebuild restates sstable %llu of cf %llu, its file is not the one named at L%d",
+                   (unsigned long long)e->id, (unsigned long long)e->column_family_id, e->level);
+@@ -344,7 +468,7 @@ static int engine_restate_replaced(tidesdb_t *db, engine_named_t *named, uint64_
+         return -1;
+     e->level = e->birth_level = ENGINE_REBUILD_LEVEL;
+     e->num_entries = named->sst->distinct_key_count;
+-    e->size_bytes = (uint64_t)st.st_size;
++    e->size_bytes = named->bytes;
+     e->partition = MANIFEST_NO_PARTITION;
+     const uint64_t min_seq = engine_sstable_min_seq(named->sst);
+     if (min_seq < *out_min_seq) *out_min_seq = min_seq;
+@@ -354,54 +478,41 @@ static int engine_restate_replaced(tidesdb_t *db, engine_named_t *named, uint64_
+                                         e->num_entries, e->size_bytes, e->partition);
+ }
+ 
+-/* readopt one family's klogs that the catalogue does not name, each at L1. returns the number
+- * adopted, or -1 when the directory could not be read. out_min_seq, when given, receives the lowest
+- * sequence any adopted table holds, which costs a walk of each and is asked for only when there is
+- * a deeper table to weigh it against */
+-static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_id,
+-                                 const char *cf_name, uint64_t *out_min_seq)
++/* readopt one family's klogs that the catalogue does not name, each at L1. one whose bytes are not
++ * a table's is marked to be set aside. one that could not be read stops the rebuild, since the next
++ * open would sweep whatever this one left unnamed. returns the number adopted, or a TDB_ERR code.
++ * out_min_seq, when given, receives the lowest sequence any adopted table holds, which costs a walk
++ * of each and is asked for only when there is a deeper table to weigh it against */
++static int engine_readopt_unnamed(tidesdb_t *db, engine_klog_t *klogs, const int n,
++                                  const uint64_t cf_id, const char *cf_name, uint64_t *out_min_seq)
+ {
+-    DIR *d = opendir(cf_dir);
+-    if (!d) return -1;
+-
+     int adopted = 0;
+-    struct dirent *ent;
+-    while ((ent = readdir(d)) != NULL)
++    for (int i = 0; i < n; i++)
+     {
+-        uint64_t found_cf = 0, id = 0;
+-        if (!engine_parse_klog_name(ent->d_name, &found_cf, &id)) continue;
+-        if (found_cf != cf_id) continue;
++        engine_klog_t *k = &klogs[i];
++        if (!k->ours || k->cf_id != cf_id) continue;
+ 
+         /* the blocks that did read say where this one sits, and naming it twice would have every
+          * merge of it refused */
+-        if (tidesdb_manifest_find_level_by_id(db->manifest, cf_id, id) > 0) continue;
++        if (tidesdb_manifest_find_level_by_id(db->manifest, cf_id, k->id) > 0) continue;
+ 
+-        tidesdb_manifest_entry_t naming = {0};
+-        naming.id = id;
+-        naming.column_family_id = cf_id;
+-        naming.partition = MANIFEST_NO_PARTITION;
+-        naming.birth_level = ENGINE_REBUILD_LEVEL;
++        const tidesdb_manifest_entry_t naming = {.id = k->id,
++                                                 .column_family_id = cf_id,
++                                                 .partition = MANIFEST_NO_PARTITION,
++                                                 .birth_level = ENGINE_REBUILD_LEVEL};
+ 
+         /* the footer is the only description the file carries, so opening it is what says whether
+-         * this is a usable sstable at all. one left half-written by a crash fails here and is left
+-         * on disk untouched rather than adopted into the catalogue */
++         * this is a usable sstable at all */
+         sstable_t *sst = NULL;
+-        if (sstable_open_from_manifest(&sst, cf_dir, cf_name, &naming, ENGINE_REBUILD_SYNC,
+-                                       &db->encodings, db->cache, &db->fdm, db->arena,
+-                                       &db->now_seconds) != TDB_SUCCESS)
++        uint64_t bytes = 0;
++        const int rc = engine_rebuild_open(db, cf_name, &naming, &sst, &bytes);
++        if (rc == TDB_ERR_CORRUPTION)
+         {
+-            TDB_DEBUG_LOG(TDB_LOG_WARN, "rebuild skipping unreadable sstable %llu in %s",
+-                          (unsigned long long)id, cf_dir);
++            k->aside = 1;
+             continue;
+         }
++        if (rc != TDB_SUCCESS) return rc;
+ 
+-        /* a backup copies as many bytes as the entry says, so a size that cannot be had one way is
+-         * asked for another */
+-        uint64_t bytes = 0;
+-        struct stat st;
+-        block_manager_t *bm = sstable_ensure_open(sst);
+-        if ((!bm || block_manager_get_size(bm, &bytes) != 0) && stat(sst->klog_path, &st) == 0)
+-            bytes = (uint64_t)st.st_size;
+         const uint64_t entries = sst->distinct_key_count;
+         const uint64_t max_seq = sst->max_seq;
+         if (out_min_seq)
+@@ -411,18 +522,14 @@ static int engine_readopt_cf_dir(tidesdb_t *db, const char *cf_dir, uint64_t cf_
+         }
+         if (sstable_unref(sst)) sstable_close(sst);
+ 
+-        if (tidesdb_manifest_add_sstable(db->manifest, cf_id, ENGINE_REBUILD_LEVEL, id, entries,
++        if (tidesdb_manifest_add_sstable(db->manifest, cf_id, ENGINE_REBUILD_LEVEL, k->id, entries,
+                                          bytes, MANIFEST_NO_PARTITION) != 0)
+-        {
+-            closedir(d);
+-            return -1;
+-        }
++            return TDB_ERR_MEMORY;
+         /* the clock has to resume above every sequence the adopted files hold, exactly as it does
+          * for a manifest that survived */
+         if (max_seq > 0) tidesdb_manifest_update_sequence(db->manifest, max_seq);
+         adopted++;
+     }
+-    closedir(d);
+     return adopted;
+ }
+ 
+@@ -498,34 +605,28 @@ static int engine_raise_newer_levels(tidesdb_t *db, const char *cf_name,
+ }
+ 
+ /* adopt what a registered family left on disk unnamed, and settle what the catalogue names beside
+- * it. returns the number of tables adopted, or -1 when the directory could not be read or the
+- * catalogue could not take a change. out_changed counts the entries restated or raised */
+-static int engine_readopt_family(tidesdb_t *db, const uint64_t cf_id, const char *cf_name,
+-                                 int *out_changed)
++ * it. returns the number of tables adopted, or a TDB_ERR code when a table could not be read or the
++ * catalogue could not take a change */
++static int engine_readopt_family(tidesdb_t *db, engine_klog_t *klogs, const int n_klogs,
++                                 const uint64_t cf_id, const char *cf_name)
+ {
+     engine_named_t *named = NULL;
+     const int n_named = engine_open_named(db, cf_id, cf_name, &named);
+-    if (n_named < 0) return -1;
++    if (n_named < 0) return n_named;
+ 
+     uint64_t min_seq = UINT64_MAX;
+     int deeper = 0, rc = 0;
+     for (int i = 0; i < n_named && rc == 0; i++)
+     {
+-        if (engine_named_replaced(&named[i]))
+-        {
+-            rc = engine_restate_replaced(db, &named[i], &min_seq);
+-            (*out_changed)++;
+-        }
++        if (engine_named_replaced(&named[i])) rc = engine_restate_replaced(db, &named[i], &min_seq);
+         if (named[i].e.level > ENGINE_REBUILD_LEVEL) deeper = 1;
+     }
+-    const int adopted =
+-        rc == 0 ? engine_readopt_cf_dir(db, db->db_path, cf_id, cf_name, deeper ? &min_seq : NULL)
+-                : -1;
+-    const int raised =
+-        adopted >= 0 ? engine_raise_newer_levels(db, cf_name, named, n_named, min_seq) : -1;
++    int adopted = rc == 0 ? engine_readopt_unnamed(db, klogs, n_klogs, cf_id, cf_name,
++                                                   deeper ? &min_seq : NULL)
++                          : TDB_ERR_MEMORY;
++    if (adopted >= 0 && engine_raise_newer_levels(db, cf_name, named, n_named, min_seq) < 0)
++        adopted = TDB_ERR_MEMORY;
+     engine_close_named(named, n_named);
+-    if (raised < 0) return -1;
+-    *out_changed += raised;
+     return adopted;
+ }
+ 
+@@ -554,13 +655,60 @@ static int engine_register_unnamed(tidesdb_t *db, const uint64_t cf_id, char *na
+     return added == 0 ? TDB_SUCCESS : TDB_ERR_MEMORY;
+ }
+ 
++/* rename a key log so that nothing takes it for a table. a name set aside before is not taken over,
++ * since what it holds may be the last copy of something too. returns TDB_SUCCESS or TDB_ERR_IO */
++static int engine_set_aside(const tidesdb_t *db, const engine_klog_t *k)
++{
++    char from[CF_DIR_PATH_LEN], to[CF_DIR_PATH_LEN + ENGINE_ASIDE_EXT_MAX];
++    if (snprintf(from, sizeof(from), "%s%s%s", db->db_path, PATH_SEPARATOR, k->name) >=
++        (int)sizeof(from))
++        return TDB_ERR_IO;
++
++    struct stat st;
++    snprintf(to, sizeof(to), "%s" ENGINE_ASIDE_EXT, from);
++    for (int i = 1; stat(to, &st) == 0 && i < ENGINE_ASIDE_MAX; i++)
++        snprintf(to, sizeof(to), "%s" ENGINE_ASIDE_EXT ".%d", from, i);
++    if (stat(to, &st) == 0 || errno != ENOENT || rename(from, to) != 0)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "rebuild could not set %s aside: %s", from, strerror(errno));
++        return TDB_ERR_IO;
++    }
++    TDB_DEBUG_LOG(TDB_LOG_ERROR, "rebuild could not adopt %s, what it holds is kept in %s", from,
++                  to);
++    return TDB_SUCCESS;
++}
++
++/* set aside every key log the catalogue is not going to name, so that no later open sweeps it. done
++ * once nothing else can fail but the commit, and made durable before it: a commit that held over a
++ * rename that did not would leave the file to be swept after all. returns how many, or TDB_ERR_IO
++ */
++static int engine_set_unnamed_aside(const tidesdb_t *db, const engine_klog_t *klogs, const int n)
++{
++    int aside = 0;
++    for (int i = 0; i < n; i++)
++    {
++        const engine_klog_t *k = &klogs[i];
++        if (k->ours && !k->aside) continue;
++        if (tidesdb_manifest_find_level_by_id(db->manifest, k->cf_id, k->id) > 0) continue;
++        if (engine_set_aside(db, k) != TDB_SUCCESS) return TDB_ERR_IO;
++        aside++;
++    }
++    if (aside > 0 && tdb_fsync_parent_dir(db->manifest->path) != 0) return TDB_ERR_IO;
++    return aside;
++}
++
+ /**
+  * engine_rebuild_from_sstables
+  * complete what the catalogue lost from the files still on disk. a manifest whose header would not
+- * validate is discarded at open, and one damaged partway is replayed up to the damage, and without
+- * this every sstable the rest of it named would be unreferenced -- present, readable, and
+- * invisible. the footer is self-describing enough to adopt a file, so each one is reopened and
+- * registered.
++ * validate names nothing, and one damaged partway is replayed up to the damage, and without this
++ * every sstable the rest of it named would be unreferenced -- present, readable, and invisible. the
++ * footer is self-describing enough to adopt a file, so each one is reopened and registered.
++ *
++ * it is all or nothing. the damaged log stays at its path until the commit at the end replaces it
++ * with a snapshot of the whole catalogue, so a rebuild that is killed, or fails over a table it
++ * could not read, a listing that stopped short or an allocation, is done again by the next open,
++ * and no open meets a clean log that names a part of the tables. once it commits every key log is
++ * either named or set aside, so the sweep of a later open finds none of them.
+  *
+  * what the blocks before the damage name is kept: a family its name and configuration, a table its
+  * level unless its file is not the one named or may hide or be hidden, and an entry goes only when
+@@ -575,99 +723,112 @@ static int engine_register_unnamed(tidesdb_t *db, const uint64_t cf_id, char *na
+  * still on disk is adopted, or kept when the blocks before the damage name it, and a key comes back
+  * when the merge dropped its delete and the input holding the delete is gone.
+  * @param db the database, already through the manifest open
+- * @return TDB_SUCCESS, TDB_ERR_MEMORY when the catalogue could not be changed, or TDB_ERR_IO when
+- *         it could not be written back
++ * @param out_max_id receives the highest id a key log on disk carried, 0 for none. an entry dropped
++ *                   because its file is gone no longer holds the id sequence above it
++ * @return TDB_SUCCESS, TDB_ERR_MEMORY when the catalogue could not be changed, or TDB_ERR_IO when a
++ *         table could not be read or the catalogue written back
+  */
+-static int engine_rebuild_from_sstables(tidesdb_t *db)
++static int engine_rebuild_from_sstables(tidesdb_t *db, uint64_t *out_max_id)
+ {
+-    DIR *dir = opendir(db->db_path);
+-    if (!dir) return TDB_SUCCESS; /* nothing to adopt is not a failure */
++    engine_klog_t *klogs = NULL;
++    const int n_klogs = engine_list_klogs(db->db_path, &klogs);
++    if (n_klogs < 0) return n_klogs;
+ 
+     const int dropped = engine_drop_absent_entries(db);
+-    int families = 0, tables = 0, rc = dropped < 0 ? TDB_ERR_MEMORY : TDB_SUCCESS, capped = 0;
++    int families = 0, tables = 0, aside = 0, rc = dropped < 0 ? TDB_ERR_MEMORY : TDB_SUCCESS;
+ 
+-    /* the families the surviving blocks name come first, so no number of unnamed ones can keep
+-     * theirs from being adopted. nothing below grows the registry until the second pass */
++    /* the families the surviving blocks name, then those nothing names. nothing below grows the
++     * registry until the second pass */
+     const int named = db->manifest->num_cfs;
+-    int changed = 0;
+     for (int i = 0; i < named && rc == TDB_SUCCESS; i++)
+     {
+         char name[MANIFEST_CF_NAME_MAX];
+         snprintf(name, sizeof(name), "%s", db->manifest->cfs[i].name);
+-        const int n = engine_readopt_family(db, db->manifest->cfs[i].id, name, &changed);
+-        if (n < 0) rc = TDB_ERR_MEMORY;
+-        if (n > 0) tables += n;
++        const int n = engine_readopt_family(db, klogs, n_klogs, db->manifest->cfs[i].id, name);
++        if (n < 0)
++            rc = n;
++        else
++            tables += n;
+     }
+ 
+     uint64_t max_cf_id = 0;
+-    struct dirent *ent;
+-    uint64_t seen[ENGINE_REBUILD_MAX_FAMILIES];
+-    int n_seen = 0;
+-    while (rc == TDB_SUCCESS && (ent = readdir(dir)) != NULL)
++    for (int i = 0; i < n_klogs && rc == TDB_SUCCESS; i++)
+     {
+-        uint64_t cf_id = 0, sst_id = 0;
+-        if (!engine_parse_klog_name(ent->d_name, &cf_id, &sst_id)) continue;
++        if (!klogs[i].ours) continue;
++        if (klogs[i].id > *out_max_id) *out_max_id = klogs[i].id;
+ 
+         /* families are discovered from the files that name them, so each is adopted once however
+          * many key logs it left behind */
+-        int already = 0;
+-        for (int i = 0; i < n_seen; i++)
+-            if (seen[i] == cf_id) already = 1;
+-        if (already || engine_cf_is_named(db->manifest, cf_id)) continue;
+-        if (n_seen == ENGINE_REBUILD_MAX_FAMILIES)
+-        {
+-            /* noted so the line below can say the rebuild stopped rather than finished -- a count
+-             * on its own reads as the whole directory, and the families past here are left
+-             * uncatalogued with their files still on disk */
+-            capped = 1;
+-            break;
+-        }
+-        seen[n_seen++] = cf_id;
++        const uint64_t cf_id = klogs[i].cf_id;
++        if (engine_cf_is_named(db->manifest, cf_id)) continue;
+ 
+         char name[MANIFEST_CF_NAME_MAX];
+         rc = engine_register_unnamed(db, cf_id, name, sizeof(name));
+         if (rc != TDB_SUCCESS) break;
+ 
+-        const int n = engine_readopt_family(db, cf_id, name, &changed);
++        const int n = engine_readopt_family(db, klogs, n_klogs, cf_id, name);
+         if (n < 0)
+         {
+-            rc = TDB_ERR_MEMORY;
++            rc = n;
+             break;
+         }
+         if (cf_id > max_cf_id) max_cf_id = cf_id;
+         families++;
+         tables += n;
+     }
+-    closedir(dir);
+-    if (rc != TDB_SUCCESS) return rc;
+-    if (families == 0 && tables == 0 && dropped == 0 && changed == 0) return TDB_SUCCESS;
++    if (rc == TDB_SUCCESS)
++    {
++        aside = engine_set_unnamed_aside(db, klogs, n_klogs);
++        if (aside < 0) rc = aside;
++    }
++    free(klogs);
++    if (rc != TDB_SUCCESS)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "manifest is damaged and the rebuild from the tables failed, rc=%d, the "
++                      "damaged manifest and every table are kept",
++                      rc);
++        return rc;
++    }
+ 
+     /* the cf-id allocator has to resume past every id adopted, or a family created later reuses one
+      * and inherits its files. the high-water is raised, never lowered, so passing the largest
+      * adopted id plus one is safe whatever the manifest already held */
+     if (families > 0) tidesdb_manifest_update_next_cf_id(db->manifest, max_cf_id + 1);
+ 
+-    if (tidesdb_manifest_commit(db->manifest, db->manifest->path, engine_durable_writes(db)) != 0)
++    /* durable whatever the mode, since this replaces the one record that the catalogue has to be
++     * rebuilt. a rename that landed and could not be made durable does not fail the open: a power
++     * loss that undoes it puts the damaged log back, which heals again, and no durable commit
++     * succeeds before a snapshot's rename has held */
++    if (tidesdb_manifest_commit(db->manifest, db->manifest->path, 1) != 0 &&
++        tidesdb_manifest_heal_owed(db->manifest))
+         return TDB_ERR_IO;
+ 
+     TDB_DEBUG_LOG(TDB_LOG_WARN,
+                   "manifest was damaged or unreadable: kept %d families it still named, adopted %d "
+-                  "sstables from disk at L1, dropped %d whose files are gone",
+-                  named, tables, dropped);
++                  "sstables from disk at L1, dropped %d whose files are gone, set %d aside",
++                  named, tables, dropped, aside);
+     if (families > 0)
+         TDB_DEBUG_LOG(TDB_LOG_WARN,
+                       "%d families nothing named are named for their id and carry the default "
+                       "configuration until renamed",
+                       families);
+-    if (capped)
+-        TDB_DEBUG_LOG(
+-            TDB_LOG_ERROR,
+-            "the rebuild stopped at its %d-family bound, so this directory holds families "
+-            "it did not adopt and whose files it left in place",
+-            ENGINE_REBUILD_MAX_FAMILIES);
+     return TDB_SUCCESS;
+ }
+ 
++/* whether the directory holds a key log of this database, as 1 or 0, or a TDB_ERR code when it
++ * could not be listed */
++static int engine_holds_klog(const tidesdb_t *db)
++{
++    engine_klog_t *klogs = NULL;
++    const int n = engine_list_klogs(db->db_path, &klogs);
++    if (n < 0) return n;
++    int found = 0;
++    for (int i = 0; i < n && !found; i++) found = klogs[i].ours;
++    free(klogs);
++    return found;
++}
++
+ static int engine_resolve_duplicate_names(tidesdb_t *db, const tidesdb_manifest_cf_t *cfs, int n,
+                                           int *skip);
+ 
+@@ -677,12 +838,28 @@ static int engine_resolve_duplicate_names(tidesdb_t *db, const tidesdb_manifest_
+  * registry. */
+ int engine_recover_cfs(tidesdb_t *db)
+ {
+-    /* a manifest discarded or cut short at damage does not describe every table, so the files on
+-     * disk complete it. done before the registry is read so the adopted entries are simply part of
+-     * it */
++    /* a log with nothing in it, where there are tables, is not the one they were committed to: a
++     * power loss that came before a snapshot's bytes leaves one. a directory without tables has
++     * nothing to lose and opens as the new or empty database it is */
++    if (!tidesdb_manifest_self_healed(db->manifest) && tidesdb_manifest_is_blank(db->manifest))
++    {
++        const int held = engine_holds_klog(db);
++        if (held < 0) return held;
++        if (held)
++        {
++            TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest of %s is empty and tables are not, self-healing",
++                          db->db_path);
++            tidesdb_manifest_distrust(db->manifest);
++        }
++    }
++
++    /* a manifest that would not read, or only up to damage, does not describe every table, so the
++     * files on disk complete it. done before the registry is read so the adopted entries are simply
++     * part of it */
++    uint64_t max_klog = 0;
+     if (tidesdb_manifest_self_healed(db->manifest))
+     {
+-        const int rc = engine_rebuild_from_sstables(db);
++        const int rc = engine_rebuild_from_sstables(db, &max_klog);
+         if (rc != TDB_SUCCESS) return rc;
+     }
+ 
+@@ -757,13 +934,8 @@ int engine_recover_cfs(tidesdb_t *db)
+     if (rc != TDB_SUCCESS) return rc;
+ 
+     uint64_t max_sst = engine_recovered_max_sstable_id(db->manifest);
+-    /* a file a rebuild could not adopt stays on disk, and a table given its id would be written
+-     * into it. any other open sweeps what nothing names */
+-    if (tidesdb_manifest_self_healed(db->manifest))
+-    {
+-        const uint64_t max_klog = engine_max_klog_id(db->db_path);
+-        if (max_klog > max_sst && max_klog < UINT64_MAX) max_sst = max_klog;
+-    }
++    /* a dropped entry, or a file set aside, held an id that a later table is not to take */
++    if (max_klog > max_sst) max_sst = max_klog;
+     atomic_store_explicit(&db->next_sstable_id, max_sst ? max_sst + 1 : ENGINE_FIRST_SSTABLE_ID,
+                           memory_order_relaxed);
+     return TDB_SUCCESS;
+diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index 14bae16..b1df5a7 100644
+--- a/src/io/block_manager.h
++++ b/src/io/block_manager.h
+@@ -749,6 +749,25 @@ int block_manager_cursor_at_second(block_manager_cursor_t *cursor);
+ int block_manager_validate_last_block(block_manager_t *bm,
+                                       tidesdb_block_validation_mode_t validation);
+ 
++/* what a read of something on disk found out. damage is a verdict on bytes that were read, so only
++ * it may be acted on: a file that failed to give its bytes may hold all of them */
++#define BLOCK_MANAGER_READ_OK      0
++#define BLOCK_MANAGER_READ_DAMAGED 1
++#define BLOCK_MANAGER_READ_FAILED  (-1)
++
++/**
++ * block_manager_open_existing
++ * opens a file that has to be there already and changes nothing about it -- a missing one is not
++ * created, and one shorter than its header is not given one
++ * @param bm the block manager to open
++ * @param file_path the path of the file
++ * @param sync_mode the sync mode (TDB_SYNC_NONE, TDB_SYNC_FULL)
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes read are not a block
++ *         manager file's header, or BLOCK_MANAGER_READ_FAILED with errno set. every other open of a
++ *         block manager answers the same way
++ */
++int block_manager_open_existing(block_manager_t **bm, const char *file_path, int sync_mode);
++
+ /**
+  * convert_sync_mode
+  * converts TidesDB sync mode enum values to block manager sync mode enum values
+diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
+index 677fbd5..d0016df 100644
+--- a/src/io/block_manager_core.c
++++ b/src/io/block_manager_core.c
+@@ -89,28 +89,29 @@ int write_header(const int fd)
+ 
+ /**
+  * read_header
+- * read and validate file header using pread
++ * read and validate file header using pread, of a file whose size says it has one
+  * @param fd the file descriptor to read from
+- * @return 0 if successful, -1 otherwise
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the bytes are not a header of
++ * ours, BLOCK_MANAGER_READ_FAILED when they could not be read
+  */
+ static int read_header(const int fd)
+ {
+     unsigned char header[BLOCK_MANAGER_HEADER_SIZE];
+ 
+-    const ssize_t nread = pread(fd, header, BLOCK_MANAGER_HEADER_SIZE, 0);
+-    if (nread != BLOCK_MANAGER_HEADER_SIZE) return -1;
++    if (bm_read_exact(fd, header, BLOCK_MANAGER_HEADER_SIZE, 0) != 0)
++        return BLOCK_MANAGER_READ_FAILED;
+ 
+     /* decode magic using little-endian conversion for cross-platform compatibility */
+     uint32_t magic = decode_uint32_le_compat(header);
+     magic &= BLOCK_MANAGER_MAGIC_MASK;
+ 
+-    if (magic != BLOCK_MANAGER_MAGIC) return -1;
++    if (magic != BLOCK_MANAGER_MAGIC) return BLOCK_MANAGER_READ_DAMAGED;
+ 
+     uint8_t version;
+     memcpy(&version, header + BLOCK_MANAGER_MAGIC_SIZE, BLOCK_MANAGER_VERSION_SIZE);
+-    if (version != BLOCK_MANAGER_VERSION) return -1;
++    if (version != BLOCK_MANAGER_VERSION) return BLOCK_MANAGER_READ_DAMAGED;
+ 
+-    return 0;
++    return BLOCK_MANAGER_READ_OK;
+ }
+ 
+ /**
+@@ -285,9 +286,11 @@ static void bm_init_fields(block_manager_t *m, const block_manager_sync_mode_t s
+  * and -1 with errno set on any io failure, leaving the caller to close and free the handle
+  * @param m the handle whose fd is already open
+  * @param file_exists nonzero when the file predated this open and its header must be read back
+- * @return 0 on success, -1 with errno set on failure
++ * @param existing nonzero to refuse a file without a full header rather than write it one
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED, or BLOCK_MANAGER_READ_FAILED with
++ * errno set on an io failure
+  */
+-static int bm_open_header(block_manager_t *m, int file_exists)
++static int bm_open_header(block_manager_t *m, int file_exists, int existing)
+ {
+     /* a crash between creating a file and finishing its header leaves a stub smaller than one full
+      * header -- most often a just-rotated WAL. treat such a stub, and an empty existing file, as
+@@ -295,9 +298,12 @@ static int bm_open_header(block_manager_t *m, int file_exists)
+      * rejecting the torn one */
+     if (file_exists)
+     {
++        /* a size that could not be had is not a stub's, and a header written then could be written
++         * over a whole file */
+         uint64_t file_size = 0;
+-        if (get_file_size(m->fd, &file_size) == 0 && file_size >= BLOCK_MANAGER_HEADER_SIZE)
+-            return read_header(m->fd);
++        if (get_file_size(m->fd, &file_size) != 0) return BLOCK_MANAGER_READ_FAILED;
++        if (file_size >= BLOCK_MANAGER_HEADER_SIZE) return read_header(m->fd);
++        if (existing) return BLOCK_MANAGER_READ_DAMAGED;
+     }
+     if (write_header(m->fd) != 0) return -1;
+     return bm_sync_after_write(m);
+@@ -311,24 +317,29 @@ static int bm_open_header(block_manager_t *m, int file_exists)
+  * @param file_path the path of the file
+  * @param sync_mode the sync mode driving durability
+  * @param prealloc_chunk the on-disk extend granularity, or 0 to disable preallocation
+- * @return 0 on success, -1 on error with errno preserved
++ * @param existing nonzero to open only a file that is there, and write nothing to it
++ * @return BLOCK_MANAGER_READ_OK, BLOCK_MANAGER_READ_DAMAGED when the header read is not ours, or
++ *         BLOCK_MANAGER_READ_FAILED with errno preserved
+  */
+ static int block_manager_open_internal(block_manager_t **bm, const char *file_path,
+                                        const block_manager_sync_mode_t sync_mode,
+-                                       const uint64_t prealloc_chunk)
++                                       const uint64_t prealloc_chunk, const int existing)
+ {
+     block_manager_t *new_bm = malloc(sizeof(block_manager_t));
+     if (!new_bm)
+     {
+         *bm = NULL;
++        errno = ENOMEM;
+         return -1;
+     }
+ 
+     bm_init_fields(new_bm, sync_mode, prealloc_chunk);
+ 
+-    const int file_exists = access(file_path, F_OK) == 0;
++    /* only a lookup that says so means there is no file: taking any other failure for that would
++     * write a fresh header over one */
++    const int file_exists = existing || access(file_path, F_OK) == 0 || errno != ENOENT;
+ 
+-    int flags = O_RDWR | O_CREAT;
++    int flags = existing ? O_RDWR : O_RDWR | O_CREAT;
+ 
+     /* O_DSYNC gives synchronous data writes in SYNC_FULL mode
+      * this ensures each pwrite is durable before returning, eliminating
+@@ -371,19 +382,22 @@ static int block_manager_open_internal(block_manager_t **bm, const char *file_pa
+     strncpy(new_bm->file_path, file_path, MAX_FILE_PATH_LENGTH - 1);
+     new_bm->file_path[MAX_FILE_PATH_LENGTH - 1] = '\0';
+ 
+-    if (bm_open_header(new_bm, file_exists) != 0)
++    errno = 0;
++    const int hdr_rc = bm_open_header(new_bm, file_exists, existing);
++    if (hdr_rc != BLOCK_MANAGER_READ_OK)
+     {
+         const int hdr_errno = errno;
+         /* a file that opened but whose header would not read is the interesting case, since it
+          * means the bytes on disk are not what this build expects rather than the descriptor being
+          * denied */
+-        TDB_DEBUG_LOG(TDB_LOG_ERROR, "header read failed on %s, existing %d, %s", file_path,
+-                      file_exists, strerror(hdr_errno));
++        TDB_DEBUG_LOG(
++            TDB_LOG_ERROR, "header read failed on %s, existing %d, %s", file_path, file_exists,
++            hdr_rc == BLOCK_MANAGER_READ_DAMAGED ? "not a header of ours" : strerror(hdr_errno));
+         close(new_bm->fd);
+         free(new_bm);
+         *bm = NULL;
+         errno = hdr_errno;
+-        return -1;
++        return hdr_rc;
+     }
+ 
+     /* set current_file_size if not already set by validation */
+@@ -659,14 +673,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
+ {
+     if (!bm || !file_path) return -1;
+     return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
+-                                       BLOCK_MANAGER_PREALLOC_CHUNK);
++                                       BLOCK_MANAGER_PREALLOC_CHUNK, 0);
++}
++
++int block_manager_open_existing(block_manager_t **bm, const char *file_path, const int sync_mode)
++{
++    if (!bm || !file_path) return -1;
++    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
++                                       BLOCK_MANAGER_PREALLOC_CHUNK, 1);
+ }
+ 
+ int block_manager_open_pre(block_manager_t **bm, const char *file_path, const int sync_mode,
+                            const uint64_t prealloc_chunk)
+ {
+     if (!bm || !file_path) return -1;
+-    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode), prealloc_chunk);
++    return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode), prealloc_chunk,
++                                       0);
+ }
+ 
+ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, const int sync_mode,
+@@ -674,7 +696,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
+ {
+     if (!bm || !file_path) return -1;
+     int rc = block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
+-                                         BLOCK_MANAGER_PREALLOC_CHUNK);
++                                         BLOCK_MANAGER_PREALLOC_CHUNK, 0);
+     if (rc != 0) return rc;
+     block_manager_t *b = *bm;
+ 
+diff --git a/src/io/block_manager_internal.h b/src/io/block_manager_internal.h
+index 9b60745..e55fca4 100644
+--- a/src/io/block_manager_internal.h
++++ b/src/io/block_manager_internal.h
+@@ -56,6 +56,19 @@
+ #define BM_FLUSH_PARKED    1 /* waiting for the frontier record; any completing appender wakes it */
+ #define BM_FLUSH_GATHERING 2 /* gathering; only an urgent appender (watermark, waiter) wakes it */
+ 
++/**
++ * bm_read_exact
++ * read n bytes that the file's size says are there. a read that meets a page the device cannot
++ * return gives the bytes before it and no error, so a short read is gone on from, and the one that
++ * starts in the page says what it is
++ * @param fd the file descriptor
++ * @param buf receives the bytes
++ * @param n how many
++ * @param offset where in the file they start
++ * @return 0 when all of them were read, -1 with errno set otherwise
++ */
++int bm_read_exact(int fd, unsigned char *buf, size_t n, uint64_t offset);
++
+ /**
+  * bm_note_write_failure
+  * record the errno of a failed write or sync on the handle so block_manager_last_errno can tell a
+diff --git a/src/io/block_manager_util.c b/src/io/block_manager_util.c
+index 8877fa2..f63cab9 100644
+--- a/src/io/block_manager_util.c
++++ b/src/io/block_manager_util.c
+@@ -139,3 +139,22 @@ uint32_t block_manager_checksum(const void *data, const size_t size)
+ {
+     return compute_checksum(data, size);
+ }
++
++int bm_read_exact(const int fd, unsigned char *buf, const size_t n, const uint64_t offset)
++{
++    size_t total = 0;
++    while (total < n)
++    {
++        const ssize_t got = pread(fd, buf + total, n - total, (off_t)(offset + total));
++        if (got < 0 && errno == EINTR) continue;
++        if (got < 0) return -1;
++        if (got == 0)
++        {
++            /* the bytes the size promised are not there, which no read can make sense of */
++            errno = EIO;
++            return -1;
++        }
++        total += (size_t)got;
++    }
++    return 0;
++}
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 781b71b..c3375bf 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -156,9 +156,12 @@ typedef struct
+  * @param torn_tail set when the log ends in an append a crash cut short. nothing may be appended
+  * past it, so the next commit is a snapshot; a close without one leaves the log as it found it.
+  * locked as needs_snapshot is
+- * @param self_healed set when open discarded a corrupt or unreadable log. the set it carries is
+- * then incomplete or empty, which is why recovery readopts the sstables on disk rather than
+- * trusting it
++ * @param self_healed set when open met a corrupt or unreadable log. the set it carries is then
++ * incomplete or empty, which is why recovery readopts the sstables on disk rather than trusting it
++ * @param heal_owed set with self_healed and cleared by the first snapshot that lands. the log at
++ * the path is the damaged one until then, so nothing is appended to it and a close leaves it alone.
++ * locked as needs_snapshot is
++ * @param blank set when the log held no block that could be replayed
+  * @param lock reader-writer lock for thread safety. writer-preferring, because the readers are the
+  * engine's own background work -- a compaction asks it the level of every input file of every
+  * merge -- and under sustained flush a plain rwlock never lets a writer in at all. a column family
+@@ -191,6 +194,8 @@ typedef struct
+     int rename_unsynced;
+     int torn_tail;
+     int self_healed;
++    int heal_owed;
++    int blank;
+     tdb_wprwlock_t lock;
+     _Atomic(int) active_ops;
+     tdb_wait_stat_t commit_wait;
+@@ -250,14 +255,39 @@ int tidesdb_manifest_copy_cfs(tidesdb_manifest_t *manifest, tidesdb_manifest_cf_
+ 
+ /**
+  * tidesdb_manifest_self_healed
+- * whether open had to discard a corrupt or unreadable log and start a fresh one. the catalogue it
+- * carries is then incomplete or empty, so the caller rebuilds what it can from the files on disk
+- * rather than trusting it
++ * whether open met a corrupt or unreadable log. the catalogue it carries is then incomplete or
++ * empty, so the caller rebuilds what it can from the files on disk rather than trusting it. the log
++ * stays as it was until the first commit, which writes the whole set over it
+  * @param manifest the manifest
+- * @return 1 when the log was discarded at open, 0 otherwise
++ * @return 1 when the log was damaged at open, 0 otherwise
+  */
+ int tidesdb_manifest_self_healed(const tidesdb_manifest_t *manifest);
+ 
++/**
++ * tidesdb_manifest_is_blank
++ * whether open found no block to replay: no log, an empty one, or one whose only block is torn. a
++ * database that has tables has committed, so beside key logs this is a log that was lost
++ * @param manifest the manifest
++ * @return 1 when the log held nothing, 0 otherwise
++ */
++int tidesdb_manifest_is_blank(const tidesdb_manifest_t *manifest);
++
++/**
++ * tidesdb_manifest_distrust
++ * treat the log as an open that met a corrupt one does. for a caller that knows better than the log
++ * what it should have named
++ * @param manifest the manifest, before anyone else has a handle
++ */
++void tidesdb_manifest_distrust(tidesdb_manifest_t *manifest);
++
++/**
++ * tidesdb_manifest_heal_owed
++ * whether the damaged log is still the one at the path, so the next open would heal again
++ * @param manifest the manifest
++ * @return 1 until a snapshot has replaced it, 0 otherwise
++ */
++int tidesdb_manifest_heal_owed(tidesdb_manifest_t *manifest);
++
+ /**
+  * tidesdb_manifest_add_sstable
+  * adds an sstable entry to the manifest under a column family
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index ae2f91a..16c226f 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -23,8 +23,7 @@
+  * DAMAGED a block that would not read or decode, with valid blocks after it or a whole frame around
+  *         it, so the set is the prefix before it
+  * UNREAD  a read or an allocation failed before that could be told, so the set may be short of a
+- *         log that is whole. only the blocks are covered: a header that cannot be read is
+- *         manifest_open_log's to judge, and it starts a fresh log over it
++ *         log that is whole
+  */
+ typedef enum
+ {
+@@ -300,8 +299,10 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+         remove(temp_path);
+         /* the snapshot never landed, so the log still standing at the path is the live one. it is
+          * reopened here because the close above already happened, and a manifest left with no
+-         * handle would fail every commit after this rather than just this one */
+-        if (block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE, 0) != 0)
++         * handle would fail every commit after this rather than just this one. a log being healed
++         * over stays closed: nothing is appended to it, and it may not be one that opens */
++        if (manifest->heal_owed ||
++            block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE, 0) != 0)
+             manifest->bm = NULL;
+         return -1;
+     }
+@@ -314,8 +315,9 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+      * flushing again, because a flush that failed can clear the error and succeed with nothing
+      * written, and a fresh rename is a fresh change to flush */
+     manifest->rename_unsynced = tdb_fsync_parent_dir(manifest->path) != 0;
+-    /* the tail went with the log the rename replaced */
++    /* the tail, or the damage, went with the log the rename replaced */
+     manifest->torn_tail = 0;
++    manifest->heal_owed = 0;
+     const int rename_held = !manifest->rename_unsynced || !durable_sync;
+     if (!rename_held) manifest->needs_snapshot = 1;
+ 
+@@ -435,6 +437,8 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     manifest->rename_unsynced = 0;
+     manifest->torn_tail = 0;
+     manifest->self_healed = 0;
++    manifest->heal_owed = 0;
++    manifest->blank = 0;
+     atomic_init(&manifest->active_ops, 0);
+     /* the struct is malloc'd, so every field is set here or holds what the allocator left */
+     tdb_wait_init(&manifest->commit_wait);
+@@ -474,44 +478,48 @@ static void manifest_free_unopened(tidesdb_manifest_t *manifest)
+  */
+ static int manifest_discard_empty_file(const char *path)
+ {
+-    FILE *sf = tdb_fopen(path, "rb");
+-    if (!sf) return errno == ENOENT ? 0 : -1;
+-
+-    char probe;
+-    const int file_empty = (fread(&probe, 1, sizeof(probe), sf) == 0);
+-    fclose(sf);
+-
+-    if (file_empty) remove(path);
++    /* asked of its size, since a read that fails gives no bytes either */
++    struct STAT_STRUCT st;
++    if (STAT_FUNC(path, &st) != 0) return errno == ENOENT ? 0 : -1;
++    if (st.st_size == 0) remove(path);
+     return 0;
+ }
+ 
++/**
++ * manifest_owe_heal
++ * mark the set as short of the files on disk. the log is left where it is, since it is what makes
++ * the next open heal too: until the rebuild's own commit replaces it with a snapshot of the whole
++ * set, an open that is killed or fails has to leave a log that says as much
++ * @param manifest the manifest, before anyone else has a handle
++ */
++static void manifest_owe_heal(tidesdb_manifest_t *manifest)
++{
++    manifest->self_healed = 1;
++    manifest->heal_owed = 1;
++    /* the commit writes a snapshot over whatever the log ends in */
++    manifest->torn_tail = 0;
++}
++
+ /**
+  * manifest_open_log
+- * open the append-only log, self-healing past a header that will not validate. an unreadable
+- * manifest is discarded for a fresh log rather than failing the open, and the caller checks
++ * open the append-only log, self-healing past a header that will not validate. a manifest whose
++ * bytes are not a header is left where it is, with no handle, and the caller checks
+  * tidesdb_manifest_self_healed to know it must readopt the sstables on disk into the empty
+- * catalogue this leaves behind
+- * @param manifest the manifest whose log to open, marked self-healed if it had to be discarded
+- * @return 0 on success, -1 when even a fresh log could not be created
++ * catalogue this leaves behind. one that could not be opened or read is kept for an open that can
++ * @param manifest the manifest whose log to open, marked self-healed if it is not one
++ * @return 0 on success, -1 when the log could not be read or a missing one not created
+  */
+ static int manifest_open_log(tidesdb_manifest_t *manifest)
+ {
+-    if (block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE,
+-                               0 /* preallocation disabled */) == 0)
+-        return 0;
++    const int opened = block_manager_open_pre(&manifest->bm, manifest->path,
++                                              BLOCK_MANAGER_SYNC_NONE, 0 /* no preallocation */);
++    if (opened == BLOCK_MANAGER_READ_OK) return 0;
+ 
+     manifest->bm = NULL;
+-    manifest->self_healed = 1;
+-    TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest unreadable header in %s self-healing to a fresh log",
++    if (opened != BLOCK_MANAGER_READ_DAMAGED) return -1;
++    TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest unreadable header in %s self-healing from the tables",
+                   manifest->path[0] ? manifest->path : "(unknown)");
+-    remove(manifest->path);
+-
+-    if (block_manager_open_pre(&manifest->bm, manifest->path, BLOCK_MANAGER_SYNC_NONE,
+-                               0 /* preallocation disabled */) != 0)
+-    {
+-        manifest->bm = NULL;
+-        return -1;
+-    }
++    manifest_owe_heal(manifest);
+     return 0;
+ }
+ 
+@@ -531,7 +539,8 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+     }
+ 
+     uint64_t replayed_end = 0;
+-    const manifest_replay_result_t replay = manifest_replay_locked(manifest, &replayed_end);
++    const manifest_replay_result_t replay =
++        manifest->bm ? manifest_replay_locked(manifest, &replayed_end) : MANIFEST_REPLAY_DAMAGED;
+     /* a log that could not be read is left as it is for an open that can. dropping the blocks it
+      * hid would have the caller sweep what they name, and healing would rewrite a log that may well
+      * be whole */
+@@ -543,38 +552,42 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+         tidesdb_manifest_close(manifest);
+         return NULL;
+     }
+-    if (replay == MANIFEST_REPLAY_CLEAN) manifest_note_torn_tail(manifest, replayed_end);
+-    if (replay == MANIFEST_REPLAY_DAMAGED)
++    if (replay == MANIFEST_REPLAY_CLEAN)
++    {
++        manifest->blank = replayed_end == BLOCK_MANAGER_HEADER_SIZE;
++        manifest_note_torn_tail(manifest, replayed_end);
++    }
++    if (replay == MANIFEST_REPLAY_DAMAGED && !manifest->heal_owed)
+     {
+         /* mid-file corruption -- self-heal rather than refuse. the sstable files on disk are the
+-         * ground truth and recovery reloads them, so keep the replayed prefix and rewrite
+-         * the log as a clean snapshot, discarding the unreadable remainder */
+-        manifest->self_healed = 1;
++         * ground truth and recovery reloads them into the replayed prefix */
+         TDB_DEBUG_LOG(TDB_LOG_WARN,
+                       "manifest corruption in %s self-healing from the recovered prefix",
+                       manifest->path[0] ? manifest->path : "(unknown)");
+-        if (manifest_rollover_locked(manifest, 1) != 0)
+-        {
+-            if (!manifest->rename_unsynced || !manifest->bm)
+-            {
+-                tidesdb_manifest_close(manifest);
+-                return NULL;
+-            }
+-            /* the one rollover an unsynced rename does not fail, or owe a snapshot for. the rename
+-             * already replaced the log that marks an open self-healed, and only this handle knows
+-             * that it was, so refusing the open, or failing the rebuild's commit, could leave the
+-             * next one a clean log to sweep every table the rebuild has not named yet against. so
+-             * the rebuild's commit appends to the snapshot, which needs no rename to land. a power
+-             * loss that undoes the rename puts the unreadable log back, and the next open heals it
+-             * again. the directory is flushed once more, for a failure that was only passing */
+-            (void)tdb_fsync_parent_dir(manifest->path);
+-            manifest->rename_unsynced = 0;
+-            manifest->needs_snapshot = 0;
+-        }
++        manifest_owe_heal(manifest);
+     }
+     return manifest;
+ }
+ 
++int tidesdb_manifest_is_blank(const tidesdb_manifest_t *manifest)
++{
++    return manifest ? manifest->blank : 0;
++}
++
++void tidesdb_manifest_distrust(tidesdb_manifest_t *manifest)
++{
++    if (manifest) manifest_owe_heal(manifest);
++}
++
++int tidesdb_manifest_heal_owed(tidesdb_manifest_t *manifest)
++{
++    if (!manifest) return 0;
++    tdb_wprwlock_rdlock(&manifest->lock);
++    const int owed = manifest->heal_owed;
++    tdb_wprwlock_unlock(&manifest->lock);
++    return owed;
++}
++
+ /**
+  * manifest_commit_owed_snapshot_locked
+  * the commit that follows a failed one. that failure dropped the whole pending batch, other jobs'
+@@ -619,10 +632,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+         return result;
+     }
+ 
+-    /* the first commit past a torn tail owes a snapshot from here on, its own failure included. a
+-     * close owes none for the tail alone, since an open that got no further has committed nothing
+-     */
+-    if (manifest->torn_tail) manifest->needs_snapshot = 1;
++    /* the first commit past a torn tail, or over damage, owes a snapshot from here on, its own
++     * failure included. a close owes none for the tail alone, since an open that got no further has
++     * committed nothing, and none over damage while the rebuild's commit has not landed */
++    if (manifest->torn_tail || manifest->heal_owed) manifest->needs_snapshot = 1;
+ 
+     /* a rollover that claimed no durability owes nothing when its rename was not made durable, but
+      * a durable commit -- a checkpoint of a database that otherwise syncs nothing -- cannot append
+@@ -747,8 +760,11 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
+     tdb_wprwlock_wrlock(&manifest->lock);
+     /* a failed commit that no later commit made good leaves the log short of the set. every commit
+      * since reported failure, so its caller has not let go of anything the set names, and writing
+-     * the set now is what the next of them would have done. one try, since nothing follows it */
+-    if (manifest->needs_snapshot && manifest_rollover_locked(manifest, 1) != 0)
++     * the set now is what the next of them would have done. one try, since nothing follows it.
++     * a set still being healed is no such thing: the rebuild that was to complete it failed, and a
++     * snapshot of it would be a clean log to sweep the rest of the tables against */
++    if (manifest->needs_snapshot && !manifest->heal_owed &&
++        manifest_rollover_locked(manifest, 1) != 0)
+         TDB_DEBUG_LOG(
+             TDB_LOG_WARN,
+             "manifest closing %s with a failed commit still owed, the log may lack changes "
+diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
+index 932195b..e43ce70 100644
+--- a/src/sstable/sstable.c
++++ b/src/sstable/sstable.c
+@@ -176,6 +176,82 @@ static range_tombstone_set_t *sstable_read_range_dels(block_manager_t *bm, uint6
+     return set;
+ }
+ 
++/* find where the last block of a key log nothing is appending to starts. the footer at the end of
++ * the file names it, and where the file ends in something else -- the zeroes of an extent a crash
++ * kept from being trimmed -- the blocks are walked from the front */
++static int sstable_find_last_block(block_manager_t *bm, uint64_t *out_at)
++{
++    uint64_t size = 0;
++    /* a size short of the header that was read is one that could not be had */
++    if (block_manager_get_size(bm, &size) != 0 || size < BLOCK_MANAGER_HEADER_SIZE)
++        return TDB_ERR_IO;
++    if (size < BLOCK_MANAGER_HEADER_SIZE + block_manager_framed_size(0)) return TDB_ERR_CORRUPTION;
++
++    uint8_t footer[BLOCK_MANAGER_FOOTER_SIZE];
++    if (block_manager_read_at_offset(bm, size - sizeof(footer), sizeof(footer), footer) != 0)
++        return TDB_ERR_IO;
++    uint32_t framed = 0;
++    if (decode_uint32_le_compat(footer + BLOCK_MANAGER_FOOTER_MAGIC_OFFSET) ==
++        BLOCK_MANAGER_FOOTER_MAGIC)
++    {
++        const uint64_t len = block_manager_framed_size(decode_uint32_le_compat(footer));
++        if (len > size - BLOCK_MANAGER_HEADER_SIZE) return TDB_ERR_CORRUPTION;
++        *out_at = size - len;
++        const int probed = block_manager_probe_block(bm, *out_at, &framed);
++        if (probed < 0) return TDB_ERR_IO;
++        return probed == 0 && block_manager_framed_size(framed) == len ? TDB_SUCCESS
++                                                                       : TDB_ERR_CORRUPTION;
++    }
++
++    /* a block ends in a footer of its own, which the open that follows asks for where a probe does
++     * not, and it would cut the file there */
++    uint64_t at = BLOCK_MANAGER_HEADER_SIZE;
++    int probed, found = 0;
++    while ((probed = block_manager_probe_block(bm, at, &framed)) == 0)
++    {
++        const uint64_t end = at + block_manager_framed_size(framed);
++        if (block_manager_read_at_offset(bm, end - sizeof(footer), sizeof(footer), footer) != 0)
++            return TDB_ERR_IO;
++        if (decode_uint32_le_compat(footer) != framed ||
++            decode_uint32_le_compat(footer + BLOCK_MANAGER_FOOTER_MAGIC_OFFSET) !=
++                BLOCK_MANAGER_FOOTER_MAGIC)
++            break;
++        *out_at = at;
++        found = 1;
++        at = end;
++    }
++    if (probed < 0) return TDB_ERR_IO;
++    return found ? TDB_SUCCESS : TDB_ERR_CORRUPTION;
++}
++
++int sstable_klog_check(const char *klog_path)
++{
++    if (!klog_path) return TDB_ERR_INVALID_ARGS;
++
++    block_manager_t *bm = NULL;
++    const int opened = block_manager_open_existing(&bm, klog_path, BLOCK_MANAGER_SYNC_NONE);
++    if (opened != BLOCK_MANAGER_READ_OK)
++        return opened == BLOCK_MANAGER_READ_DAMAGED ? TDB_ERR_CORRUPTION : TDB_ERR_IO;
++
++    uint64_t at = 0;
++    int rc = sstable_find_last_block(bm, &at);
++    if (rc == TDB_SUCCESS)
++    {
++        /* the block was sound a moment ago, so one that does not come back now was not read */
++        block_manager_cursor_t cursor;
++        block_manager_block_t *block = NULL;
++        if (block_manager_cursor_init_stack(&cursor, bm) == 0 &&
++            block_manager_cursor_goto(&cursor, at) == 0)
++            block = block_manager_cursor_read(&cursor);
++        sstable_footer_t footer;
++        rc = block ? sstable_footer_parse(block->data, block->size, &footer) : TDB_ERR_IO;
++        if (rc == TDB_SUCCESS) sstable_footer_free(&footer);
++        block_manager_block_free(block);
++    }
++    (void)block_manager_close(bm);
++    return rc;
++}
++
+ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *cf_name,
+                                const tidesdb_manifest_entry_t *entry, int sync_mode,
+                                const tidesdb_encoding_registry_t *encodings, cache_t *node_cache,
+diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
+index bfac01c..707f503 100644
+--- a/src/sstable/sstable.h
++++ b/src/sstable/sstable.h
+@@ -324,6 +324,17 @@ int sstable_open_from_manifest(sstable_t **out, const char *cf_dir, const char *
+                                const tidesdb_encoding_registry_t *encodings, cache_t *node_cache,
+                                fd_manager_t *fdm, arena_pool_t *arena_pool, _Atomic(int64_t) *now);
+ 
++/**
++ * sstable_klog_check
++ * whether a key log ends in a footer, changing nothing about the file. sstable_open_from_manifest
++ * answers the same for a file that is damaged and one that could not be read
++ * @param klog_path the key log, which has to be there
++ * @return TDB_SUCCESS, TDB_ERR_CORRUPTION when the bytes read do not end in a footer, TDB_ERR_IO
++ *         when the file could not be opened or its bytes not read or held, or TDB_ERR_MEMORY. only
++ *         corruption says anything about the file
++ */
++int sstable_klog_check(const char *klog_path);
++
+ /**
+  * sstable_ensure_open
+  * return the klog block manager, reopening it if the reaper closed it; the reopen races safely, a
+diff --git a/test/alloc_fault__tests.c b/test/alloc_fault__tests.c
+index 380633f..646e56d 100644
+--- a/test/alloc_fault__tests.c
++++ b/test/alloc_fault__tests.c
+@@ -432,9 +432,6 @@ void test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all(void)
+                                          */
+ #define AF_OPEN_CFS     (MANIFEST_INITIAL_CAPACITY + 1)
+ #define AF_OPEN_LOG_MAX (64 * 1024)
+-/* the block manager handle. manifest_open_log takes any failure to open the log for an unreadable
+- * header, and starts a fresh one over it, so this one allocation is left out of the sweeps below */
+-#define AF_OPEN_HANDLE 3
+ 
+ static size_t af_open_read(unsigned char *bytes, const size_t cap)
+ {
+@@ -491,7 +488,6 @@ static int af_open_sweep(const unsigned char *bytes, const size_t len, const cha
+     int refused = 0, wrong = 0;
+     for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
+     {
+-        if (nth == AF_OPEN_HANDLE) continue;
+         af_open_write(bytes, len);
+         alloc_fault_arm(nth);
+         tidesdb_manifest_t *m = tidesdb_manifest_open(AF_OPEN_PATH);
+@@ -555,7 +551,6 @@ void test_alloc_failure_in_a_manifest_open_is_not_a_torn_tail(void)
+     int tails = 0;
+     for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
+     {
+-        if (nth == AF_OPEN_HANDLE) continue;
+         af_open_write(bytes, len);
+         alloc_fault_arm(nth);
+         tidesdb_manifest_t *m = tidesdb_manifest_open(AF_OPEN_PATH);
+@@ -574,6 +569,180 @@ void test_alloc_failure_in_a_manifest_open_is_not_a_torn_tail(void)
+     remove(AF_OPEN_PATH);
+ }
+ 
++#define AF_WHOLE_TABLES 3 /* one flush each, few enough that nothing merges them */
++#define AF_WHOLE_VALUE  "value"
++/* how long the log the test damages may be */
++#define AF_WHOLE_LOG_MAX  8192
++#define AF_WHOLE_MANIFEST AF_DIR PATH_SEPARATOR "MANIFEST"
++
++/* what an open that fails has to leave: the manifest byte for byte, and every key log */
++typedef struct
++{
++    unsigned char log[AF_WHOLE_LOG_MAX];
++    size_t log_len;
++    int klogs;
++} af_whole_t;
++
++static int af_whole_klogs(void)
++{
++    DIR *d = opendir(AF_DIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        n += len > 5 && strcmp(e->d_name + len - 5, ".klog") == 0;
++    }
++    closedir(d);
++    return n;
++}
++
++static void af_whole_log(const char *mode, unsigned char *bytes, size_t *len)
++{
++    FILE *f = fopen(AF_WHOLE_MANIFEST, mode);
++    ASSERT_TRUE(f != NULL);
++    if (mode[0] == 'w')
++        ASSERT_EQ(fwrite(bytes, 1, *len, f), *len);
++    else
++        *len = fread(bytes, 1, AF_WHOLE_LOG_MAX, f);
++    ASSERT_EQ(fclose(f), 0);
++    ASSERT_TRUE(*len < AF_WHOLE_LOG_MAX);
++}
++
++/* flushed tables and a clean close, then a manifest that is whole (0), damaged past the block that
++ * names the family (1), in that block (2), or in its header (3) */
++static void af_whole_build(const int damage, af_whole_t *out)
++{
++    (void)remove_directory(AF_DIR);
++    alloc_fault_arm(0);
++    char dir[] = AF_DIR;
++    tidesdb_config_t cfg = af_config(dir);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, AF_CF_NAMES[0], &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, AF_CF_NAMES[0]);
++    for (int i = 0; i < AF_WHOLE_TABLES; i++)
++    {
++        char key[16];
++        snprintf(key, sizeof(key), "k%03d", i);
++        tidesdb_txn_t *txn = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &txn), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_put(txn, cf, (const uint8_t *)key, strlen(key),
++                                  (const uint8_t *)AF_WHOLE_VALUE, strlen(AF_WHOLE_VALUE), -1),
++                  TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_txn_commit(txn), TDB_SUCCESS);
++        tidesdb_txn_free(txn);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    af_whole_log("rb", out->log, &out->log_len);
++    size_t at = BLOCK_MANAGER_HEADER_SIZE, flip = 0;
++    for (int b = 0; damage == 1 && b < AF_WHOLE_TABLES - 1; b++)
++        at += (size_t)block_manager_framed_size(decode_uint32_le_compat(out->log + at));
++    if (damage == 1 || damage == 2) flip = at + BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++    if (damage) out->log[flip] ^= 0xff;
++    af_whole_log("wb", out->log, &out->log_len);
++    out->klogs = af_whole_klogs();
++    ASSERT_EQ(out->klogs, AF_WHOLE_TABLES);
++}
++
++/* how many of the keys are not there under either name the family may have */
++static int af_whole_missing(tidesdb_t *db)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, AF_CF_NAMES[0]);
++    if (!cf) cf = tidesdb_get_column_family(db, "cf_0000000000");
++    if (!cf) return AF_WHOLE_TABLES;
++    int missing = 0;
++    for (int i = 0; i < AF_WHOLE_TABLES; i++)
++    {
++        char key[16];
++        snprintf(key, sizeof(key), "k%03d", i);
++        uint8_t *v = NULL;
++        size_t vs = 0;
++        tidesdb_txn_t *txn = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &txn), TDB_SUCCESS);
++        missing +=
++            tidesdb_txn_get(txn, cf, (const uint8_t *)key, strlen(key), &v, &vs) != TDB_SUCCESS ||
++            vs != strlen(AF_WHOLE_VALUE) || memcmp(v, AF_WHOLE_VALUE, vs) != 0;
++        free(v);
++        (void)tidesdb_txn_rollback(txn);
++        tidesdb_txn_free(txn);
++    }
++    return missing;
++}
++
++/* open the round's database with nothing refused. 0 when it opens with every table and key */
++static int af_whole_wrong(const char *what, const uint64_t nth)
++{
++    char dir[] = AF_DIR;
++    tidesdb_config_t cfg = af_config(dir);
++    tidesdb_t *db = NULL;
++    const int rc = tidesdb_open(&cfg, &db);
++    const int klogs = af_whole_klogs();
++    const int missing = rc == TDB_SUCCESS ? af_whole_missing(db) : AF_WHOLE_TABLES;
++    if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    if (rc == TDB_SUCCESS && klogs == AF_WHOLE_TABLES && missing == 0) return 0;
++    fprintf(stderr, "%s, allocation %llu refused: the next open rc=%d, %d tables, %d keys gone\n",
++            what, (unsigned long long)nth, rc, klogs, missing);
++    return 1;
++}
++
++/* an open refused memory anywhere on its way, over a whole manifest or one it heals, fails with the
++ * manifest and the tables as they were or opens with every key, and so do the two opens after it */
++void test_alloc_failure_in_a_whole_open_loses_nothing(void)
++{
++    static const char *const whats[] = {"whole", "damaged late", "damaged first", "damaged header"};
++    static af_whole_t before, after;
++    int wrong = 0;
++    for (int damage = 0; damage < (int)(sizeof(whats) / sizeof(whats[0])); damage++)
++    {
++        uint64_t reach = 0;
++        int refused = 0;
++        for (uint64_t nth = 0; nth == 0 || nth <= reach; nth++)
++        {
++            af_whole_build(damage, &before);
++            char dir[] = AF_DIR;
++            tidesdb_config_t cfg = af_config(dir);
++            tidesdb_t *db = NULL;
++            alloc_fault_arm(nth);
++            const int rc = tidesdb_open(&cfg, &db);
++            if (nth == 0) reach = alloc_fault_count();
++            alloc_fault_arm(0);
++            refused += rc != TDB_SUCCESS;
++            const int klogs = af_whole_klogs();
++            int missing = 0, kept = 1;
++            if (rc == TDB_SUCCESS)
++            {
++                missing = af_whole_missing(db);
++                ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            }
++            else if (damage == 0)
++            {
++                /* over damage the rebuild may have landed before what failed */
++                af_whole_log("rb", after.log, &after.log_len);
++                kept = after.log_len == before.log_len &&
++                       memcmp(after.log, before.log, after.log_len) == 0;
++            }
++            if (klogs != AF_WHOLE_TABLES || missing || !kept)
++            {
++                fprintf(stderr, "%s, allocation %llu refused: rc=%d, %d tables, %d keys gone%s\n",
++                        whats[damage], (unsigned long long)nth, rc, klogs, missing,
++                        kept ? "" : ", manifest changed");
++                wrong++;
++            }
++            for (int open = 0; open < 2; open++) wrong += af_whole_wrong(whats[damage], nth);
++        }
++        printf("whole open sweep, %s: an open makes %llu allocations, %d refusal(s) failed it\n",
++               whats[damage], (unsigned long long)reach, refused);
++        ASSERT_TRUE(refused > 0);
++    }
++    ASSERT_EQ(wrong, 0);
++    (void)remove_directory(AF_DIR);
++}
++
+ #define AF_OWED_PATH "." PATH_SEPARATOR "af_owed_manifest"
+ 
+ /* a commit whose block allocation is refused drops the shared pending batch, other jobs' groups in
+@@ -845,6 +1014,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_alloc_failure_stages_a_manifest_group_whole_or_not_at_all, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_manifest_open_drops_nothing, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_manifest_open_is_not_a_torn_tail, tests_passed);
++    RUN_TEST(test_alloc_failure_in_a_whole_open_loses_nothing, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_commit_keeps_other_jobs_staged_changes, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
+     RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index cfdba79..29f7a2f 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -23,7 +23,9 @@
+ #include "test_utils.h"
+ 
+ #ifdef __linux__
++#include <dlfcn.h> /* the library's own opendir and readdir, behind the ones this file defines */
+ #include <fcntl.h>
++#include <signal.h>
+ #include <stdarg.h>
+ #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
+ #include <unistd.h>
+@@ -3482,6 +3484,8 @@ void test_engine_open_sweeps_orphaned_sstables(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
++#define ENGINE_TEST_ASIDE ".unreadable" /* what a rebuild renames what it cannot adopt to */
++
+ /* the sweep must not run when the manifest was self-healed. a rebuild adopts whatever sstables are
+  * on disk, so at that moment the files are the catalogue's source -- sweeping against a manifest
+  * derived from them would delete exactly the ones the rebuild could not adopt, which is the only
+@@ -3502,9 +3506,9 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+     const int before = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
+     ASSERT_TRUE(before >= 1);
+ 
+-    /* a klog the rebuild will not be able to adopt, which is the case the guard exists for: the
+-     * rebuild skips it, so the manifest it produces does not name it, and a sweep keyed on that
+-     * manifest would delete the only copy of whatever it holds */
++    /* a klog the rebuild will not be able to adopt. the manifest it produces does not name it, and
++     * a sweep keyed on that manifest, at this open or any later one, would delete the only copy of
++     * whatever it holds, so the rebuild sets it aside under a name no sweep goes by */
+     const char *unreadable = ENGINE_TEST_CF0_DIR PATH_SEPARATOR "000000000000.000009999998.klog";
+     FILE *f = fopen(unreadable, "wb");
+     ASSERT_TRUE(f != NULL);
+@@ -3517,16 +3521,20 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+     fputs("not a manifest", f);
+     fclose(f);
+ 
+-    tidesdb_config_t cfg = engine_test_config(db_path);
+-    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+-
+-    /* every sstable survived the rebuild open, the unadoptable one included */
+-    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), before + 1);
+-    FILE *kept = fopen(unreadable, "rb");
+-    ASSERT_TRUE(kept != NULL);
+-    fclose(kept);
++    for (int open = 0; open < 2; open++)
++    {
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+ 
+-    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        /* every sstable survived the open, the unadoptable one included */
++        ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), before);
++        FILE *kept = fopen(ENGINE_TEST_CF0_DIR PATH_SEPARATOR
++                           "000000000000.000009999998.klog" ENGINE_TEST_ASIDE,
++                           "rb");
++        ASSERT_TRUE(kept != NULL);
++        fclose(kept);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
+@@ -4432,12 +4440,23 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+ static char engine_failing_open[ENGINE_TEST_PATH_MAX];
+ static _Atomic(int) engine_failing_opens = 0;
+ 
++/* the call that changes a file or the directory at which this process is killed, counted down to
++ * it; 0 for none */
++static _Atomic(int) engine_kill_at = 0;
++
++static void engine_mutation(void)
++{
++    if (atomic_load(&engine_kill_at) > 0 && atomic_fetch_sub(&engine_kill_at, 1) == 1)
++        (void)kill(getpid(), SIGKILL);
++}
++
+ int open(const char *path, int flags, ...)
+ {
+     va_list args;
+     va_start(args, flags);
+     const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
+     va_end(args);
++    if ((flags & O_CREAT) && access(path, F_OK) != 0) engine_mutation();
+     const size_t len = strlen(path), tail = strlen(engine_failing_open);
+     if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
+         strcmp(path + len - tail, engine_failing_open) == 0)
+@@ -4448,6 +4467,76 @@ int open(const char *path, int flags, ...)
+     }
+     return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+ }
++
++/* renames onto a path that ends this way fail with EIO while it is set */
++static char engine_failing_rename[ENGINE_TEST_PATH_MAX];
++
++int rename(const char *from, const char *to)
++{
++    engine_mutation();
++    const size_t len = strlen(to), tail = strlen(engine_failing_rename);
++    if (tail > 0 && len >= tail && strcmp(to + len - tail, engine_failing_rename) == 0)
++    {
++        errno = EIO;
++        return -1;
++    }
++    return (int)syscall(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to);
++}
++
++int remove(const char *path)
++{
++    engine_mutation();
++    if (syscall(SYS_unlinkat, AT_FDCWD, path, 0) == 0) return 0;
++    if (errno != EISDIR && errno != EPERM) return -1;
++    return (int)syscall(SYS_unlinkat, AT_FDCWD, path, AT_REMOVEDIR);
++}
++
++ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
++{
++    engine_mutation();
++    return (ssize_t)syscall(SYS_pwrite64, fd, buf, count, offset);
++}
++
++int ftruncate(int fd, off_t len)
++{
++    engine_mutation();
++    return (int)syscall(SYS_ftruncate, fd, len);
++}
++
++int fdatasync(int fd)
++{
++    engine_mutation();
++    return (int)syscall(SYS_fdatasync, fd);
++}
++
++/* listings to fail: every opendir while the first is set, and every readdir once the second has
++ * counted down to its last; 0 for none */
++static _Atomic(int) engine_failing_opendir = 0;
++static _Atomic(int) engine_failing_readdir = 0;
++
++DIR *opendir(const char *name)
++{
++    if (atomic_load(&engine_failing_opendir))
++    {
++        errno = EIO;
++        return NULL;
++    }
++    DIR *(*next)(const char *) = (DIR * (*)(const char *)) dlsym(RTLD_NEXT, "opendir");
++    return next(name);
++}
++
++struct dirent *readdir(DIR *dir)
++{
++    const int left = atomic_load(&engine_failing_readdir);
++    if (left == 1)
++    {
++        errno = EIO;
++        return NULL;
++    }
++    if (left > 1) atomic_fetch_sub(&engine_failing_readdir, 1);
++    struct dirent *(*next)(DIR *) = (struct dirent * (*)(DIR *)) dlsym(RTLD_NEXT, "readdir");
++    return next(dir);
++}
+ #endif
+ 
+ /* a deep table that will not open when the rebuild weighs it, and does when the family is opened,
+@@ -4541,17 +4630,18 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
+     ASSERT_TRUE(f != NULL);
+     ASSERT_EQ(fwrite(partial, 1, sizeof(partial), f), sizeof(partial));
+     ASSERT_EQ(fclose(f), 0);
+-    unsigned char before[ENGINE_TEST_PATH_MAX], after[ENGINE_TEST_PATH_MAX];
+ 
+     tidesdb_config_t cfg = engine_test_config(db_path);
+     ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+     cf = engine_assert_catalogue(db);
+-    const size_t len = engine_read_whole(path, before, sizeof(before));
+     engine_put_flushed(db, cf, "d", "fresh");
+     ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, max + 1), -1);
+     ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, max + 2), 1);
+-    ASSERT_EQ(engine_read_whole(path, after, sizeof(after)), len);
+-    ASSERT_EQ(memcmp(before, after, len), 0);
++    /* and what the file held is kept, under a name that is no table's */
++    engine_klog_path(path, sizeof(path), max + 1, ENGINE_TEST_ASIDE);
++    unsigned char after[ENGINE_TEST_PATH_MAX];
++    ASSERT_EQ(engine_read_whole(path, after, sizeof(after)), sizeof(partial));
++    ASSERT_EQ(memcmp(partial, after, sizeof(partial)), 0);
+     ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+ 
+     const engine_expect_t expect[] = {{"a", "kept"}, {"b", "kept"}, {"c", "kept"}, {"d", "fresh"}};
+@@ -4656,6 +4746,404 @@ void test_engine_a_rebuild_keeps_tables_it_cannot_read(void)
+ #endif
+ }
+ 
++/* the family under the name it was given, or the one a rebuild that could not read it gives it */
++static tidesdb_column_family_t *engine_kv_or_healed(tidesdb_t *db)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    return cf ? cf : tidesdb_get_column_family(db, ENGINE_TEST_HEALED_NAME);
++}
++
++/* open twice, requiring of each that it keeps every table and reads every key, since it is the open
++ * after the one that rebuilt that sweeps what nothing names */
++static void engine_require_tables(char *db_path, const char *what)
++{
++    for (int open = 0; open < 2; open++)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        const int rc = tidesdb_open(&cfg, &db);
++        const int kept = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++        if (rc != TDB_SUCCESS || kept != ENGINE_TEST_DAMAGE_TABLES)
++            fprintf(stderr, "%s, open %d: rc=%d, %d of %d tables kept\n", what, open, rc, kept,
++                    ENGINE_TEST_DAMAGE_TABLES);
++        ASSERT_EQ(rc, TDB_SUCCESS);
++        ASSERT_EQ(kept, ENGINE_TEST_DAMAGE_TABLES);
++        tidesdb_column_family_t *cf = engine_kv_or_healed(db);
++        ASSERT_TRUE(cf != NULL);
++        for (int i = 0; i < ENGINE_TEST_DAMAGE_TABLES; i++)
++        {
++            char key[16], val[16];
++            snprintf(key, sizeof(key), "key%05d", i);
++            snprintf(val, sizeof(val), "val%05d", i);
++            engine_assert_committed(db, cf, key, val);
++        }
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++}
++
++#ifdef __linux__
++#define ENGINE_TEST_KILLS_MAX 200 /* far past the calls an open makes */
++
++/* open in a child that is killed at the nth call that changes anything. 1 when it was */
++static int engine_open_killed(char *db_path, const int nth, const int sync_mode)
++{
++    fflush(NULL);
++    const pid_t pid = fork();
++    ASSERT_TRUE(pid >= 0);
++    if (pid == 0)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = sync_mode;
++        atomic_store(&engine_kill_at, nth);
++        _exit(tidesdb_open(&cfg, &db) == TDB_SUCCESS ? 0 : 1);
++    }
++    int status = 0;
++    ASSERT_EQ(waitpid(pid, &status, 0), pid);
++    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) return 1;
++    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++    return 0;
++}
++
++/* a log damaged in its header, in the block that names the family, and past it */
++static void engine_damage_for_kill(engine_manifest_image_t *image, const int kind)
++{
++    size_t at = 1;
++    if (kind == 1) at = image->at[0] + BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++    if (kind == 2) at = image->at[image->blocks - 2] + BLOCK_MANAGER_BLOCK_HEADER_SIZE;
++    image->bytes[at] ^= ENGINE_TEST_MASK;
++    engine_manifest_write(image->bytes, kind == 3 ? 0 : image->len);
++}
++#endif
++
++/* an open that heals is killed at every call that changes anything, and so is the one after it.
++ * whatever it leaves heals again: a clean log that names a part of the tables would have the open
++ * after it sweep the rest */
++void test_engine_a_heal_killed_anywhere_heals_again(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    static const int sync_modes[] = {TDB_SYNC_NONE, TDB_SYNC_FULL};
++    int kills = 0;
++    for (int kind = 0; kind < 4; kind++)
++        for (size_t m = 0; m < sizeof(sync_modes) / sizeof(sync_modes[0]); m++)
++            for (int nth = 1, killed = 1; killed; nth++)
++            {
++                ASSERT_TRUE(nth < ENGINE_TEST_KILLS_MAX);
++                engine_manifest_image_t image;
++                engine_make_flushed_database(db_path, &image);
++                engine_damage_for_kill(&image, kind);
++                killed = engine_open_killed(db_path, nth, sync_modes[m]);
++                kills += killed;
++                ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR),
++                          ENGINE_TEST_DAMAGE_TABLES);
++                (void)engine_open_killed(db_path, nth, sync_modes[m]);
++                char what[64];
++                snprintf(what, sizeof(what), "damage %d, sync mode %d, killed at %d", kind,
++                         sync_modes[m], nth);
++                engine_require_tables(db_path, what);
++            }
++    fprintf(stderr, "%d opens killed\n", kills);
++    ASSERT_TRUE(kills > 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++#ifdef __linux__
++/* make the open that heals fail some way, and say which. NULL past the last of them */
++static const char *engine_fail_heal(const int kind, const uint64_t first, const uint64_t last)
++{
++    switch (kind)
++    {
++        case 0:
++            snprintf(engine_failing_rename, sizeof(engine_failing_rename), "MANIFEST");
++            return "the commit cannot be written";
++        case 1:
++            atomic_store(&engine_failing_opendir, 1);
++            return "the directory cannot be opened";
++        case 2:
++            atomic_store(&engine_failing_readdir, 3);
++            return "the directory cannot be read to its end";
++        case 3:
++        case 4:
++            snprintf(engine_failing_open, sizeof(engine_failing_open), "%012llu.klog",
++                     (unsigned long long)(kind == 3 ? last : first));
++            /* once is enough: the open after it must not be the one to find out */
++            atomic_store(&engine_failing_opens, 1);
++            return kind == 3 ? "a table nothing names cannot be opened"
++                             : "a table named at l1 cannot be opened";
++        default:
++            return NULL;
++    }
++}
++
++static void engine_fail_nothing(void)
++{
++    engine_failing_rename[0] = '\0';
++    atomic_store(&engine_failing_opendir, 0);
++    atomic_store(&engine_failing_readdir, 0);
++    atomic_store(&engine_failing_opens, 0);
++}
++#endif
++
++/* a rebuild that cannot be finished is not committed: the open fails, the damaged log and every
++ * table are as they were, and the next open rebuilds over them */
++void test_engine_a_heal_that_fails_changes_nothing(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int kind = 0;; kind++)
++    {
++        engine_manifest_image_t image;
++        engine_make_flushed_database(db_path, &image);
++        uint64_t ids[ENGINE_TEST_REBUILD_TABLES], first = UINT64_MAX, last = 0;
++        const int n = engine_klog_ids(ids);
++        for (int i = 0; i < n; i++)
++        {
++            if (ids[i] < first) first = ids[i];
++            if (ids[i] > last) last = ids[i];
++        }
++        /* the block before the close's is the last flush's, so the last table is not named */
++        engine_damage_manifest_block(image.blocks - 2);
++        unsigned char before[ENGINE_TEST_LOG_MAX], after[ENGINE_TEST_LOG_MAX];
++        const size_t len = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, before, sizeof(before));
++
++        const char *what = engine_fail_heal(kind, first, last);
++        if (!what) break;
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        const int rc = tidesdb_open(&cfg, &db);
++        if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_fail_nothing();
++        const int kept = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
++        const size_t left = engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after));
++        const int same = left == len && memcmp(before, after, len) == 0;
++        if (rc == TDB_SUCCESS || !same || kept != n)
++            fprintf(stderr, "%s: rc=%d, %d of %d tables, manifest %s\n", what, rc, kept, n,
++                    same ? "kept" : "changed");
++        ASSERT_NE(rc, TDB_SUCCESS);
++        ASSERT_EQ(kept, n);
++        ASSERT_TRUE(same);
++        engine_require_tables(db_path, what);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* the bytes of a broken table: text, a table cut short, one whose footer fails its checksum, one
++ * that ends in a wrong byte, and a header with nothing behind it. returns how many */
++static size_t engine_break_table(unsigned char *bytes, const size_t len, const int kind)
++{
++    switch (kind)
++    {
++        case 0:
++            memcpy(bytes, "half a sstable", 14);
++            return 14;
++        case 1:
++            return len / 2;
++        case 2:
++            bytes[len - BLOCK_MANAGER_FOOTER_SIZE - 1] ^= ENGINE_TEST_MASK;
++            return len;
++        case 3:
++            bytes[len - 1] ^= ENGINE_TEST_MASK;
++            return len;
++        default:
++            return BLOCK_MANAGER_HEADER_SIZE;
++    }
++}
++
++#define ENGINE_TEST_BREAKS     5
++#define ENGINE_TEST_BROKEN_ID  77
++#define ENGINE_TEST_BROKEN_MAX 8192
++
++/* a file whose bytes were read and are no table's cannot be adopted, and must not stop what can be.
++ * it is set aside with its bytes as they were, over nothing set aside before it, and no later open
++ * takes it away */
++void test_engine_a_heal_sets_a_broken_table_aside(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    static unsigned char bytes[ENGINE_TEST_BROKEN_MAX], after[ENGINE_TEST_BROKEN_MAX];
++    for (int kind = 0; kind < ENGINE_TEST_BREAKS; kind++)
++    {
++        engine_manifest_image_t image;
++        engine_make_flushed_database(db_path, &image);
++        engine_damage_manifest_block(image.blocks - 2);
++        uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++        ASSERT_EQ(engine_klog_ids(ids), ENGINE_TEST_DAMAGE_TABLES);
++        char path[ENGINE_TEST_PATH_MAX], taken[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
++        engine_klog_path(path, sizeof(path), ids[0], "");
++        const size_t len =
++            engine_break_table(bytes, engine_read_whole(path, bytes, sizeof(bytes)), kind);
++        engine_klog_path(path, sizeof(path), ENGINE_TEST_BROKEN_ID, "");
++        FILE *f = fopen(path, "wb");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fwrite(bytes, 1, len, f), len);
++        ASSERT_EQ(fclose(f), 0);
++        engine_klog_path(taken, sizeof(taken), ENGINE_TEST_BROKEN_ID, ENGINE_TEST_ASIDE);
++        f = fopen(taken, "wb");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fputs("earlier", f) >= 0, 1);
++        ASSERT_EQ(fclose(f), 0);
++        engine_klog_path(aside, sizeof(aside), ENGINE_TEST_BROKEN_ID, ENGINE_TEST_ASIDE ".1");
++
++        char what[64];
++        snprintf(what, sizeof(what), "broken table %d", kind);
++        engine_require_tables(db_path, what);
++        ASSERT_EQ(engine_read_whole(aside, after, sizeof(after)), len);
++        ASSERT_EQ(memcmp(after, bytes, len), 0);
++        ASSERT_EQ(engine_read_whole(taken, after, sizeof(after)), strlen("earlier"));
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++#define ENGINE_TEST_EMPTY_LOGS 6
++
++/* a log with nothing in it: gone, empty, cut in its header or after it, cut in its first block, and
++ * a first block that is whole under a checksum that does not hold */
++static void engine_empty_manifest(const engine_manifest_image_t *image, const int kind)
++{
++    engine_manifest_image_t log = *image;
++    static const size_t lengths[] = {0, 0, 4, BLOCK_MANAGER_HEADER_SIZE};
++    size_t len = kind < 4 ? lengths[kind] : log.at[1];
++    if (kind == 4) len -= 1;
++    if (kind == 5) log.bytes[log.at[0] + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^= ENGINE_TEST_MASK;
++    engine_manifest_write(log.bytes, len);
++    if (kind == 0) ASSERT_EQ(remove(ENGINE_TEST_MANIFEST_PATH), 0);
++}
++
++/* beside tables it is not the log they were committed to, and the tables are the catalogue. beside
++ * none it is a new database's, and opens as one */
++void test_engine_an_empty_manifest_is_only_believed_without_tables(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int kind = 0; kind < ENGINE_TEST_EMPTY_LOGS; kind++)
++    {
++        engine_manifest_image_t image;
++        engine_make_flushed_database(db_path, &image);
++        engine_empty_manifest(&image, kind);
++        char what[64];
++        snprintf(what, sizeof(what), "empty log %d", kind);
++        engine_require_tables(db_path, what);
++
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        ASSERT_EQ(mkdir(ENGINE_TEST_DB_DIR, 0755), 0);
++        engine_empty_manifest(&image, kind);
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_manifest_self_healed(db->manifest), 0);
++        ASSERT_EQ(db->manifest->num_cfs, 0);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        ASSERT_TRUE(cf != NULL);
++        for (int i = 0; i < ENGINE_TEST_DAMAGE_TABLES; i++)
++        {
++            engine_put(db, cf, i);
++            ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++        }
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_require_tables(db_path, "new database");
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++#define ENGINE_TEST_ZEROES 4096
++
++/* a crash can leave the log with a run of zeroes after its last block. they are no block, and what
++ * is committed after them is there at the opens after that */
++void test_engine_zeroes_after_the_manifest_lose_nothing(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_manifest_image_t image;
++    engine_make_flushed_database(db_path, &image);
++    static const unsigned char zeroes[ENGINE_TEST_ZEROES];
++    FILE *f = fopen(ENGINE_TEST_MANIFEST_PATH, "ab");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite(zeroes, 1, sizeof(zeroes), f), sizeof(zeroes));
++    ASSERT_EQ(fclose(f), 0);
++
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_manifest_self_healed(db->manifest), 0);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++    engine_put(db, cf, ENGINE_TEST_DAMAGE_LATE_KEY);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    for (int open = 0; open < 2; open++)
++    {
++        engine_require_keys(db_path, "kv", 0, ENGINE_TEST_DAMAGE_TABLES);
++        engine_require_keys(db_path, "kv", ENGINE_TEST_DAMAGE_LATE_KEY, 1);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++#define ENGINE_TEST_STRAY_SECONDS 30
++
++/* a key log under a name no table of this database was given: ids that were never reached, that do
++ * not fit, and that are padded some other way, over text and over a copy of a real table. none is
++ * adopted, and none has the next table's id wrap or land on a file that is there */
++void test_engine_a_heal_hands_out_no_implausible_id(void)
++{
++#ifndef _WIN32
++    static const char *const strays[] = {
++        "000000000000.18446744073709551614.klog", "000000000000.18446744073709551615.klog",
++        "000000000000.99999999999999999999.klog", "18446744073709551615.000000000009.klog",
++        "0.0000000000000000088.klog"};
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    static unsigned char bytes[ENGINE_TEST_BROKEN_MAX], after[ENGINE_TEST_BROKEN_MAX];
++    (void)alarm(ENGINE_TEST_STRAY_SECONDS); /* a flush onto a file that is there never returns */
++    for (size_t s = 0; s < sizeof(strays) / sizeof(strays[0]); s++)
++        for (int real = 0; real < 2; real++)
++        {
++            engine_manifest_image_t image;
++            engine_make_flushed_database(db_path, &image);
++            engine_damage_manifest_block(image.blocks - 2);
++            uint64_t ids[ENGINE_TEST_REBUILD_TABLES], max = 0;
++            const int n = engine_klog_ids(ids);
++            for (int i = 0; i < n; i++)
++                if (ids[i] > max) max = ids[i];
++            char path[ENGINE_TEST_PATH_MAX];
++            engine_klog_path(path, sizeof(path), ids[0], "");
++            size_t len = engine_read_whole(path, bytes, sizeof(bytes));
++            if (!real) len = engine_break_table(bytes, len, 0);
++            snprintf(path, sizeof(path), "%s%s%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR, strays[s]);
++            FILE *f = fopen(path, "wb");
++            ASSERT_TRUE(f != NULL);
++            ASSERT_EQ(fwrite(bytes, 1, len, f), len);
++            ASSERT_EQ(fclose(f), 0);
++
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            const uint64_t next = atomic_load(&db->next_sstable_id);
++            if (next > max + ENGINE_TEST_REBUILD_TABLES)
++                fprintf(stderr, "%s: the next table id is %llu\n", strays[s],
++                        (unsigned long long)next);
++            ASSERT_TRUE(next > max && next <= max + ENGINE_TEST_REBUILD_TABLES);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            ASSERT_TRUE(cf != NULL);
++            engine_put(db, cf, ENGINE_TEST_DAMAGE_LATE_KEY);
++            ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++            ASSERT_EQ(db->manifest->num_cfs, 1);
++            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            for (int open = 0; open < 2; open++)
++            {
++                engine_require_keys(db_path, "kv", 0, ENGINE_TEST_DAMAGE_TABLES);
++                engine_require_keys(db_path, "kv", ENGINE_TEST_DAMAGE_LATE_KEY, 1);
++            }
++            ASSERT_TRUE(strlen(path) + sizeof(ENGINE_TEST_ASIDE) <= sizeof(path));
++            strcat(path, ENGINE_TEST_ASIDE);
++            ASSERT_EQ(engine_read_whole(path, after, sizeof(after)), len);
++            ASSERT_EQ(memcmp(after, bytes, len), 0);
++        }
++    (void)alarm(0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ void test_engine_create_completes_under_sustained_flush(void)
+ {
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+@@ -5938,6 +6426,7 @@ static char engine_block_temp[ENGINE_TEST_PATH_MAX];
+ 
+ int fsync(int fd)
+ {
++    engine_mutation();
+     struct stat st;
+     if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+     {
+@@ -9145,6 +9634,12 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_rebuild_raises_a_table_it_could_not_weigh, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_hands_out_no_id_still_on_disk, tests_passed);
+     RUN_TEST(test_engine_a_rebuild_reads_a_ttl_below_a_raise, tests_passed);
++    RUN_TEST(test_engine_a_heal_killed_anywhere_heals_again, tests_passed);
++    RUN_TEST(test_engine_a_heal_that_fails_changes_nothing, tests_passed);
++    RUN_TEST(test_engine_a_heal_sets_a_broken_table_aside, tests_passed);
++    RUN_TEST(test_engine_an_empty_manifest_is_only_believed_without_tables, tests_passed);
++    RUN_TEST(test_engine_zeroes_after_the_manifest_lose_nothing, tests_passed);
++    RUN_TEST(test_engine_a_heal_hands_out_no_implausible_id, tests_passed);
+     RUN_TEST(test_engine_a_failed_open_leaves_a_damaged_last_block_alone, tests_passed);
+     RUN_TEST(test_engine_runtime_config_rejects_an_unbacked_encoding, tests_passed);
+     RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index 7fd769a..35b9f30 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -1341,6 +1341,18 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+     return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
+ }
+ 
++/* how many fstats of a regular file fail before one does not */
++static _Atomic(int) test_failing_fstats = 0;
++
++int fstat(int fd, struct stat *st)
++{
++    if ((int)syscall(SYS_newfstatat, fd, "", st, AT_EMPTY_PATH) != 0) return -1;
++    if (!S_ISREG(st->st_mode) || atomic_load(&test_failing_fstats) <= 0) return 0;
++    atomic_fetch_sub(&test_failing_fstats, 1);
++    errno = EIO;
++    return -1;
++}
++
+ /* open the log with part of it unreadable. it opens only with everything it names, which a footer
+  * nobody reads allows, and its bytes are left alone. 1 when the open was refused */
+ static int test_bad_open(const int64_t bad, const int64_t len, const unsigned char *bytes,
+@@ -1502,6 +1514,100 @@ void test_manifest_a_failed_snapshot_appends_nothing_past_a_torn_tail(void)
+ #endif
+ }
+ 
++/* a log that could not be read is no damaged log, whatever could not be read of it: its header, or
++ * the size that says it has one. the open is refused and the log kept, for an open that can */
++void test_manifest_a_header_that_cannot_be_read_is_kept(void)
++{
++#ifdef __linux__
++    test_damage_log_t log;
++    test_damage_build(&log);
++    for (int kind = 0; kind < 2; kind++)
++    {
++        test_damage_write(log.bytes, log.len);
++        if (kind == 0)
++            ASSERT_EQ(test_bad_open(0, BLOCK_MANAGER_HEADER_SIZE, log.bytes, log.len,
++                                    TEST_DAMAGE_BLOCKS, "header"),
++                      1);
++        else
++        {
++            atomic_store(&test_failing_fstats, 1);
++            ASSERT_EQ(test_bad_open(-1, 0, log.bytes, log.len, TEST_DAMAGE_BLOCKS, "size"), 1);
++            ASSERT_EQ(atomic_load(&test_failing_fstats), 0);
++        }
++    }
++    remove(TEST_DAMAGE_PATH);
++#endif
++}
++
++/* the log an open healed over is the only thing that says the set is short of the files, so it
++ * stands until a commit has put the whole set in its place. an open that commits nothing, or whose
++ * commit fails, leaves it for the next open to heal over too. damaged in a block and in its header
++ */
++void test_manifest_damage_stays_until_a_commit_lands(void)
++{
++    test_damage_log_t log;
++    test_damage_build(&log);
++    for (int kind = 0; kind < 2; kind++)
++    {
++        unsigned char bytes[TEST_DAMAGE_LOG_MAX], after[TEST_DAMAGE_LOG_MAX];
++        memcpy(bytes, log.bytes, log.len);
++        bytes[kind == 0 ? log.at[TEST_DAMAGE_BLOCKS / 2] + BLOCK_MANAGER_BLOCK_HEADER_SIZE : 0] ^=
++            0xff;
++        const int prefix = kind == 0 ? TEST_DAMAGE_BLOCKS / 2 : 0;
++        test_damage_write(bytes, log.len);
++        char temp[MANIFEST_PATH_LEN];
++        const int n = snprintf(temp, sizeof(temp), "%s.tmp.%lu.%d", TEST_DAMAGE_PATH,
++                               (unsigned long)TDB_THREAD_ID(), TDB_GETPID());
++        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(temp));
++
++        /* closed with nothing committed, then with a commit that could not be written */
++        for (int commit = 0; commit < 2; commit++)
++        {
++            tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++            ASSERT_TRUE(manifest != NULL);
++            ASSERT_EQ(tidesdb_manifest_self_healed(manifest), 1);
++            ASSERT_EQ(tidesdb_manifest_heal_owed(manifest), 1);
++            ASSERT_EQ(manifest->num_entries, prefix);
++            ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, TEST_DAMAGE_LATE_ID, 100, 4096,
++                                                   MANIFEST_NO_PARTITION),
++                      0);
++            if (commit)
++            {
++                ASSERT_EQ(mkdir(temp, TEST_MANIFEST_DIR_PERMISSIONS), 0);
++                const int rc = tidesdb_manifest_commit(manifest, TEST_DAMAGE_PATH, 1);
++                ASSERT_EQ(rmdir(temp), 0);
++                ASSERT_EQ(rc, -1);
++                ASSERT_EQ(tidesdb_manifest_heal_owed(manifest), 1);
++            }
++            tidesdb_manifest_close(manifest);
++            ASSERT_EQ(test_damage_read(after, sizeof(after)), log.len);
++            ASSERT_EQ(memcmp(after, bytes, log.len), 0);
++        }
++
++        tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++        ASSERT_TRUE(manifest != NULL);
++        ASSERT_EQ(tidesdb_manifest_self_healed(manifest), 1);
++        ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, TEST_DAMAGE_LATE_ID, 100, 4096,
++                                               MANIFEST_NO_PARTITION),
++                  0);
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_DAMAGE_PATH, 1), 0);
++        ASSERT_EQ(tidesdb_manifest_heal_owed(manifest), 0);
++        /* and what follows is appended to the snapshot as to any other log */
++        ASSERT_EQ(tidesdb_manifest_add_sstable(manifest, 1, 1, TEST_DAMAGE_LATE_ID + 1, 100, 4096,
++                                               MANIFEST_NO_PARTITION),
++                  0);
++        ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_DAMAGE_PATH, 1), 0);
++        ASSERT_EQ(manifest->needs_snapshot, 0);
++        tidesdb_manifest_close(manifest);
++        manifest = tidesdb_manifest_open(TEST_DAMAGE_PATH);
++        ASSERT_TRUE(manifest != NULL);
++        ASSERT_EQ(tidesdb_manifest_self_healed(manifest), 0);
++        ASSERT_EQ(manifest->num_entries, prefix + 2);
++        tidesdb_manifest_close(manifest);
++    }
++    remove(TEST_DAMAGE_PATH);
++}
++
+ void test_manifest_cf_registry(void)
+ {
+     tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_MANIFEST_PATH);
+@@ -2614,6 +2720,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_binary_format_roundtrip, tests_passed);
+     RUN_TEST(test_manifest_self_heals_on_corruption, tests_passed);
+     RUN_TEST(test_manifest_damage_that_valid_blocks_follow_self_heals, tests_passed);
++    RUN_TEST(test_manifest_a_header_that_cannot_be_read_is_kept, tests_passed);
++    RUN_TEST(test_manifest_damage_stays_until_a_commit_lands, tests_passed);
+     RUN_TEST(test_manifest_a_last_block_cut_short_is_a_torn_tail, tests_passed);
+     RUN_TEST(test_manifest_appends_after_a_tolerated_tail_survive, tests_passed);
+     RUN_TEST(test_manifest_a_failed_read_is_not_a_torn_tail, tests_passed);
