@@ -1300,6 +1300,47 @@ index 76141f9..035c120 100644
  /* the index of the first record sharing cfs[i]'s name, i itself when it is the first */
  static int engine_first_of_name(const tidesdb_manifest_cf_t *cfs, const int i)
  {
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 2d388a9..62bbced 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -477,7 +477,16 @@ static void flush_retract_uninstalled(const flush_ctx_t *fx, flush_output_t *out
+         if (outputs[i].sst) sstable_mark_for_deletion(outputs[i].sst);
+ }
+ 
+-static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outputs, int n_out)
++/* whether a memtable being flushed holds anything at all. one that does not, as a log with nothing
++ * in it replays to, has nothing that could outlive its family */
++static int flush_holds_records(const tidesdb_memtable_t *immutable)
++{
++    return skip_list_count_entries(immutable->skip_list) != 0 ||
++           atomic_load_explicit(&immutable->range_tombstone_frags, memory_order_acquire) != 0;
++}
++
++static int flush_commit_and_install(const flush_ctx_t *fx, const tidesdb_memtable_t *immutable,
++                                    flush_output_t *outputs, int n_out)
+ {
+     const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
+     if (n_out == 0)
+@@ -485,7 +494,8 @@ static int flush_commit_and_install(const flush_ctx_t *fx, flush_output_t *outpu
+         /* nothing to name, as when every run was a dropped family's. the log goes after this, so a
+          * drop whose commit failed has to land first: until it does the file on disk names the
+          * family, and a crash would bring it back without what only the log held */
+-        if (!tidesdb_manifest_owes_snapshot(fx->manifest)) return TDB_SUCCESS;
++        if (!flush_holds_records(immutable) || !tidesdb_manifest_owes_snapshot(fx->manifest))
++            return TDB_SUCCESS;
+         return tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) == 0 ? TDB_SUCCESS
+                                                                                       : TDB_ERR_IO;
+     }
+@@ -755,7 +765,7 @@ int flush_install(const flush_ctx_t *fx, flush_job_t *job)
+ {
+     if (!fx || !job) return TDB_ERR_INVALID_ARGS;
+ 
+-    const int rc = flush_commit_and_install(fx, job->outputs, job->n_out);
++    const int rc = flush_commit_and_install(fx, job->immutable, job->outputs, job->n_out);
+     if (rc == TDB_SUCCESS)
+     {
+         tidesdb_memtable_mark_flushed(job->immutable);
 diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
 index ddba39b..2cc94e8 100644
 --- a/src/manifest/manifest.h
