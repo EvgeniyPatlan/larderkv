@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <utility>
@@ -65,6 +66,38 @@ TEST(TidesStorage, EveryColumnFamilySurvivesReopen) {
     ASSERT_TRUE(v.ok()) << ColumnFamilyName(cf);
     EXPECT_EQ(*v, ColumnFamilyName(cf));
   }
+}
+
+// Every family has data, so a MANIFEST that names none has lost names. The directory is left as it is, and a
+// MANIFEST put back opens it.
+TEST(TidesStorage, LostManifestIsRefusedAndNotReplaced) {
+  TempDir dir;
+  const std::filesystem::path manifest = dir.path() / "db" / "MANIFEST";
+  {
+    auto s = MustOpen(OptionsFor(dir));
+    ASSERT_NE(s, nullptr);
+    auto txn = s->BeginWrite();
+    ASSERT_TRUE(txn.ok());
+    ASSERT_TRUE((*txn)->Put(ColumnFamily::kSubkey, "k", "v").ok());
+    ASSERT_TRUE((*txn)->Commit().ok());
+  }
+  std::filesystem::rename(manifest, dir.path() / "kept");
+  for (int open = 0; open < 2; ++open) {
+    auto refused = TidesStorage::Open(OptionsFor(dir));
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.status().code(), StatusCode::kCorruption);
+    EXPECT_NE(refused.status().message().find(OptionsFor(dir).path), std::string::npos);
+    EXPECT_NE(refused.status().message().find("Do not delete or replace the MANIFEST"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(manifest));
+  }
+  std::filesystem::rename(dir.path() / "kept", manifest);
+  auto s = MustOpen(OptionsFor(dir));
+  ASSERT_NE(s, nullptr);
+  auto view = s->BeginRead();
+  ASSERT_TRUE(view.ok());
+  auto v = (*view)->Get(ColumnFamily::kSubkey, "k");
+  ASSERT_TRUE(v.ok());
+  EXPECT_EQ(*v, "v");
 }
 
 TEST(TidesStorage, UncommittedWritesAreGoneAfterReopen) {
