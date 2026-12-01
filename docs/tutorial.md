@@ -383,6 +383,16 @@ Use `full` for data you cannot lose, `interval` for most workloads, and `none` f
 - A store that an older version opened by skipping a table can refuse to start after an upgrade, because that table is now required.
 - With `sync-mode none` a power loss can leave a table half written or missing, and the server then refuses to start. `full` and `interval` sync a table before the `MANIFEST` names it, so on a disk that keeps what it has synced only `none` is exposed to this. A server crash or `kill -9` does not cause it in any mode.
 
+**When the `MANIFEST` has lost a column family's name, LarderKV refuses to start.** `<dir>/db/MANIFEST` names the column families and the tables that belong to them. A data file carries only its family's number. If the `MANIFEST` is damaged, cut short, empty or missing, a name that was in the missing part is gone, and LarderKV would serve an empty family in place of the one that holds the keys. So the server exits with code 2 when a family that has a table, or writes in a log, has no name left. Its log (`logfile`, or standard error) says so, where the data is and what not to do. TidesDB's own lines, with the family numbers and a file or log for each, always go to standard error.
+
+- Nothing is changed by such a start, and every later one, under a supervisor too, refuses the same way. A `LOCK` file is created if there was none, and a `logfile` set inside the data directory is still written to. The keys stay in the data files (`*.klog`, `*.log`, `*.vlog`).
+- **Do not delete `MANIFEST` to get past it**, do not copy another directory over this one, and do not start an older version on it. An older version starts, with the keys out of reach, and either replaces the damaged `MANIFEST` or removes the data files.
+- **Do not put an earlier copy of `MANIFEST` beside these files.** It does not name the tables written since, and a start removes every table it does not name. Only an undamaged copy of this same `MANIFEST`, as it was when the server last stopped, can go back.
+- To go on, start on a copy of the whole data directory that was made while the server was stopped, or start on an empty directory and do a full sync from a node that has the data (`REPLICAOF`). Keep the refused directory until that is done.
+- Damage that takes no such name does not stop the start: the rest of the `MANIFEST` is rebuilt. A `MANIFEST` cut off after the last name is not noticed, and the tables named after the cut are removed. A family with no data has nothing to lose and is created anew. An empty directory starts as a new one.
+- With `sync-mode none` a power loss can leave this state, because nothing makes the `MANIFEST` reach the disk before the tables and logs of a family it names. `full` and `interval` sync it first, so they are not exposed on a disk that keeps what it has synced, and a server crash or `kill -9` does not cause it in any mode.
+- A directory that an older version already rebuilt starts, because its `MANIFEST` is whole again. If the rebuild kept families without a name, LarderKV writes an error at every start that names them (`cf_` and a number): they may hold keys that are not served, and nothing deletes them. The way to get the keys back is the same as above. An older version that found no `MANIFEST` may have removed the tables instead, and then nothing is left to report.
+
 ### Expiry
 
 A key past its TTL is never returned: a read checks the TTL and treats an expired key as missing. A background reaper scans the `expire` column family in time order and deletes expired keys, so they don't take disk space forever.
@@ -518,7 +528,7 @@ For cluster mode, use your client's cluster mode, such as `redis.RedisCluster` o
 |---|---|
 | `Could not connect to Redis at 127.0.0.1:6379` | redis-cli uses port 6379 by default. Add `-p 6666`. |
 | The server exits with code 3 | The port is already in use. Choose another with `--port`. |
-| The server exits with code 2 | The data directory cannot be opened. It may be held by another server or not be writable. |
+| The server exits with code 2 | The data directory cannot be opened. It may be held by another server or not be writable, or its `MANIFEST` may be damaged (see [Durability](#durability)). |
 | `READONLY You can't write against a read only replica.` | You are writing to a replica. Write to the master, or promote it with `REPLICAOF NO ONE`. |
 | `MOVED <slot> <host:port>` | In cluster mode the key lives on another node. Use `redis-cli -c` or a cluster-aware client. |
 | `CROSSSLOT Keys in request don't hash to the same slot` | A multi-key command spans slots. Put a common `{hash tag}` in the keys. |
