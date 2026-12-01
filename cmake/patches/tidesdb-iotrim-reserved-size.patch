@@ -1,0 +1,152 @@
+diff --git a/test/io_trim__tests.c b/test/io_trim__tests.c
+index 83eee3d..817aaa6 100644
+--- a/test/io_trim__tests.c
++++ b/test/io_trim__tests.c
+@@ -11,9 +11,9 @@
+  * preallocates what it expects to write rather than the default 64 MB chunk, and a pool worker,
+  * which blocks the timer signals for life, writes without masking them again around every pwritev.
+  * both are observed by interposing libc in this binary (ftruncate, to read how much of the file was
+- * allocated before the builder trimmed it, and pthread_sigmask, to count calls), so the cases run
+- * only on Linux without a sanitizer, whose runtime owns those symbols; elsewhere they pass without
+- * checking, saying so */
++ * reserved before the builder trimmed it, fallocate, to split a reservation, and pthread_sigmask,
++ * to count calls), so the cases run only on Linux without a sanitizer, whose runtime owns those
++ * symbols; elsewhere they pass without checking, saying so */
+ 
+ #ifndef _GNU_SOURCE
+ #define _GNU_SOURCE
+@@ -47,22 +47,55 @@ static int tests_failed = 0;
+ #include <sys/syscall.h>
+ 
+ static volatile int g_watch_trunc = 0;
+-static volatile uint64_t g_klog_alloc_max = 0; /* the most bytes any klog held when trimmed */
++static volatile int g_split_klogs = 0;
++/* the largest size of any klog when trimmed. a reservation advances the size (platform_fs_sys.h),
++ * so that is what the engine reserved. the blocks the inode is charged are not: on ext4 they
++ * include the block that lists the extents once a fragmented free space makes more of them than the
++ * inode holds */
++static volatile uint64_t g_klog_reserved_max = 0;
++/* klogs whose size showed no reservation past the bytes written; there should be none */
++static volatile int g_klog_unreserved = 0;
+ static __thread int t_count_masks = 0;
+ static __thread uint64_t t_mask_calls = 0;
+ 
++#define IT_SPLIT_WRITES 8
++#define IT_SPLIT_STRIDE (256 * 1024)
++#define IT_PAGE         4096
++
++static int it_is_klog(int fd)
++{
++    char link[64], target[512];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return 0;
++    target[n] = '\0';
++    return strstr(target, ".klog") != NULL;
++}
++
++/* with g_split_klogs set, a klog's reservation is left in more extents than an ext4 inode holds
++ * (4), as a fragmented free space leaves it: zero pages written and synced apart from each other,
++ * over the zeros the reservation reads as, so the file's bytes are the same */
++int fallocate(int fd, int mode, off_t off, off_t len)
++{
++    const int rc = (int)syscall(SYS_fallocate, fd, mode, off, len);
++    if (rc != 0 || !g_split_klogs || !it_is_klog(fd)) return rc;
++    static const uint8_t zeros[IT_PAGE];
++    off_t at = (off / IT_PAGE + 2) * IT_PAGE;
++    for (int i = 0; i < IT_SPLIT_WRITES && at + IT_PAGE <= off + len; i++, at += IT_SPLIT_STRIDE)
++        if (pwrite(fd, zeros, IT_PAGE, at) != IT_PAGE) return -1;
++    return fdatasync(fd);
++}
++
+ int ftruncate(int fd, off_t len)
+ {
+     if (g_watch_trunc)
+     {
+-        char link[64], target[512];
+-        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+-        const ssize_t n = readlink(link, target, sizeof(target) - 1);
+         struct stat st;
+-        if (n > 5 && (target[n] = '\0', strstr(target, ".klog")) && fstat(fd, &st) == 0)
++        if (it_is_klog(fd) && fstat(fd, &st) == 0)
+         {
+-            const uint64_t held = (uint64_t)st.st_blocks * 512u;
+-            if (held > g_klog_alloc_max) g_klog_alloc_max = held;
++            if ((uint64_t)st.st_size > g_klog_reserved_max)
++                g_klog_reserved_max = (uint64_t)st.st_size;
++            if (st.st_size <= len) g_klog_unreserved++;
+         }
+     }
+     return (int)syscall(SYS_ftruncate, fd, len);
+@@ -213,9 +246,9 @@ static void it_compact_all(it_db_t *db, uint64_t file_max)
+     free(ids);
+ }
+ 
+-static void test_output_prealloc_is_sized(void)
+-{
+ #if IT_OBSERVABLE
++static void it_check_prealloc(void)
++{
+     if (!fs_preallocates())
+     {
+         printf("(skipped: the scratch filesystem does not preallocate) ");
+@@ -226,24 +259,45 @@ static void test_output_prealloc_is_sized(void)
+ 
+     /* a flush of about 1 MB holds its klog to about that, not the default 64 MB chunk */
+     it_fill_one_mb(&db, 1);
+-    g_klog_alloc_max = 0;
++    g_klog_reserved_max = 0;
+     g_watch_trunc = 1;
+     it_flush(&db);
+     g_watch_trunc = 0;
+-    ASSERT_TRUE(g_klog_alloc_max > 0);
+-    ASSERT_TRUE(g_klog_alloc_max <= 2 * IT_MB);
++    ASSERT_TRUE(g_klog_reserved_max > 0);
++    ASSERT_EQ(g_klog_unreserved, 0);
++    ASSERT_TRUE(g_klog_reserved_max <= 2 * IT_MB);
+ 
+     /* a compaction output is sized by the job's per-output cap */
+     it_fill_one_mb(&db, 2);
+     it_flush(&db);
+-    g_klog_alloc_max = 0;
++    g_klog_reserved_max = 0;
+     g_watch_trunc = 1;
+     it_compact_all(&db, 2 * IT_MB);
+     g_watch_trunc = 0;
+-    ASSERT_TRUE(g_klog_alloc_max > 0);
+-    ASSERT_TRUE(g_klog_alloc_max <= 4 * IT_MB);
++    ASSERT_TRUE(g_klog_reserved_max > 0);
++    ASSERT_EQ(g_klog_unreserved, 0);
++    ASSERT_TRUE(g_klog_reserved_max <= 4 * IT_MB);
+ 
+     it_db_close(&db);
++}
++#endif
++
++static void test_output_prealloc_is_sized(void)
++{
++#if IT_OBSERVABLE
++    it_check_prealloc();
++#else
++    printf("(skipped: needs Linux and no sanitizer) ");
++#endif
++}
++
++/* the same bounds where the filesystem needs many extents, and so blocks of its own, for a klog */
++static void test_output_prealloc_is_sized_when_split(void)
++{
++#if IT_OBSERVABLE
++    g_split_klogs = 1;
++    it_check_prealloc();
++    g_split_klogs = 0;
+ #else
+     printf("(skipped: needs Linux and no sanitizer) ");
+ #endif
+@@ -344,6 +398,7 @@ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+     RUN_TEST_HANDLE_BALANCED(test_output_prealloc_is_sized, tests_passed);
++    RUN_TEST_HANDLE_BALANCED(test_output_prealloc_is_sized_when_split, tests_passed);
+     RUN_TEST(test_pool_thread_skips_sigmask, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
