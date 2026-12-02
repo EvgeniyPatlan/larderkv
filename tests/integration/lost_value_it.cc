@@ -66,8 +66,13 @@ class LostValueIT : public ::testing::Test {
       ASSERT_EQ(s.Terminate(), 0);
       ASSERT_EQ(CutValueLogTail(dir_.path(), lost_blocks), lost_blocks);
     }
-    server_ = std::make_unique<TestServer>(LARDERKV_SERVER_BIN,
-                                           TestServer::Options{.extra_args = args, .dir = dir_.str()});
+    // The restart runs under full. The keys written after the fillers (le0, le1) are still only in the log,
+    // and a start under none or interval takes a log record whose value is gone for the torn end of its log,
+    // which would leave them absent; under full a missing value is damage and its key is served as lost, the
+    // same as a key whose table names a lost value.
+    const std::vector<std::string> restart_args = {"--sync-mode", "full", "--memtable-size", "1048576"};
+    server_ = std::make_unique<TestServer>(
+        LARDERKV_SERVER_BIN, TestServer::Options{.extra_args = restart_args, .dir = dir_.str()});
     c_ = server_->Connect();
     ASSERT_NE(c_, nullptr);
     // the precondition of the reaper tests: le0 and le1 are lost (an expired readable key would answer nil)

@@ -181,7 +181,13 @@ set(TIDESDB_PATCHES
   # the value log's id index grows a 4096th at a time: it doubled in one step with the lock every read of a
   # separated value takes held, 3.4 s at 67M buckets with the old and new arrays alive together (a 6-12 GB jump).
   # it is now 4096 shards that each double on their own, in 24-byte entries instead of 48
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-shards.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-shards.patch"
+  # under interval the value log was O_DSYNC, so every SET of a value separated at commit (1014+ byte payload)
+  # waited for a device write while the log record naming it was not yet durable: about 700 SET/s. it now
+  # follows the log's mode and is synced first wherever a reference to it becomes durable (the interval tick,
+  # an explicit sync, a checkpoint, a flush's log sync, a flush or merge install); replay ends a log at a record whose value a
+  # power loss kept off the device instead of serving a key that fails every read
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-interval-vlog-sync.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

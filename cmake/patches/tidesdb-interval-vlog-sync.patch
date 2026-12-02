@@ -1,0 +1,1395 @@
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 5616682..b619dad 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -170,10 +170,9 @@ void engine_unlink_wal(tidesdb_t *db, block_manager_t *wal)
+     (void)remove(path);
+ }
+ 
+-/* the durable-base sync mode for the value log, flush and compaction sstables, and the manifest.
+- * both full and interval keep the durable base fsynced -- interval only batches the WAL, never the
+- * base -- so a crash in interval mode risks at most the last interval of WAL commits. only none
+- * skips it */
++/* the durable-base sync mode for flush and compaction sstables and the manifest. both full and
++ * interval keep the durable base fsynced -- interval only batches the WAL, never the base -- so a
++ * crash in interval mode risks at most the last interval of WAL commits. only none skips it */
+ int engine_durable_sync_mode(int sync_mode)
+ {
+     return sync_mode == TDB_SYNC_NONE ? BLOCK_MANAGER_SYNC_NONE : BLOCK_MANAGER_SYNC_FULL;
+@@ -475,9 +474,19 @@ static int engine_open_stores(tidesdb_t *db)
+     db->manifest = tidesdb_manifest_open(path);
+     if (!db->manifest) return TDB_ERR_IO;
+ 
+-    /* the store holds no codec of its own; each value records the one its family wrote it with */
++    /* the store holds no codec of its own; each value records the one its family wrote it with.
++     *
++     * a value is separated on the committing thread, so the value log is written at commit like the
++     * WAL and takes the WAL's mode rather than the durable base's. under interval an O_DSYNC value
++     * log made every commit of a separated value wait for a device write of its own while the WAL
++     * record naming it was still only in the page cache -- the cost of full without its promise.
++     * what the O_DSYNC bought was order, a record never durable ahead of its value, and that is
++     * kept by syncing the value log first at every point that makes a reference to it durable:
++     * engine_sync_wal (the interval tick and an explicit sync), the checkpoint, and the barrier an
++     * sstable build takes before its install. a power loss can still persist a log page ahead of
++     * the value page it names, and replay ends the log at such a record */
+     const vlog_config_t vc = {.encodings = &db->encodings,
+-                              .sync_mode = engine_durable_sync_mode(db->config.memtable_sync_mode),
++                              .sync_mode = engine_wal_sync_mode(db->config.memtable_sync_mode),
+                               .segment_target_bytes = db->config.vlog_segment_size,
+                               .fdm = db->fdm_inited ? &db->fdm : NULL};
+     if (vlog_open(db->db_path, &vc, &db->vlog) != VLOG_OK) return TDB_ERR_IO;
+diff --git a/src/engine/engine.h b/src/engine/engine.h
+index e7cc833..ccea533 100644
+--- a/src/engine/engine.h
++++ b/src/engine/engine.h
+@@ -730,7 +730,8 @@ int engine_is_flushing(tidesdb_t *db);
+ 
+ /**
+  * engine_sync_wal
+- * force an fsync of the currently installed write-ahead log
++ * force an fsync of the currently installed write-ahead log, after the value-log segments written
++ * since their last sync, so the log never becomes durable naming a value that is not
+  * @param db the engine
+  * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, or TDB_ERR_IO
+  */
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index 20f8c78..eb46cbf 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -65,9 +65,11 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name);
+ 
+ /**
+  * engine_durable_sync_mode
+- * the block-manager sync mode for the durable base -- the value log, the flush and compaction
+- * sstables, and the manifest. both full and interval keep the base fsynced, since interval only
+- * batches the WAL, so a crash under interval risks at most the last interval of WAL commits
++ * the block-manager sync mode for the durable base -- the flush and compaction sstables and the
++ * manifest. both full and interval keep the base fsynced, since interval only batches the WAL, so a
++ * crash under interval risks at most the last interval of WAL commits. the value log is not part of
++ * it: it is written at commit, so it follows the WAL's mode and is synced ahead of whatever makes a
++ * reference to it durable
+  * @param sync_mode the database's configured sync mode
+  * @return the block-manager sync mode the durable base opens with
+  */
+diff --git a/src/engine/engine_ops.c b/src/engine/engine_ops.c
+index e5235b4..a252437 100644
+--- a/src/engine/engine_ops.c
++++ b/src/engine/engine_ops.c
+@@ -32,6 +32,12 @@ int engine_sync_wal(tidesdb_t *db)
+ {
+     if (!db) return TDB_ERR_INVALID_ARGS;
+ 
++    /* the values first: a commit separates its value before it appends the record naming it, so
++     * every record already in the log names a value an append has marked, and the sync below can
++     * only make records durable whose values this one did. a value log that would not sync leaves
++     * the log as it is, rather than making durable references to bytes that may never land */
++    if (db->vlog && vlog_sync_pending(db->vlog) != VLOG_OK) return TDB_ERR_IO;
++
+     /* pinned rather than locked: the rotation lock is on the commit path, and holding it across a
+      * device barrier stalls every committer for the length of the fsync */
+     return tidesdb_l0_sync_active_wal(db->l0);
+@@ -103,13 +109,14 @@ int engine_checkpoint(tidesdb_t *db)
+     rc = engine_sync_all_klogs(db);
+     if (rc != TDB_SUCCESS) return rc;
+ 
+-    /* force the log, the value log and the manifest to disk regardless of the configured sync mode,
+-     * so the checkpoint is a real recovery point. the log is pinned rather than locked, so a
+-     * checkpoint does not stall every committer for the length of its barrier */
+-    if (tidesdb_l0_sync_active_wal(db->l0) != TDB_SUCCESS) return TDB_ERR_IO;
+-
++    /* force the value log, the log and the manifest to disk regardless of the configured sync mode,
++     * so the checkpoint is a real recovery point. the value log goes first, so the log is never
++     * durable naming a value that is not. the log is pinned rather than locked, so a checkpoint
++     * does not stall every committer for the length of its barrier */
+     if (db->vlog && vlog_sync(db->vlog) != VLOG_OK) return TDB_ERR_IO;
+ 
++    if (tidesdb_l0_sync_active_wal(db->l0) != TDB_SUCCESS) return TDB_ERR_IO;
++
+     /* record the clock high-water alongside the flushed data, so a crash right after the checkpoint
+      * recovers a sequence past every committed key rather than below it */
+     tidesdb_manifest_update_sequence(db->manifest, tidesdb_mvcc_current_seq(db->clock));
+diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
+index 0c4ac3a..0bfa24c 100644
+--- a/src/engine/engine_reaper.c
++++ b/src/engine/engine_reaper.c
+@@ -126,15 +126,17 @@ static void engine_deferred_free_tick(void *ctx)
+     cf_registry_sweep(db->cfs);
+ }
+ 
+-/* the interval wal-sync tick: fsync the active WAL so interval-mode commits become durable within
+- * one interval. the log is held open by a pin rather than by the rotation lock -- that lock is what
+- * every committer takes to rotate a full memtable, so fsyncing under it stalled the whole database
+- * once per interval, which is the one thing a background ticker must never do */
++/* the interval wal-sync tick: fsync the value-log segments written since the last tick and then
++ * the active WAL, so interval-mode commits and the values they separated become durable within one
++ * interval, and in that order. the log is held open by a pin rather than by the rotation lock --
++ * that lock is what every committer takes to rotate a full memtable, so fsyncing under it stalled
++ * the whole database once per interval, which is the one thing a background ticker must never do
++ */
+ static void engine_wal_sync_tick(void *ctx)
+ {
+     tidesdb_t *db = (tidesdb_t *)ctx;
+     if (atomic_load_explicit(&db->closing, memory_order_acquire)) return;
+-    (void)tidesdb_l0_sync_active_wal(db->l0);
++    (void)engine_sync_wal(db);
+ }
+ 
+ /* the transaction-clock tick: publish the current second for transactions to age against. it runs
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 1514b91..6c0e507 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -2172,7 +2172,10 @@ int engine_recover_wal(tidesdb_t *db, int *out_recovered, uint64_t *out_max_seq,
+      * reader takes a memtable as newer than any sstable, so a deleted key would come back. the
+      * filter drops exactly those entries, asking the sstables directly rather than the read stack,
+      * which at this point is reading the memtables being rebuilt */
+-    const tidesdb_replay_filter_t filter = {.superseded = engine_replay_superseded, .ctx = db};
++    const tidesdb_replay_filter_t filter = {
++        .superseded = engine_replay_superseded,
++        .ctx = db,
++        .values_may_be_torn = db->config.memtable_sync_mode != TDB_SYNC_FULL};
+     for (int i = 0; i < n && rc == TDB_SUCCESS; i++)
+     {
+         /* every replayed generation is sealed; only the fresh active below takes writes */
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index ed79d94..9556758 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -697,13 +697,23 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
+     /* the log is made durable before any table built from it can be, so that a table a power loss
+      * leaves without its commit has the log beside it that accounts for it. otherwise the log's
+      * last interval can be lost while the table is not, and the open takes that table for a commit
+-     * the manifest lost */
++     * the manifest lost. the values the log names go first, as for every log sync: a log record
++     * durable ahead of its value would be the torn end of its log after a power loss */
+     block_manager_t *wal = atomic_load_explicit(&immutable->wal, memory_order_acquire);
+-    if (fx->sync_log && wal && flush_holds_records(immutable) &&
+-        block_manager_escalate_fsync(wal) != 0)
++    if (fx->sync_log && wal && flush_holds_records(immutable))
+     {
+-        TDB_DEBUG_LOG(TDB_LOG_ERROR, "could not sync the log %s before its flush", wal->file_path);
+-        return TDB_ERR_IO;
++        if (fx->l0 && fx->l0->vlog && vlog_sync_pending(fx->l0->vlog) != VLOG_OK)
++        {
++            TDB_DEBUG_LOG(TDB_LOG_ERROR, "could not sync the value log before the log %s",
++                          wal->file_path);
++            return TDB_ERR_IO;
++        }
++        if (block_manager_escalate_fsync(wal) != 0)
++        {
++            TDB_DEBUG_LOG(TDB_LOG_ERROR, "could not sync the log %s before its flush",
++                          wal->file_path);
++            return TDB_ERR_IO;
++        }
+     }
+ 
+     /* while the last commit is owed, its own is tried before anything is built. a table the
+diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
+index cf4888c..0a649f5 100644
+--- a/src/memtable/memtable.c
++++ b/src/memtable/memtable.c
+@@ -663,6 +663,13 @@ void tidesdb_l0_note_vlog_id(tidesdb_l0_t *l0, const uint64_t vlog_id)
+     if (l0 && l0->vlog) vlog_raise_next_id(l0->vlog, vlog_id);
+ }
+ 
++int tidesdb_l0_vlog_holds(tidesdb_l0_t *l0, const uint64_t vlog_id)
++{
++    if (!l0 || !l0->vlog) return 1;
++    uint64_t segment = 0;
++    return vlog_id_segment(l0->vlog, vlog_id, &segment) == VLOG_OK;
++}
++
+ void tidesdb_l0_set_wal_ack_on_stage(tidesdb_l0_t *l0, const int ack_on_stage)
+ {
+     if (l0) l0->wal_ack_on_stage = ack_on_stage;
+diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
+index 9ac96e4..409b04f 100644
+--- a/src/memtable/memtable.h
++++ b/src/memtable/memtable.h
+@@ -505,6 +505,17 @@ void tidesdb_l0_set_vlog(tidesdb_l0_t *l0, vlog_t *vlog);
+  */
+ void tidesdb_l0_note_vlog_id(tidesdb_l0_t *l0, uint64_t vlog_id);
+ 
++/**
++ * tidesdb_l0_vlog_holds
++ * whether the shared value log holds the value a log being replayed names. the value log is synced
++ * at the log's barriers rather than at commit, so a power loss can keep a page of the log and lose
++ * the page of the value log a record in it names
++ * @param l0 the subsystem
++ * @param vlog_id the id a log entry names
++ * @return 1 when the value log holds it, or when there is no value log to ask, 0 when it does not
++ */
++int tidesdb_l0_vlog_holds(tidesdb_l0_t *l0, uint64_t vlog_id);
++
+ /**
+  * tidesdb_l0_apply_reference
+  * make one committed write visible whose value was already appended to the shared value log, so
+diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 9e94d02..afb8470 100644
+--- a/src/sstable/sstable_builder.c
++++ b/src/sstable/sstable_builder.c
+@@ -689,13 +689,19 @@ int sstable_builder_finish(sstable_builder_t *builder, sstable_t **out, uint64_t
+     if (rc == TDB_SUCCESS && block_manager_get_size(builder->klog_bm, &klog_size) == 0)
+         (void)block_manager_truncate_to(builder->klog_bm, klog_size);
+ 
+-    /* the klog must be on disk before the caller commits the manifest add, and this is the only
+-     * barrier it gets -- the file is opened without per-write durability precisely so this one
+-     * covers it. the shared vlog is not fsynced here, and no flush or compaction driver fsyncs it
+-     * either: its durability comes from being opened O_DSYNC under a syncing mode, so every value
+-     * is already on the device by the time a klog can reference it. do not "optimise" that open
+-     * without first adding a vlog barrier ahead of the manifest commit, or a crash leaves a durable
+-     * klog pointing at value bytes that never landed */
++    /* the values this table names must be on the device before the klog is, and the klog before
++     * the caller commits the manifest add -- the install, and the log unlink a flush makes after
++     * it, are what leave the table as the only durable reference to them. the value log is not
++     * O_DSYNC under interval: it follows the WAL's mode, since values are separated at commit. so
++     * this is its barrier for every value the table names, whether this build spilled it, respilled
++     * it, or carries a reference a commit separated, and it syncs only the segments written since
++     * their last sync. a full store's segments are O_DSYNC, which leaves nothing pending here */
++    if (rc == TDB_SUCCESS && builder->vlog && builder->sync_mode != BLOCK_MANAGER_SYNC_NONE &&
++        vlog_sync_pending(builder->vlog) != VLOG_OK)
++        rc = TDB_ERR_IO;
++
++    /* the klog's only barrier -- the file is opened without per-write durability precisely so this
++     * one covers it */
+     if (rc == TDB_SUCCESS && builder->sync_mode != BLOCK_MANAGER_SYNC_NONE &&
+         block_manager_escalate_fsync(builder->klog_bm) != 0)
+         rc = tdb_errno_to_result(block_manager_last_errno(builder->klog_bm));
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index 6c77394..0df59f1 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -459,6 +459,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+     atomic_init(&v->active_slot, 0);
+     atomic_init(&v->seg_high, 0);
+     pthread_mutex_init(&v->roll_mu, NULL);
++    pthread_mutex_init(&v->sync_mu, NULL);
+     pthread_rwlock_init(&v->index_rw, NULL);
+ 
+     uint32_t unused[VLOG_MAX_SEGMENTS];
+@@ -506,6 +507,7 @@ void vlog_close(vlog_t *v)
+         atomic_store_explicit(&v->segments[i].state, VLOG_SEG_ABSENT, memory_order_release);
+     }
+     pthread_mutex_destroy(&v->roll_mu);
++    pthread_mutex_destroy(&v->sync_mu);
+     pthread_rwlock_destroy(&v->index_rw);
+     for (uint32_t i = 0; i < VLOG_INDEX_SHARDS; i++) free(v->shards[i].buckets);
+     free(v);
+@@ -954,21 +956,57 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
+     return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
+ }
+ 
+-int vlog_sync(vlog_t *v)
++/**
++ * vlog_sync_segments
++ * fsync the segments a barrier covers: every one, or only those written since they were last
++ * synced. the mark is taken before the fsync, so an append landing meanwhile marks the segment
++ * again for the next barrier rather than being lost between the two, and a failed fsync puts it
++ * back. one barrier runs at a time: a second one waits for the fsyncs of the first, whose marks it
++ * can no longer see, so it never returns before a write made ahead of it is on the device. the
++ * barriers are the tick, a build's install and an explicit sync, so the wait is off the commit path
++ * @param v vlog handle
++ * @param all non-zero to sync every segment, zero for the marked ones alone
++ * @return VLOG_OK, or VLOG_ERR_IO if any segment failed to sync
++ */
++static int vlog_sync_segments(vlog_t *v, const int all)
+ {
+-    if (!v) return VLOG_ERR_INVALID;
++    pthread_mutex_lock(&v->sync_mu);
+     const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
+     int rc = VLOG_OK;
+     for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
+     {
++        if (!all && !atomic_load_explicit(&v->segments[i].unsynced, memory_order_acquire)) continue;
+         if (!vlog_segment_acquire(v, i)) continue;
+-        block_manager_t *bm = vlog_segment_ensure_open(v, i);
+-        if (!bm || block_manager_escalate_fsync(bm) != 0) rc = VLOG_ERR_IO;
++        const int marked =
++            atomic_exchange_explicit(&v->segments[i].unsynced, 0, memory_order_acq_rel);
++        if (all || marked)
++        {
++            block_manager_t *bm = vlog_segment_ensure_open(v, i);
++            if (!bm || block_manager_escalate_fsync(bm) != 0)
++            {
++                if (marked)
++                    atomic_store_explicit(&v->segments[i].unsynced, 1, memory_order_release);
++                rc = VLOG_ERR_IO;
++            }
++        }
+         vlog_segment_release(v, i);
+     }
++    pthread_mutex_unlock(&v->sync_mu);
+     return rc;
+ }
+ 
++int vlog_sync(vlog_t *v)
++{
++    if (!v) return VLOG_ERR_INVALID;
++    return vlog_sync_segments(v, 1);
++}
++
++int vlog_sync_pending(vlog_t *v)
++{
++    if (!v) return VLOG_ERR_INVALID;
++    return vlog_sync_segments(v, 0);
++}
++
+ int vlog_list_segments(vlog_t *v, vlog_segment_info_t *out, size_t max, size_t *out_count)
+ {
+     if (!v || !out || !out_count) return VLOG_ERR_INVALID;
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index 7ed4c95..c8d97f5 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -466,6 +466,18 @@ void vlog_build_leave(vlog_t *vlog, int token);
+  */
+ int vlog_sync(vlog_t *vlog);
+ 
++/**
++ * vlog_sync_pending
++ * forces to the device every segment appended to since it was last synced, and no other. a store
++ * whose segments are not opened O_DSYNC leaves its values in the page cache, so whatever makes a
++ * reference to one durable -- a log sync, a table's install -- calls this first, or a crash could
++ * keep the reference and lose the bytes it names
++ * @param vlog handle
++ * @return VLOG_OK, VLOG_ERR_INVALID, or VLOG_ERR_IO if any segment failed to sync; a segment that
++ *         failed stays pending for the next call
++ */
++int vlog_sync_pending(vlog_t *vlog);
++
+ /**
+  * vlog_list_segments
+  * snapshots the current segment names and logical lengths, for a caller copying the store. a
+diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+index 6402622..c5206cc 100644
+--- a/src/sstable/vlog_internal.h
++++ b/src/sstable/vlog_internal.h
+@@ -119,6 +119,9 @@ _Static_assert(VLOG_MAX_CHAINS <= (1u << VLOG_INDEX_CHAIN_BITS), "chain slot fit
+  *        few large values and one holding many small ones want different reclamation decisions
+  * @param draining set when the segment holds little enough live data to be worth emptying, which
+  *        makes the next compaction carrying one of its values rewrite the value instead
++ * @param unsynced set once an append lands in a segment whose writes are not durable on their own,
++ *        and cleared by the sync that takes it, so a barrier syncs only the segments written since
++ *        the last one rather than every segment the store holds
+  */
+ typedef struct
+ {
+@@ -129,6 +132,7 @@ typedef struct
+     _Atomic(uint64_t) live_bytes;
+     _Atomic(uint64_t) live_count;
+     _Atomic(int) draining;
++    _Atomic(int) unsynced;
+ } vlog_segment_t;
+ 
+ /**
+@@ -214,6 +218,10 @@ typedef struct
+  *        the whole table
+  * @param roll_mu serializes sealing the active segment and opening its successor, so exactly one
+  *        thread creates each segment file
++ * @param sync_mu held across a barrier's whole pass, its fsyncs included. a barrier takes a
++ *        segment's unsynced mark before its fsync, so without it a second barrier arriving during
++ *        that fsync would find the mark gone and return while the bytes were still on their way --
++ *        and go on to make a table, or a log, durable ahead of them
+  * @param segments the fixed segment table; a slot's address never moves, which is what lets a
+  *        reader hold one across an unlocked read
+  * @param index_rw guards the id map, the space counters and every index repoint. a reader-writer
+@@ -265,6 +273,7 @@ struct vlog
+     _Atomic(uint32_t) active_slot;
+     _Atomic(uint32_t) seg_high;
+     pthread_mutex_t roll_mu;
++    pthread_mutex_t sync_mu;
+     vlog_segment_t segments[VLOG_MAX_SEGMENTS];
+ 
+     pthread_rwlock_t index_rw;
+diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
+index be0a738..90b67fd 100644
+--- a/src/sstable/vlog_segment.c
++++ b/src/sstable/vlog_segment.c
+@@ -176,6 +176,7 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+      * segment starts from nothing rather than inheriting what its predecessor was holding */
+     atomic_store_explicit(&v->segments[slot].live_bytes, 0, memory_order_relaxed);
+     atomic_store_explicit(&v->segments[slot].live_count, 0, memory_order_relaxed);
++    atomic_store_explicit(&v->segments[slot].unsynced, 0, memory_order_relaxed);
+ 
+     /* published last and with release ordering, so a thread that observes the slot open also
+      * observes the block manager and number stored above it */
+@@ -340,6 +341,13 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+         }
+ 
+         const int64_t offset = block_manager_write_raw(bm, payload, (uint32_t)payload_len);
++        /* marked after the write and before the caller can hand the value's id to anything, so a
++         * barrier that runs once the id is named finds the segment marked. a full store opens its
++         * segments O_DSYNC, which already made the write durable. read before the store, since
++         * every append to the active segment would otherwise write the same line */
++        if (offset >= 0 && v->sync_mode != BLOCK_MANAGER_SYNC_FULL &&
++            !atomic_load_explicit(&v->segments[slot].unsynced, memory_order_relaxed))
++            atomic_store_explicit(&v->segments[slot].unsynced, 1, memory_order_release);
+         vlog_segment_release(v, slot);
+         if (offset < 0) return VLOG_ERR_IO;
+ 
+diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
+index c65ec51..0c2c6f1 100644
+--- a/src/txn/l0_adapter.c
++++ b/src/txn/l0_adapter.c
+@@ -26,6 +26,10 @@
+ /* how many entry slots a staged PREPARE's decode buffer starts with before doubling */
+ #define L0_REPLAY_PREPARE_INIT_ENTRIES 16
+ 
++/* what a record's replay returns when it names a value the value log does not hold, which makes it
++ * the torn end of its log. above every TDB_ code, which are zero or negative */
++#define L0_REPLAY_TORN 1
++
+ /* translate a WAL entry's flags into the skip_list flags the memtable stores */
+ static uint8_t l0_adapter_flags(uint8_t wal_flags)
+ {
+@@ -329,6 +333,29 @@ static void l0_note_vlog_ref(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *e)
+     if (e->flags & TDB_WAL_ENTRY_VLOG_REF) tidesdb_l0_note_vlog_id(l0, e->vlog_id);
+ }
+ 
++/* whether an entry replay would act on names a value the value log does not hold. the value log is
++ * synced ahead of every barrier that makes the log durable but not at commit, so a power loss can
++ * keep a page of the log and lose the page of the value log holding a value it names. the record is
++ * then where the log really ends -- the commit never reached the device whole -- rather than a
++ * corruption, and applying it would leave a key that fails every read. an entry replay leaves out
++ * anyway, cancelled or retired by a durable later write, does not need its value. under full the
++ * value was synced before the record was written, so none of this applies: a missing value there is
++ * damage, which its key reports on every read, and the writes after it stay
++ * @param filtered whether replay applies the superseded probe to this entry, which a staged
++ *        PREPARE does not */
++static int l0_entry_value_lost(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *e,
++                               const tidesdb_l0_aborted_set_t *aborted,
++                               const tidesdb_replay_filter_t *filter, const int filtered)
++{
++    if (!filter || !filter->values_may_be_torn) return 0;
++    if (!(e->flags & TDB_WAL_ENTRY_VLOG_REF) || tidesdb_l0_vlog_holds(l0, e->vlog_id)) return 0;
++    if (l0_aborted_contains(aborted, e->seq)) return 0;
++    if (filtered && !(e->flags & TDB_WAL_ENTRY_RANGE_DELETE) && filter->superseded &&
++        filter->superseded(filter->ctx, e->cf_index, e->key, e->key_size, e->seq))
++        return 0;
++    return 1;
++}
++
+ /* fold one two-phase record into the staging map, applying a COMMIT's batch inline. a COMMIT
+  * carries the write set at the sequence phase two drew when it decided, so it replays exactly like
+  * an ordinary write batch and lands in this generation, in sequence order with everything around
+@@ -390,6 +417,18 @@ static int l0_replay_two_phase(tidesdb_l0_t *l0, tidesdb_wal_cursor_t *wc, uint6
+         free(entries);
+         return TDB_ERR_CORRUPTION;
+     }
++    /* a batch the flush already made durable names values its tables hold or held, and is applied
++     * as nothing. otherwise a COMMIT applies its batch and a PREPARE stages it to be applied, and
++     * either naming a lost value is the torn end. a staged batch is not filtered, so neither is the
++     * question for a PREPARE */
++    if (!data_already_durable &&
++        (wc->kind == TDB_WAL_KIND_COMMIT || wc->kind == TDB_WAL_KIND_PREPARE))
++        for (int i = 0; i < count; i++)
++            if (l0_entry_value_lost(l0, &entries[i], NULL, filter, wc->kind == TDB_WAL_KIND_COMMIT))
++            {
++                free(entries);
++                return L0_REPLAY_TORN;
++            }
+     for (int i = 0; i < count; i++) l0_note_vlog_ref(l0, &entries[i]);
+ 
+     int rc = TDB_SUCCESS;
+@@ -464,6 +503,13 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
+ 
+     tidesdb_wal_entry_t e;
+     int r;
++    /* the whole batch is looked at before any of it is applied, so a batch naming a lost value is
++     * left out whole rather than in part */
++    tidesdb_wal_cursor_t look = wc;
++    while ((r = tidesdb_wal_cursor_next(&look, &e)) == 1)
++        if (l0_entry_value_lost(l0, &e, aborted, filter, 1)) return L0_REPLAY_TORN;
++    if (r != 0) return TDB_ERR_CORRUPTION;
++
+     while ((r = tidesdb_wal_cursor_next(&wc, &e)) == 1)
+     {
+         l0_note_vlog_ref(l0, &e);
+@@ -501,6 +547,26 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
+     return r == 0 ? TDB_SUCCESS : TDB_ERR_CORRUPTION;
+ }
+ 
++/* a record past the torn end of its log: nothing in it is applied or staged, but the value ids it
++ * names are noted so none is handed out again, since a reopen before this log is flushed reads it
++ * again and an id reissued meanwhile would make the record at the torn end resolve to another
++ * key's value. its sequences still advance the clock, so a later abort record naming one never
++ * cancels a commit the sequence was handed to again */
++static int l0_replay_past_end(tidesdb_l0_t *l0, const uint8_t *buf, size_t size, uint64_t *max_seq)
++{
++    tidesdb_wal_cursor_t wc;
++    if (tidesdb_wal_cursor_init(&wc, buf, size) != 0) return TDB_ERR_CORRUPTION;
++    if (wc.kind == TDB_WAL_KIND_ABORT_SEQ || wc.kind == TDB_WAL_KIND_ROLLBACK) return TDB_SUCCESS;
++    tidesdb_wal_entry_t e;
++    int r;
++    while ((r = tidesdb_wal_cursor_next(&wc, &e)) == 1)
++    {
++        l0_note_vlog_ref(l0, &e);
++        if (e.seq > *max_seq) *max_seq = e.seq;
++    }
++    return r == 0 ? TDB_SUCCESS : TDB_ERR_CORRUPTION;
++}
++
+ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t generation,
+                           const tidesdb_l0_aborted_set_t *aborted, uint64_t *out_max_seq,
+                           tdb_prepare_stage_t *stage, const tidesdb_replay_filter_t *filter,
+@@ -511,11 +577,25 @@ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t
+     tidesdb_wal_pos_t at = {0};
+     uint64_t max_seq = 0;
+     int rc;
++    int torn = 0;
+     block_manager_block_t *block;
+     while ((rc = tidesdb_wal_next_block(wal, &at, &block)) == TDB_SUCCESS && block)
+     {
+-        rc = l0_replay_block(l0, generation, block->data, block->size, aborted, &max_seq, stage,
+-                             filter, data_already_durable);
++        if (!torn)
++        {
++            rc = l0_replay_block(l0, generation, block->data, block->size, aborted, &max_seq, stage,
++                                 filter, data_already_durable);
++            if (rc == L0_REPLAY_TORN)
++            {
++                torn = 1;
++                TDB_DEBUG_LOG(TDB_LOG_WARN,
++                              "wal generation %llu ends at a record naming a value the value log "
++                              "does not hold, as a power loss leaves it; the records from there on "
++                              "are left out",
++                              (unsigned long long)generation);
++            }
++        }
++        if (torn) rc = l0_replay_past_end(l0, block->data, block->size, &max_seq);
+         block_manager_block_free(block);
+         if (rc != TDB_SUCCESS) break;
+     }
+diff --git a/src/txn/l0_adapter.h b/src/txn/l0_adapter.h
+index 86ca500..d21efeb 100644
+--- a/src/txn/l0_adapter.h
++++ b/src/txn/l0_adapter.h
+@@ -167,14 +167,21 @@ typedef int (*tidesdb_replay_superseded_fn)(void *ctx, uint32_t cf_index, const
+ 
+ /**
+  * tidesdb_replay_filter_t
+- * what replay needs to leave out an entry a durable later write has already retired
++ * what replay needs to leave out an entry a durable later write has already retired, and to tell
++ * where a log really ends
+  * @param superseded the probe above, or NULL to apply every entry the log holds
+  * @param ctx passed to superseded
++ * @param values_may_be_torn non-zero when the store is open in a mode that does not sync a value at
++ *        commit (interval or none). a power loss can then keep a log record and lose the value it
++ *        names, and the record is the torn end of its log. zero under full, where the value was on
++ *        the device before the record was written, so a missing one is damage: the record is
++ *        applied, and its key reads as an error rather than taking the writes after it with it
+  */
+ typedef struct
+ {
+     tidesdb_replay_superseded_fn superseded;
+     void *ctx;
++    int values_may_be_torn;
+ } tidesdb_replay_filter_t;
+ 
+ /**
+diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
+index 5ae941b..92ce334 100644
+--- a/test/crash_recovery__tests.c
++++ b/test/crash_recovery__tests.c
+@@ -1201,6 +1201,33 @@ static int cr_store_wrong(tidesdb_t *db, const char *family, const char *parts)
+     return wrong;
+ }
+ 
++/* how many keys of a part read as the child left them before the first that does not, when every
++ * one after that is not there at all, as a log that ends early leaves them; -1 when they are not */
++static int cr_store_kept(tidesdb_t *db, const char *family, const char part)
++{
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, family);
++    if (!cf) return -1;
++    int kept = -1;
++    for (int i = 0; i < CR_STORE_KEYS; i++)
++    {
++        char key[16];
++        uint8_t val[CR_STORE_VAL_MAX];
++        const size_t len = cr_store_kv(part, i, key, val);
++        uint8_t *v = NULL;
++        size_t vs = 0;
++        tidesdb_txn_t *rt = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &rt), TDB_SUCCESS);
++        const int rc = tidesdb_txn_get(rt, cf, (const uint8_t *)key, strlen(key), &v, &vs);
++        const int right = rc == TDB_SUCCESS && vs == len && memcmp(v, val, len) == 0;
++        if (rc == TDB_SUCCESS) free(v);
++        (void)tidesdb_txn_rollback(rt);
++        tidesdb_txn_free(rt);
++        if (kept < 0 && !right) kept = i;
++        if (kept >= 0 && rc != TDB_ERR_NOT_FOUND) return -1;
++    }
++    return kept < 0 ? CR_STORE_KEYS : kept;
++}
++
+ static int cr_make_store(cr_file_t *files)
+ {
+     (void)remove_directory(CR_STORE_DIR);
+@@ -1903,7 +1930,11 @@ void test_table_with_a_preallocated_tail_is_read_and_left_alone(void)
+ #endif
+ }
+ 
+-/* a log or a segment cut anywhere in its last record still opens, with everything before the cut */
++/* a log or a segment cut anywhere in its last record still opens, with everything before the cut. a
++ * segment cut there loses the newest value, which part c's log alone names. opened under full,
++ * which syncs a value at commit, that is damage and its key reads as an error; opened under
++ * interval, it is what a power loss leaves, and the record naming the value is the end of that log,
++ * so part c reads as written up to it and not at all from it on */
+ void test_torn_log_tails_are_still_tolerated(void)
+ {
+ #ifdef __linux__
+@@ -1920,8 +1951,10 @@ void test_torn_log_tails_are_still_tolerated(void)
+         size_t end = files[at].size;
+         while (end > 0 && files[at].bytes[end - 1] == 0) end--;
+         for (size_t cut = 0; cut < 80; cut += 3)
+-            for (int zeroed = 0; zeroed < 2; zeroed++)
++            for (int round = 0; round < (e == 0 ? 2 : 4); round++)
+             {
++                const int zeroed = round % 2;
++                const int interval = round >= 2;
+                 cr_restore_dir(CR_STORE_DIR, files, n);
+                 char path[512];
+                 cr_path(path, sizeof(path), CR_STORE_DIR, files[at].name);
+@@ -1932,11 +1965,22 @@ void test_torn_log_tails_are_still_tolerated(void)
+                 free(bytes);
+                 char dir[] = CR_STORE_DIR;
+                 tidesdb_config_t cfg = cr_config(dir);
++                if (interval) cfg.memtable_sync_mode = TDB_SYNC_INTERVAL;
+                 tidesdb_t *db = NULL;
+                 ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+                 ASSERT_EQ(cr_store_wrong(db, CR_CF, "ab" CR_STORE_DEEP), 0);
+-                const int wrong = cr_store_wrong(db, CR_CF, "c");
+-                ASSERT_TRUE(cut == 0 ? wrong == 0 : wrong <= 2);
++                if (!interval)
++                {
++                    const int wrong = cr_store_wrong(db, CR_CF, "c");
++                    ASSERT_TRUE(cut == 0 ? wrong == 0 : wrong <= 2);
++                }
++                else
++                {
++                    /* the last value is one of every four keys, so at most the keys from the one
++                     * before it on are gone. a cut that leaves the value readable loses none */
++                    const int kept = cr_store_kept(db, CR_CF, 'c');
++                    ASSERT_TRUE(cut == 0 ? kept == CR_STORE_KEYS : kept >= CR_STORE_KEYS - 8);
++                }
+                 ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+             }
+     }
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index f67346f..8e8a9f7 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -4648,6 +4648,120 @@ static int engine_refuses_commit(const int fd)
+     return 1;
+ }
+ 
++/* while set, writes to the value log and syncs of it and of the write-ahead logs are counted, for a
++ * test asking whether a commit waits for the device and whether a log is ever synced while a value
++ * written before it is not */
++static _Atomic(int) engine_counting_io = 0;
++/* every write to a value-log segment, and those to one opened O_DSYNC, a device write each */
++static _Atomic(int) engine_vlog_writes = 0;
++static _Atomic(int) engine_vlog_dsync_writes = 0;
++static _Atomic(int) engine_vlog_syncs = 0;
++static _Atomic(int) engine_log_syncs = 0;
++/* whether a value was written since a sync of the value log last returned, and the log syncs, and
++ * the key-log and manifest syncs, that started while one was */
++static _Atomic(int) engine_vlog_unsynced = 0;
++static _Atomic(int) engine_log_syncs_ahead = 0;
++static _Atomic(int) engine_table_syncs = 0;
++static _Atomic(int) engine_table_syncs_ahead = 0;
++
++/* while set to 1, the next value-log sync waits at its start until it is set to 0 again, standing
++ * in for a slow device: engine_vlog_sync_held reads 1 while it waits, and engine_vlog_sync_done is
++ * raised once that sync has returned */
++static _Atomic(int) engine_hold_vlog_sync = 0;
++static _Atomic(int) engine_vlog_sync_held = 0;
++static _Atomic(int) engine_vlog_sync_done = 0;
++
++static void engine_reset_io_counts(void)
++{
++    atomic_store(&engine_vlog_writes, 0);
++    atomic_store(&engine_vlog_dsync_writes, 0);
++    atomic_store(&engine_vlog_syncs, 0);
++    atomic_store(&engine_log_syncs, 0);
++    atomic_store(&engine_vlog_unsynced, 0);
++    atomic_store(&engine_log_syncs_ahead, 0);
++    atomic_store(&engine_table_syncs, 0);
++    atomic_store(&engine_table_syncs_ahead, 0);
++}
++
++/* the path an fd is open on, or an empty string */
++static void engine_fd_path(const int fd, char *out, const size_t cap)
++{
++    char link[64];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, out, cap - 1);
++    out[n > 0 ? n : 0] = '\0';
++}
++
++static int engine_is_vlog_path(const char *path)
++{
++    const char *ext = strrchr(path, '.');
++    return ext && strcmp(ext, VLOG_SEGMENT_EXT) == 0;
++}
++
++/* the start of a sync: a value-log sync is held here while a test asks for it. returns whether this
++ * was the sync held */
++static int engine_sync_starts(const int fd)
++{
++    if (!atomic_load(&engine_hold_vlog_sync)) return 0;
++    char path[ENGINE_TEST_PATH_MAX];
++    engine_fd_path(fd, path, sizeof(path));
++    int armed = 1;
++    if (!engine_is_vlog_path(path) ||
++        !atomic_compare_exchange_strong(&engine_hold_vlog_sync, &armed, 2))
++        return 0;
++    atomic_store(&engine_vlog_sync_held, 1);
++    while (atomic_load(&engine_hold_vlog_sync) == 2) usleep(1000);
++    return 1;
++}
++
++static void engine_sync_returns(const int fd, const int held)
++{
++    if (held) atomic_store(&engine_vlog_sync_done, 1);
++    if (!atomic_load(&engine_counting_io)) return;
++    char path[ENGINE_TEST_PATH_MAX];
++    engine_fd_path(fd, path, sizeof(path));
++    if (engine_is_vlog_path(path)) atomic_store(&engine_vlog_unsynced, 0);
++}
++
++/* a write, or the start of a sync. a write to an O_DSYNC segment is durable when it returns, so
++ * only a write to one that is not leaves a value unsynced; a value-log sync clears that when it
++ * returns, in engine_sync_returns */
++static void engine_count_io(const int fd, const int is_sync)
++{
++    if (!atomic_load(&engine_counting_io)) return;
++    char target[ENGINE_TEST_PATH_MAX];
++    engine_fd_path(fd, target, sizeof(target));
++    if (!target[0]) return;
++    if (is_sync && strstr(target, "MANIFEST"))
++    {
++        atomic_fetch_add(&engine_table_syncs, 1);
++        if (atomic_load(&engine_vlog_unsynced)) atomic_fetch_add(&engine_table_syncs_ahead, 1);
++        return;
++    }
++    const char *ext = strrchr(target, '.');
++    if (!ext) return;
++    if (strcmp(ext, VLOG_SEGMENT_EXT) == 0 && is_sync)
++        atomic_fetch_add(&engine_vlog_syncs, 1);
++    else if (strcmp(ext, VLOG_SEGMENT_EXT) == 0)
++    {
++        atomic_fetch_add(&engine_vlog_writes, 1);
++        if (fcntl(fd, F_GETFL) & O_DSYNC)
++            atomic_fetch_add(&engine_vlog_dsync_writes, 1);
++        else
++            atomic_store(&engine_vlog_unsynced, 1);
++    }
++    else if (strcmp(ext, TDB_WAL_EXT) == 0 && is_sync)
++    {
++        atomic_fetch_add(&engine_log_syncs, 1);
++        if (atomic_load(&engine_vlog_unsynced)) atomic_fetch_add(&engine_log_syncs_ahead, 1);
++    }
++    else if (strcmp(ext, TDB_SSTABLE_KLOG_EXT) == 0 && is_sync)
++    {
++        atomic_fetch_add(&engine_table_syncs, 1);
++        if (atomic_load(&engine_vlog_unsynced)) atomic_fetch_add(&engine_table_syncs_ahead, 1);
++    }
++}
++
+ /* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
+ static _Atomic(int) engine_flip_at_open = 0;
+ static off_t engine_flip_offset = 0;
+@@ -4808,6 +4922,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+         if (atomic_load(&engine_kill_torn)) (void)syscall(SYS_pwrite64, fd, buf, count / 2, offset);
+         (void)kill(getpid(), SIGKILL);
+     }
++    engine_count_io(fd, 0);
+     struct stat st;
+     if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
+         (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
+@@ -4823,6 +4938,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+ 
+ ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
+ {
++    engine_count_io(fd, 0);
+     engine_kill_at_manifest(fd);
+     if (engine_refuses_commit(fd)) return -1;
+     return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
+@@ -4850,7 +4966,10 @@ int fdatasync(int fd)
+ {
+     engine_mutation();
+     engine_note_sync(fd);
++    engine_count_io(fd, 1);
++    const int held = engine_sync_starts(fd);
+     const int rc = (int)syscall(SYS_fdatasync, fd);
++    engine_sync_returns(fd, held);
+     if (rc == 0) engine_note_log_sync(fd);
+     return rc;
+ }
+@@ -8934,6 +9053,7 @@ int fsync(int fd)
+ {
+     engine_mutation();
+     engine_note_sync(fd);
++    engine_count_io(fd, 1);
+     struct stat st;
+     if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+     {
+@@ -8945,7 +9065,10 @@ int fsync(int fd)
+         errno = EIO;
+         return -1;
+     }
+-    return (int)syscall(SYS_fsync, fd);
++    const int held = engine_sync_starts(fd);
++    const int rc = (int)syscall(SYS_fsync, fd);
++    engine_sync_returns(fd, held);
++    return rc;
+ }
+ 
+ #define ENGINE_TEST_HEAL_TABLES 3
+@@ -13220,10 +13343,16 @@ void test_engine_stats_say_that_flushes_fail(void)
+ /* a descriptor budget smaller than the value-log segments an open keeps */
+ #define ENGINE_TEST_IDS_SMALL_BUDGET 8
+ 
++/* the sync mode the stores of these tests are opened under. under full the value log is synced at
++ * commit, so a value a log names and the store lacks was damaged, and its key reads as an error.
++ * under interval it is not, so such a value is what a power loss leaves, and the record naming it
++ * is the torn end of its log: its key and those after it are not there at all */
++static int engine_ids_mode = TDB_SYNC_FULL;
++
+ static tidesdb_config_t engine_ids_config(char *db_path)
+ {
+     tidesdb_config_t cfg = engine_test_config(db_path);
+-    cfg.memtable_sync_mode = TDB_SYNC_FULL;
++    cfg.memtable_sync_mode = engine_ids_mode;
+     cfg.vlog_segment_size = ENGINE_TEST_VLOG_SEGMENT_SIZE;
+     cfg.value_separation_threshold = ENGINE_TEST_IDS_BYTES / 2;
+     return cfg;
+@@ -13257,7 +13386,8 @@ static void engine_ids_flush(tidesdb_t *db)
+     ASSERT_TRUE(engine_wait_queued(db, 0));
+ }
+ 
+-/* every key either reads its own value or fails; never another key's. returns how many failed */
++/* every key either reads its own value or fails -- or, under interval, is not there -- and never
++ * reads another key's. returns how many failed */
+ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
+ {
+     static char want[ENGINE_TEST_IDS_BYTES + 1];
+@@ -13274,7 +13404,7 @@ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const ch
+         const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
+         tidesdb_txn_rollback(t);
+         tidesdb_txn_free(t);
+-        ASSERT_TRUE(rc != TDB_ERR_NOT_FOUND);
++        ASSERT_TRUE(engine_ids_mode != TDB_SYNC_FULL || rc != TDB_ERR_NOT_FOUND);
+         if (rc != TDB_SUCCESS)
+         {
+             failed++;
+@@ -13437,14 +13567,17 @@ void test_engine_a_cut_value_log_hands_out_no_id_again(void)
+ 
+ /* the same with the values named by a log alone: a process that ended without a close. and once
+  * more with every value cut and an open that only flushed the log before the one that writes: the
+- * table it flushed names values none of which could be found, so it records none in its histogram
+- */
++ * table it flushed names values none of which could be found, so it records none in its histogram.
++ * under interval the log ends at the first record naming a cut value instead, and the ids of those
++ * after it are noted all the same */
+ void test_engine_a_replayed_log_hands_out_no_id_again(void)
+ {
+ #ifdef __linux__
+     char db_path[] = ENGINE_TEST_DB_DIR;
+-    for (int flushed_first = 0; flushed_first < 2; flushed_first++)
++    for (int round = 0; round < 4; round++)
+     {
++        engine_ids_mode = round < 2 ? TDB_SYNC_FULL : TDB_SYNC_INTERVAL;
++        const int flushed_first = round % 2;
+         (void)remove_directory(ENGINE_TEST_DB_DIR);
+         tidesdb_config_t cfg = engine_ids_config(db_path);
+         fflush(NULL);
+@@ -13472,61 +13605,77 @@ void test_engine_a_replayed_log_hands_out_no_id_again(void)
+         }
+         engine_ids_write_and_read(db_path, flushed_first ? ENGINE_TEST_IDS_KEYS : 1);
+     }
++    engine_ids_mode = TDB_SYNC_FULL;
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ #endif
+ }
+ 
+ /* the same with the values named by a prepare alone, which a restart hands back in doubt and phase
+- * two then applies */
++ * two then applies. under interval a prepare naming a value the store does not hold is the torn end
++ * of its log instead, so nothing is in doubt, and the ids it named are still not handed out again
++ */
+ void test_engine_a_prepared_log_hands_out_no_id_again(void)
+ {
+ #ifdef __linux__
+     char db_path[] = ENGINE_TEST_DB_DIR;
+     const uint8_t xid[] = "xid-whose-values-were-cut";
+-    (void)remove_directory(ENGINE_TEST_DB_DIR);
+-    tidesdb_config_t cfg = engine_ids_config(db_path);
+-    fflush(NULL);
+-    const pid_t pid = fork();
+-    ASSERT_TRUE(pid >= 0);
+-    tidesdb_t *db = NULL;
+-    if (pid == 0)
++    for (int round = 0; round < 2; round++)
+     {
++        engine_ids_mode = round == 0 ? TDB_SYNC_FULL : TDB_SYNC_INTERVAL;
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_ids_config(db_path);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        tidesdb_t *db = NULL;
++        if (pid == 0)
++        {
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            static char value[ENGINE_TEST_IDS_BYTES + 1];
++            char key[16];
++            tidesdb_txn_t *pending = NULL;
++            ASSERT_EQ(tidesdb_txn_begin(db, &pending), TDB_SUCCESS);
++            for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++            {
++                snprintf(key, sizeof(key), "a%03d", i);
++                engine_ids_value(value, key);
++                ASSERT_EQ(tidesdb_txn_put(pending, cf, (const uint8_t *)key, strlen(key),
++                                          (const uint8_t *)value, ENGINE_TEST_IDS_BYTES, -1),
++                          TDB_SUCCESS);
++            }
++            ASSERT_EQ(tidesdb_txn_prepare(pending, xid, sizeof(xid) - 1), TDB_SUCCESS);
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++        engine_ids_cut_segments();
+         ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+-        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
+-        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
+         tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
+-        static char value[ENGINE_TEST_IDS_BYTES + 1];
+-        char key[16];
+-        tidesdb_txn_t *pending = NULL;
+-        ASSERT_EQ(tidesdb_txn_begin(db, &pending), TDB_SUCCESS);
+-        for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++        engine_ids_put_all(db, cf, 'b');
++        engine_ids_flush(db);
++        int count = -1;
++        tidesdb_prepared_txn_t found[2];
++        ASSERT_EQ(tidesdb_recover_prepared(db, found, 2, &count), TDB_SUCCESS);
++        if (engine_ids_mode == TDB_SYNC_FULL)
+         {
+-            snprintf(key, sizeof(key), "a%03d", i);
+-            engine_ids_value(value, key);
+-            ASSERT_EQ(tidesdb_txn_put(pending, cf, (const uint8_t *)key, strlen(key),
+-                                      (const uint8_t *)value, ENGINE_TEST_IDS_BYTES, -1),
+-                      TDB_SUCCESS);
++            ASSERT_EQ(count, 1);
++            ASSERT_EQ(tidesdb_txn_commit_prepared(found[0].txn), TDB_SUCCESS);
++            tidesdb_txn_free(found[0].txn);
++            ASSERT_TRUE(engine_ids_check(db, cf, 'a') >= 1);
+         }
+-        ASSERT_EQ(tidesdb_txn_prepare(pending, xid, sizeof(xid) - 1), TDB_SUCCESS);
+-        _exit(0);
++        else
++        {
++            ASSERT_EQ(count, 0);
++            ASSERT_EQ(engine_ids_check(db, cf, 'a'), ENGINE_TEST_IDS_KEYS);
++        }
++        ASSERT_EQ(engine_ids_check(db, cf, 'b'), 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+     }
+-    int status = 0;
+-    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+-    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+-    engine_ids_cut_segments();
+-    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
+-    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
+-    engine_ids_put_all(db, cf, 'b');
+-    engine_ids_flush(db);
+-    int count = -1;
+-    tidesdb_prepared_txn_t found[2];
+-    ASSERT_EQ(tidesdb_recover_prepared(db, found, 2, &count), TDB_SUCCESS);
+-    ASSERT_EQ(count, 1);
+-    ASSERT_EQ(tidesdb_txn_commit_prepared(found[0].txn), TDB_SUCCESS);
+-    tidesdb_txn_free(found[0].txn);
+-    ASSERT_TRUE(engine_ids_check(db, cf, 'a') >= 1);
+-    ASSERT_EQ(engine_ids_check(db, cf, 'b'), 0);
+-    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_ids_mode = TDB_SYNC_FULL;
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ #endif
+ }
+@@ -14384,6 +14533,359 @@ void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
+ }
+ #endif
+ 
++/* the value log under interval: a separated value reaches the device with the log that names it,
++ * not on its own at commit */
++#define ENGINE_TEST_VSYNC_KEYS     40
++#define ENGINE_TEST_VSYNC_KEEP     20 /* the values a power loss is taken to have kept, in order */
++#define ENGINE_TEST_VSYNC_BYTES    4000
++#define ENGINE_TEST_VSYNC_NEVER_US (3600ull * 1000 * 1000) /* an interval no test outlasts */
++#define ENGINE_TEST_VSYNC_TICK_US  (20ull * 1000)
++#define ENGINE_TEST_VSYNC_WAIT     10000 /* polls of 1 ms for a tick to land */
++
++static tidesdb_config_t engine_vsync_config(char *db_path, const uint64_t interval_us)
++{
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = TDB_SYNC_INTERVAL;
++    cfg.memtable_sync_interval_us = interval_us;
++    cfg.memtable_idle_flush_seconds = 0;
++    cfg.value_separation_threshold = ENGINE_TEST_VSYNC_BYTES / 2;
++    return cfg;
++}
++
++/* a value that says which key it belongs to */
++static void engine_vsync_value(char *out, const char *key)
++{
++    memset(out, 'a' + (int)(unsigned char)key[strlen(key) - 1] % 26, ENGINE_TEST_VSYNC_BYTES);
++    out[ENGINE_TEST_VSYNC_BYTES] = '\0';
++    memcpy(out, key, strlen(key));
++    out[strlen(key)] = '|';
++}
++
++static void engine_vsync_put_all(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
++{
++    static char value[ENGINE_TEST_VSYNC_BYTES + 1];
++    char key[16];
++    for (int i = 0; i < ENGINE_TEST_VSYNC_KEYS; i++)
++    {
++        snprintf(key, sizeof(key), "%c%03d", prefix, i);
++        engine_vsync_value(value, key);
++        engine_put_value(db, cf, key, value);
++    }
++}
++
++/* the first kept keys read their own values and the rest are not there at all, or under full fail
++ * every read */
++static int engine_vsync_lost_fail = 0;
++
++static void engine_vsync_check(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix,
++                               const int kept)
++{
++    static char want[ENGINE_TEST_VSYNC_BYTES + 1];
++    char key[16];
++    for (int i = 0; i < ENGINE_TEST_VSYNC_KEYS; i++)
++    {
++        snprintf(key, sizeof(key), "%c%03d", prefix, i);
++        engine_vsync_value(want, key);
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *value = NULL;
++        size_t size = 0;
++        const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
++        tidesdb_txn_rollback(t);
++        tidesdb_txn_free(t);
++        const int lost_ok = engine_vsync_lost_fail ? rc != TDB_SUCCESS && rc != TDB_ERR_NOT_FOUND
++                                                   : rc == TDB_ERR_NOT_FOUND;
++        if (i < kept ? rc != TDB_SUCCESS : !lost_ok)
++        {
++            printf("  %s reads rc %d, kept %d\n", key, rc, kept);
++            fflush(stdout);
++        }
++        ASSERT_TRUE(i < kept ? rc == TDB_SUCCESS : lost_ok);
++        if (rc != TDB_SUCCESS) continue;
++        ASSERT_EQ((int)size, ENGINE_TEST_VSYNC_BYTES);
++        ASSERT_TRUE(memcmp(value, want, size) == 0);
++        free(value);
++    }
++}
++
++static void engine_vsync_report(const char *when)
++{
++    printf("  %s: vlog writes %d (O_DSYNC %d), vlog syncs %d, log syncs %d (%d ahead of a value)\n",
++           when, atomic_load(&engine_vlog_writes), atomic_load(&engine_vlog_dsync_writes),
++           atomic_load(&engine_vlog_syncs), atomic_load(&engine_log_syncs),
++           atomic_load(&engine_log_syncs_ahead));
++    fflush(stdout);
++}
++
++/* under interval a commit of a separated value waits for no device write or sync of its own -- the
++ * log naming it is not durable yet either. the barriers that make the log durable sync the value
++ * log first, so no log sync ever lands while a value written before it has not: an explicit sync,
++ * a checkpoint, and the interval tick */
++void test_engine_interval_commit_of_a_separated_value_waits_for_no_sync(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++
++    engine_reset_io_counts();
++    atomic_store(&engine_counting_io, 1);
++    engine_vsync_put_all(db, cf, 'a');
++    engine_vsync_report("commits");
++    ASSERT_EQ(atomic_load(&engine_vlog_writes), ENGINE_TEST_VSYNC_KEYS);
++    ASSERT_EQ(atomic_load(&engine_vlog_dsync_writes), 0);
++    ASSERT_EQ(atomic_load(&engine_vlog_syncs), 0);
++
++    ASSERT_EQ(tidesdb_sync_wal(db), TDB_SUCCESS);
++    engine_vsync_report("sync");
++    ASSERT_TRUE(atomic_load(&engine_log_syncs) > 0);
++    ASSERT_EQ(atomic_load(&engine_log_syncs_ahead), 0);
++
++    engine_vsync_put_all(db, cf, 'b');
++    ASSERT_EQ(tidesdb_checkpoint(db), TDB_SUCCESS);
++    engine_vsync_report("checkpoint");
++    ASSERT_EQ(atomic_load(&engine_vlog_dsync_writes), 0);
++    ASSERT_EQ(atomic_load(&engine_log_syncs_ahead), 0);
++    atomic_store(&engine_counting_io, 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    /* the tick: a value committed and nothing else asked for, so the tick is the only thing that
++     * can sync the value log */
++    cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_TICK_US);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cf = tidesdb_get_column_family(db, "kv");
++    engine_reset_io_counts();
++    atomic_store(&engine_counting_io, 1);
++    engine_vsync_put_all(db, cf, 'c');
++    for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && atomic_load(&engine_vlog_syncs) == 0; i++)
++        usleep(1000);
++    engine_vsync_report("tick");
++    atomic_store(&engine_counting_io, 0);
++    ASSERT_EQ(atomic_load(&engine_vlog_dsync_writes), 0);
++    ASSERT_TRUE(atomic_load(&engine_vlog_syncs) > 0);
++    engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++    engine_vsync_check(db, cf, 'c', ENGINE_TEST_VSYNC_KEYS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* the value-log segment the values went to, and where its kept-th block ends */
++static void engine_vsync_cut_after(const int kept)
++{
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    char path[ENGINE_TEST_PATH_MAX] = "";
++    int found = 0;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len <= strlen(VLOG_SEGMENT_EXT) ||
++            strcmp(e->d_name + len - strlen(VLOG_SEGMENT_EXT), VLOG_SEGMENT_EXT) != 0)
++            continue;
++        char candidate[ENGINE_TEST_PATH_MAX];
++        snprintf(candidate, sizeof(candidate), "%s%s%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                 e->d_name);
++        struct stat st;
++        ASSERT_EQ(stat(candidate, &st), 0);
++        if (st.st_size <= BLOCK_MANAGER_HEADER_SIZE) continue;
++        snprintf(path, sizeof(path), "%s", candidate);
++        found++;
++    }
++    closedir(d);
++    ASSERT_EQ(found, 1);
++
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open_existing(&bm, path, BLOCK_MANAGER_SYNC_NONE),
++              BLOCK_MANAGER_READ_OK);
++    uint64_t offset = BLOCK_MANAGER_HEADER_SIZE;
++    for (int i = 0; i < kept; i++)
++    {
++        block_manager_block_t *block = NULL;
++        uint32_t size = 0;
++        ASSERT_EQ(block_manager_read_block(bm, offset, &block, &size), BLOCK_MANAGER_READ_OK);
++        offset += block_manager_framed_size(size);
++        block_manager_block_free(block);
++    }
++    (void)block_manager_close(bm);
++    ASSERT_EQ(truncate(path, (off_t)offset), 0);
++}
++
++/* a power loss under interval can keep a page of the log and lose the page of the value log a
++ * record in it names, since neither is synced at commit. the record is then the torn end of its
++ * log: the keys before it are intact, it and everything after it are not there, the open succeeds
++ * every time, and the ids the lost values held are not handed out again. the same files opened
++ * under full, which syncs a value at commit, are damage instead: every key whose value is missing
++ * reads as an error and nothing else is lost */
++void test_engine_a_log_record_whose_value_missed_the_device_ends_the_log(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int full = 1; full >= 0; full--)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        if (pid == 0)
++        {
++            tidesdb_t *db = NULL;
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            engine_vsync_put_all(db, tidesdb_get_column_family(db, "kv"), 'a');
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++        engine_vsync_cut_after(ENGINE_TEST_VSYNC_KEEP);
++        if (full) cfg.memtable_sync_mode = TDB_SYNC_FULL;
++        engine_vsync_lost_fail = full;
++
++        for (int open = 0; open < 3; open++)
++        {
++            tidesdb_t *db = NULL;
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            ASSERT_TRUE(cf != NULL);
++            engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEEP);
++            if (open == 0) engine_vsync_put_all(db, cf, 'b');
++            engine_vsync_check(db, cf, 'b', ENGINE_TEST_VSYNC_KEYS);
++            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        }
++    }
++    engine_vsync_lost_fail = 0;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a table and the log a flush retires are made durable only after every value the table names: the
++ * barrier an sstable build takes, for a flush and for a merge */
++void test_engine_a_table_is_synced_only_after_its_values(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    /* no merge of its own accord, so the one below is the only one */
++    cc.l1_file_count_trigger = 0;
++    cc.tombstone_density_trigger = 0;
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++
++    engine_reset_io_counts();
++    atomic_store(&engine_counting_io, 1);
++    engine_vsync_put_all(db, cf, 'a');
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    engine_vsync_report("flush");
++    ASSERT_TRUE(atomic_load(&engine_table_syncs) > 0);
++    ASSERT_EQ(atomic_load(&engine_table_syncs_ahead), 0);
++    /* a flush under interval syncs its memtable's log before it builds, and that log names the
++     * values just written: they reach the device first */
++    ASSERT_TRUE(atomic_load(&engine_log_syncs) > 0);
++    ASSERT_EQ(atomic_load(&engine_log_syncs_ahead), 0);
++
++    engine_vsync_put_all(db, cf, 'b');
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    /* values written and not yet synced when the merge builds its table */
++    engine_vsync_put_all(db, cf, 'c');
++    const int before = atomic_load(&engine_table_syncs);
++    int merged;
++    while ((merged = tidesdb_compact(db, cf)) == TDB_ERR_LOCKED) usleep(1000);
++    ASSERT_EQ(merged, TDB_SUCCESS);
++    engine_vsync_report("merge");
++    printf("  table syncs %d (%d ahead of a value)\n", atomic_load(&engine_table_syncs),
++           atomic_load(&engine_table_syncs_ahead));
++    fflush(stdout);
++    ASSERT_TRUE(atomic_load(&engine_table_syncs) > before);
++    ASSERT_EQ(atomic_load(&engine_table_syncs_ahead), 0);
++    atomic_store(&engine_counting_io, 0);
++    engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++    engine_vsync_check(db, cf, 'b', ENGINE_TEST_VSYNC_KEYS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* the two barriers of the test below: an explicit sync, and a flush, whose table install and log
++ * unlink follow its build's barrier */
++#define ENGINE_TEST_VSYNC_RACE_WAIT 1000 /* polls of 1 ms for a barrier that should not return */
++
++typedef struct
++{
++    tidesdb_t *db;
++    int flush;
++    _Atomic(int) returned;
++    int rc;
++} engine_vsync_barrier_t;
++
++static void *engine_vsync_barrier(void *arg)
++{
++    engine_vsync_barrier_t *b = (engine_vsync_barrier_t *)arg;
++    b->rc = b->flush ? tidesdb_flush_memtable(b->db) : tidesdb_sync_wal(b->db);
++    atomic_store(&b->returned, 1);
++    return NULL;
++}
++
++/* two barriers at once: one is in the fsync of a value-log segment, slowed down here, and a second
++ * starts. the second must not return until that fsync has: values written before it started are
++ * durable only then, and it goes on to make a log, or a table and the log it retires, durable */
++void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int flush = 0; flush < 2; flush++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_vsync_put_all(db, cf, 'a');
++
++        atomic_store(&engine_vlog_sync_held, 0);
++        atomic_store(&engine_vlog_sync_done, 0);
++        atomic_store(&engine_hold_vlog_sync, 1);
++        engine_vsync_barrier_t first = {.db = db, .flush = 0};
++        engine_vsync_barrier_t second = {.db = db, .flush = flush};
++        pthread_t t1, t2;
++        ASSERT_EQ(pthread_create(&t1, NULL, engine_vsync_barrier, &first), 0);
++        for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && !atomic_load(&engine_vlog_sync_held); i++)
++            usleep(1000);
++        ASSERT_EQ(atomic_load(&engine_vlog_sync_held), 1);
++        ASSERT_EQ(pthread_create(&t2, NULL, engine_vsync_barrier, &second), 0);
++        for (int i = 0; i < ENGINE_TEST_VSYNC_RACE_WAIT && !atomic_load(&second.returned); i++)
++            usleep(1000);
++        const int early = atomic_load(&second.returned) && !atomic_load(&engine_vlog_sync_done);
++        printf("  %s: the second barrier %s while the first one's value-log fsync was held\n",
++               flush ? "flush" : "sync", early ? "returned" : "waited");
++        fflush(stdout);
++        atomic_store(&engine_hold_vlog_sync, 0);
++        ASSERT_EQ(pthread_join(t1, NULL), 0);
++        ASSERT_EQ(pthread_join(t2, NULL), 0);
++        ASSERT_EQ(early, 0);
++        ASSERT_EQ(first.rc, TDB_SUCCESS);
++        ASSERT_EQ(second.rc, TDB_SUCCESS);
++        engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -14601,6 +15103,10 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_power_loss_before_a_flush_commit_heals_nothing, tests_passed);
+     RUN_TEST(test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit, tests_passed);
+ #endif
++    RUN_TEST(test_engine_interval_commit_of_a_separated_value_waits_for_no_sync, tests_passed);
++    RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
++    RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
++    RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
