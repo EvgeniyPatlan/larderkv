@@ -77,7 +77,7 @@ index a252437..5d3f480 100644
  
      /* pinned rather than locked: the rotation lock is on the commit path, and holding it across a
 diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
-index 0bfa24c..47bd3d0 100644
+index 0bfa24c..3d0415a 100644
 --- a/src/engine/engine_reaper.c
 +++ b/src/engine/engine_reaper.c
 @@ -11,7 +11,8 @@
@@ -98,7 +98,18 @@ index 0bfa24c..47bd3d0 100644
  #define ENGINE_FD_REAPER_LABEL       "reaper.fd_evict"
  #define ENGINE_FD_REAPER_INTERVAL_US 1000000 /* sweep idle klog descriptors every second */
  
-@@ -132,11 +134,29 @@ static void engine_deferred_free_tick(void *ctx)
+@@ -37,6 +39,10 @@
+ #define ENGINE_TXN_CLOCK_INTERVAL_US 1000000 /* refresh the transaction clock every second */
+ 
+ #define ENGINE_WAL_SYNC_LABEL      "wal_sync"
++/* how often a value log that is not O_DSYNC looks whether its next segment is made yet: one is
++ * made as soon as a roll has taken the last, and a segment fills in a second at the fastest */
++#define ENGINE_VLOG_NEXT_LABEL       "vlog_next"
++#define ENGINE_VLOG_NEXT_INTERVAL_US 50000
+ #define ENGINE_WAL_SYNC_DEFAULT_US 1000000 /* fallback interval when the config leaves it zero */
+ 
+ #define ENGINE_IDLE_FLUSH_LABEL         "idle_flush"
+@@ -132,11 +138,37 @@ static void engine_deferred_free_tick(void *ctx)
   * that lock is what every committer takes to rotate a full memtable, so fsyncing under it stalled
   * the whole database once per interval, which is the one thing a background ticker must never do
   */
@@ -126,9 +137,33 @@ index 0bfa24c..47bd3d0 100644
 +        rc, (unsigned long long)db->wal_sync_failures_unsaid);
 +    db->wal_sync_failures_unsaid = 0;
 +    db->wal_sync_failure_said_us = now;
++}
++
++/* the value log's next segment, made ahead of its roll */
++static void engine_vlog_next_tick(void *ctx)
++{
++    tidesdb_t *db = (tidesdb_t *)ctx;
++    if (atomic_load_explicit(&db->closing, memory_order_acquire)) return;
++    (void)vlog_prepare_next(db->vlog);
  }
  
  /* the transaction-clock tick: publish the current second for transactions to age against. it runs
+@@ -229,6 +261,15 @@ int engine_reaper_init(tidesdb_t *db)
+         if (rc != TDB_SUCCESS) return rc;
+     }
+ 
++    /* a value log that is not O_DSYNC syncs each new segment's header before it grows, and that
++     * waits for a journal commit, so the segment is made ahead of the roll on this ticker */
++    if (db->vlog && db->config.memtable_sync_mode != TDB_SYNC_FULL)
++    {
++        rc = engine_start_ticker(db, ENGINE_VLOG_NEXT_INTERVAL_US, engine_vlog_next_tick,
++                                 ENGINE_VLOG_NEXT_LABEL, NULL);
++        if (rc != TDB_SUCCESS) return rc;
++    }
++
+     /* the wal-sync ticker exists only in interval mode: full fsyncs each commit, none never fsyncs
+      */
+     if (db->config.memtable_sync_mode == TDB_SYNC_INTERVAL)
 diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
 index 6c0e507..8f54310 100644
 --- a/src/engine/engine_recovery.c
@@ -575,7 +610,7 @@ index 0e8a362..8f2850d 100644
      return 0;
  }
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index 0df59f1..6845e37 100644
+index 0df59f1..b8f3085 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -415,6 +415,22 @@ static int vlog_adopt_segments(vlog_t *v, uint32_t *unused, size_t *out_unused,
@@ -601,7 +636,32 @@ index 0df59f1..6845e37 100644
      for (size_t i = 0; rc == VLOG_OK && i < count; i++)
      {
          uint32_t slot = 0;
-@@ -956,6 +972,15 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
+@@ -459,6 +475,8 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+     atomic_init(&v->active_slot, 0);
+     atomic_init(&v->seg_high, 0);
+     pthread_mutex_init(&v->roll_mu, NULL);
++    pthread_cond_init(&v->spare_cv, NULL);
++    atomic_init(&v->spare_state, VLOG_SPARE_NONE);
+     pthread_mutex_init(&v->sync_mu, NULL);
+     pthread_rwlock_init(&v->index_rw, NULL);
+ 
+@@ -493,6 +511,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+ void vlog_close(vlog_t *v)
+ {
+     if (!v) return;
++    vlog_segment_drop_spare(v);
+     const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
+     for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
+     {
+@@ -507,6 +526,7 @@ void vlog_close(vlog_t *v)
+         atomic_store_explicit(&v->segments[i].state, VLOG_SEG_ABSENT, memory_order_release);
+     }
+     pthread_mutex_destroy(&v->roll_mu);
++    pthread_cond_destroy(&v->spare_cv);
+     pthread_mutex_destroy(&v->sync_mu);
+     pthread_rwlock_destroy(&v->index_rw);
+     for (uint32_t i = 0; i < VLOG_INDEX_SHARDS; i++) free(v->shards[i].buckets);
+@@ -956,6 +976,15 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
  }
  
@@ -617,7 +677,7 @@ index 0df59f1..6845e37 100644
  /**
   * vlog_sync_segments
   * fsync the segments a barrier covers: every one, or only those written since they were last
-@@ -972,8 +997,11 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+@@ -972,8 +1001,11 @@ static int vlog_sync_segments(vlog_t *v, const int all)
  {
      pthread_mutex_lock(&v->sync_mu);
      const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
@@ -631,7 +691,7 @@ index 0df59f1..6845e37 100644
      {
          if (!all && !atomic_load_explicit(&v->segments[i].unsynced, memory_order_acquire)) continue;
          if (!vlog_segment_acquire(v, i)) continue;
-@@ -987,6 +1015,7 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+@@ -987,6 +1019,7 @@ static int vlog_sync_segments(vlog_t *v, const int all)
                  if (marked)
                      atomic_store_explicit(&v->segments[i].unsynced, 1, memory_order_release);
                  rc = VLOG_ERR_IO;
@@ -639,14 +699,53 @@ index 0df59f1..6845e37 100644
              }
          }
          vlog_segment_release(v, i);
+@@ -1001,6 +1034,11 @@ int vlog_sync(vlog_t *v)
+     return vlog_sync_segments(v, 1);
+ }
+ 
++int vlog_prepare_next(vlog_t *v)
++{
++    return vlog_segment_prepare_spare(v);
++}
++
+ int vlog_sync_pending(vlog_t *v)
+ {
+     if (!v) return VLOG_ERR_INVALID;
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index c8d97f5..eafa238 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -478,6 +478,17 @@ int vlog_sync(vlog_t *vlog);
+  */
+ int vlog_sync_pending(vlog_t *vlog);
+ 
++/**
++ * vlog_prepare_next
++ * make the segment the next roll takes, ahead of it and off the commit path: a new segment of a
++ * store that is not O_DSYNC has its header and its directory entry synced before anything is
++ * appended to it, and that waits for a journal commit. a background tick calls this; a roll that
++ * finds none ready makes its own
++ * @param vlog handle
++ * @return VLOG_OK, or the error of making it
++ */
++int vlog_prepare_next(vlog_t *vlog);
++
+ /**
+  * vlog_list_segments
+  * snapshots the current segment names and logical lengths, for a caller copying the store. a
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index c5206cc..033f918 100644
+index c5206cc..7a66e43 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
-@@ -218,6 +218,10 @@ typedef struct
+@@ -218,6 +218,15 @@ typedef struct
   *        the whole table
   * @param roll_mu serializes sealing the active segment and opening its successor, so exactly one
   *        thread creates each segment file
++ * @param spare_cv signalled under roll_mu when a segment made ahead is ready, or could not be made
++ * @param spare_state VLOG_SPARE_NONE, _PREPARING or _READY: the next segment, made ahead of the
++ * roll that takes it so that its header sync is off the commit path
++ * @param spare_number its number, taken from next_number when it is begun; under roll_mu
++ * @param spare_bm its open block manager while it is ready; under roll_mu
 + * @param sync_failed set by the first segment fsync that fails, after which every barrier fails
 + *        until the store is opened again. the kernel reports a write-back error to one fsync, and a
 + *        segment's descriptor may be closed and opened again in between, so the handle's own record
@@ -654,18 +753,48 @@ index c5206cc..033f918 100644
   * @param sync_mu held across a barrier's whole pass, its fsyncs included. a barrier takes a
   *        segment's unsynced mark before its fsync, so without it a second barrier arriving during
   *        that fsync would find the mark gone and return while the bytes were still on their way --
-@@ -274,6 +278,7 @@ struct vlog
+@@ -273,7 +282,12 @@ struct vlog
+     _Atomic(uint32_t) active_slot;
      _Atomic(uint32_t) seg_high;
      pthread_mutex_t roll_mu;
++    pthread_cond_t spare_cv;
++    _Atomic(int) spare_state;
++    uint64_t spare_number;
++    block_manager_t *spare_bm;
      pthread_mutex_t sync_mu;
 +    _Atomic(int) sync_failed;
      vlog_segment_t segments[VLOG_MAX_SEGMENTS];
  
      pthread_rwlock_t index_rw;
-@@ -333,6 +338,29 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
+@@ -333,6 +347,54 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
   */
  int vlog_segment_scan_dir(const char *dir, uint64_t *numbers, size_t max, size_t *out_count);
  
++/* the states of the segment made ahead of a roll */
++#define VLOG_SPARE_NONE      0
++#define VLOG_SPARE_PREPARING 1
++#define VLOG_SPARE_READY     2
++/* the next segment is made once the active one holds this fraction of its target */
++#define VLOG_SPARE_AT_FRACTION 4
++
++/**
++ * vlog_segment_prepare_spare
++ * make the next segment ahead of the roll that will take it, header and directory entry durable, so
++ * that a roll does not wait for a journal commit with every appender behind it. it takes the next
++ * number now, and a roll that comes meanwhile waits for it. nothing when one is ready or being
++ * made, when the store's segments are O_DSYNC, or when its barriers fail
++ * @param v the store
++ * @return VLOG_OK, or the error of making it
++ */
++int vlog_segment_prepare_spare(vlog_t *v);
++
++/**
++ * vlog_segment_drop_spare
++ * close and remove a segment made ahead that no roll took, at close
++ * @param v the store, with nothing else using it
++ */
++void vlog_segment_drop_spare(vlog_t *v);
++
 +/**
 + * vlog_note_sync_failed
 + * make every later barrier of the store fail, and say so once
@@ -693,21 +822,26 @@ index c5206cc..033f918 100644
   * vlog_segment_open
   * opens the segment file with this number into the next free table slot
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 90b67fd..26d963e 100644
+index 90b67fd..a766e9c 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
-@@ -148,6 +148,43 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
+@@ -148,17 +148,54 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
      return VLOG_ERR_FULL;
  }
  
+-int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
 +int vlog_segment_empty_if_zeroed(const vlog_t *v, const uint64_t number, const int look_only,
 +                                 int *zeroed)
-+{
+ {
+-    if (!v || !out_slot) return VLOG_ERR_INVALID;
 +    if (!v || !zeroed) return VLOG_ERR_INVALID;
 +    *zeroed = 0;
 +    char path[VLOG_PATH_MAX];
 +    if (vlog_segment_path(v, number, path, sizeof(path)) != VLOG_OK) return VLOG_ERR_INVALID;
-+
+ 
+-    uint32_t slot = 0;
+-    const int claimed = vlog_segment_claim_slot(v, &slot);
+-    if (claimed != VLOG_OK) return claimed;
 +    errno = 0;
 +    const int found = block_manager_empty_if_zeroed(path, look_only);
 +    if (found == BLOCK_MANAGER_READ_OK) return VLOG_OK;
@@ -736,11 +870,10 @@ index 90b67fd..26d963e 100644
 +                      errno ? strerror(errno) : "no cause was given");
 +    return VLOG_ERR_IO;
 +}
-+
- int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
- {
-     if (!v || !out_slot) return VLOG_ERR_INVALID;
-@@ -159,6 +196,11 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+ 
++/* open, or create, the segment file with this number, a new one made durable first */
++static int vlog_segment_create(vlog_t *v, const uint64_t number, block_manager_t **out_bm)
++{
      char path[VLOG_PATH_MAX];
      if (vlog_segment_path(v, number, path, sizeof(path)) != VLOG_OK) return VLOG_ERR_INVALID;
  
@@ -752,7 +885,7 @@ index 90b67fd..26d963e 100644
      /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
       * retries rather than failing the store outright */
      block_manager_t *bm = NULL;
-@@ -166,6 +208,24 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -166,8 +203,33 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
          v->fdm ? fd_manager_bm_open(v->fdm, &bm, path, v->sync_mode, FD_LABEL_VLOG_SEGMENT)
                 : block_manager_open(&bm, path, v->sync_mode);
      if (opened != 0) return VLOG_ERR_IO;
@@ -775,8 +908,143 @@ index 90b67fd..26d963e 100644
 +        return VLOG_ERR_IO;
 +    }
      if (v->fdm) fd_manager_note_open(v->fdm, FD_LABEL_VLOG_SEGMENT);
++    *out_bm = bm;
++    return VLOG_OK;
++}
  
++/* put an open segment into a claimed slot and publish it */
++static void vlog_segment_fill(vlog_t *v, const uint32_t slot, block_manager_t *bm,
++                              const uint64_t number)
++{
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
+     v->segments[slot].number = number;
+     atomic_store_explicit(&v->segments[slot].rc, VLOG_SEG_BASELINE, memory_order_relaxed);
+@@ -189,11 +251,89 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+     {
+         /* another opener raised it first; retry only while ours is still higher */
+     }
++}
+ 
++int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
++{
++    if (!v || !out_slot) return VLOG_ERR_INVALID;
++
++    uint32_t slot = 0;
++    const int claimed = vlog_segment_claim_slot(v, &slot);
++    if (claimed != VLOG_OK) return claimed;
++
++    block_manager_t *bm = NULL;
++    const int created = vlog_segment_create(v, number, &bm);
++    if (created != VLOG_OK) return created;
++    vlog_segment_fill(v, slot, bm, number);
+     *out_slot = slot;
+     return VLOG_OK;
+ }
+ 
++int vlog_segment_prepare_spare(vlog_t *v)
++{
++    if (!v) return VLOG_ERR_INVALID;
++    /* a segment opened O_DSYNC has its header on the device when it is created, and a store whose
++     * barriers fail takes no new segment it would have to sync */
++    if (v->sync_mode == BLOCK_MANAGER_SYNC_FULL ||
++        atomic_load_explicit(&v->spare_state, memory_order_acquire) != VLOG_SPARE_NONE ||
++        atomic_load_explicit(&v->sync_failed, memory_order_acquire))
++        return VLOG_OK;
++
++    /* only once the active segment is a quarter full, which leaves the rest of it for the making.
++     * a store that takes no values then makes none, and a crash never leaves one beside an active
++     * segment that is still empty: the next open would take the made one and remove the other, a
++     * change an open that is then refused must not make */
++    const uint32_t active = atomic_load_explicit(&v->active_slot, memory_order_acquire);
++    if (!vlog_segment_acquire(v, active)) return VLOG_OK;
++    block_manager_t *active_bm = vlog_segment_ensure_open(v, active);
++    uint64_t size = 0;
++    const int sized = active_bm ? block_manager_get_size(active_bm, &size) : -1;
++    vlog_segment_release(v, active);
++    if (sized != 0 || size < v->segment_target_bytes / VLOG_SPARE_AT_FRACTION) return VLOG_OK;
++
++    /* the number is taken now, under the roll lock, so that no segment numbered past it takes
++     * appends first: a roll that comes while this one is made waits for it */
++    pthread_mutex_lock(&v->roll_mu);
++    if (atomic_load_explicit(&v->spare_state, memory_order_relaxed) != VLOG_SPARE_NONE)
++    {
++        pthread_mutex_unlock(&v->roll_mu);
++        return VLOG_OK;
++    }
++    const uint64_t number = atomic_load_explicit(&v->next_number, memory_order_acquire);
++    atomic_store_explicit(&v->next_number, number + 1, memory_order_release);
++    atomic_store_explicit(&v->spare_state, VLOG_SPARE_PREPARING, memory_order_release);
++    pthread_mutex_unlock(&v->roll_mu);
++
++    block_manager_t *bm = NULL;
++    const int rc = vlog_segment_create(v, number, &bm);
++
++    pthread_mutex_lock(&v->roll_mu);
++    if (rc == VLOG_OK)
++    {
++        v->spare_bm = bm;
++        v->spare_number = number;
++    }
++    atomic_store_explicit(&v->spare_state, rc == VLOG_OK ? VLOG_SPARE_READY : VLOG_SPARE_NONE,
++                          memory_order_release);
++    pthread_cond_broadcast(&v->spare_cv);
++    pthread_mutex_unlock(&v->roll_mu);
++    return rc;
++}
++
++void vlog_segment_drop_spare(vlog_t *v)
++{
++    if (!v || atomic_load_explicit(&v->spare_state, memory_order_acquire) != VLOG_SPARE_READY)
++        return;
++    char path[VLOG_PATH_MAX];
++    const int have_path = vlog_segment_path(v, v->spare_number, path, sizeof(path));
++    (void)block_manager_close(v->spare_bm);
++    if (v->fdm) fd_manager_note_close(v->fdm, FD_LABEL_VLOG_SEGMENT);
++    /* it holds nothing but its header; left behind, the next open would adopt it as unused */
++    if (have_path == VLOG_OK) (void)remove(path);
++    v->spare_bm = NULL;
++    atomic_store_explicit(&v->spare_state, VLOG_SPARE_NONE, memory_order_release);
++}
++
+ int vlog_segment_acquire(vlog_t *v, uint32_t slot)
+ {
+     if (!v || slot >= VLOG_MAX_SEGMENTS) return 0;
+@@ -289,9 +429,33 @@ int vlog_segment_roll(vlog_t *v, uint32_t full_slot)
+         return VLOG_OK;
+     }
+ 
+-    const uint64_t number = atomic_load_explicit(&v->next_number, memory_order_acquire);
++    /* the next segment is made ahead, off the commit path, when the store is not O_DSYNC: making a
++     * new segment durable waits for a journal commit, which under write-back can take as long as a
++     * second, and every appender waits on this roll meanwhile. one being made is waited for, since
++     * its number comes before any this roll would take */
++    while (atomic_load_explicit(&v->spare_state, memory_order_acquire) == VLOG_SPARE_PREPARING)
++        pthread_cond_wait(&v->spare_cv, &v->roll_mu);
++    if (atomic_load_explicit(&v->active_slot, memory_order_acquire) != full_slot)
++    {
++        pthread_mutex_unlock(&v->roll_mu);
++        return VLOG_OK;
++    }
++
+     uint32_t slot = 0;
+-    const int rc = vlog_segment_open(v, number, &slot);
++    int rc;
++    if (atomic_load_explicit(&v->spare_state, memory_order_acquire) == VLOG_SPARE_READY)
++    {
++        rc = vlog_segment_claim_slot(v, &slot);
++        if (rc == VLOG_OK)
++        {
++            vlog_segment_fill(v, slot, v->spare_bm, v->spare_number);
++            v->spare_bm = NULL;
++            atomic_store_explicit(&v->spare_state, VLOG_SPARE_NONE, memory_order_release);
++        }
++    }
++    else
++        rc = vlog_segment_open(v, atomic_load_explicit(&v->next_number, memory_order_acquire),
++                               &slot);
+     if (rc == VLOG_OK) atomic_store_explicit(&v->active_slot, slot, memory_order_release);
+ 
+     pthread_mutex_unlock(&v->roll_mu);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
 index 8e8a9f7..1e92556 100644
 --- a/test/engine__tests.c
@@ -1607,3 +1875,91 @@ index 35b9f30..a99cfd4 100644
  
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
  
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index aab4a9c..a24fc71 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #ifndef _WIN32
++#include <dirent.h>
+ #include <sys/resource.h> /* the descriptor limit a store with many segments meets */
+ #endif
+ #include "../src/base/errors.h"
+@@ -1573,6 +1574,67 @@ void test_list_segments_reports_each(void)
+     vlog_close(v);
+ }
+ 
++/* the value-log segment files in the store directory */
++static int vlog_files_on_disk(void)
++{
++    DIR *d = opendir(VDIR);
++    ASSERT_TRUE(d != NULL);
++    int n = 0;
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name), ext = strlen(VLOG_SEGMENT_EXT);
++        n += len > ext && strcmp(e->d_name + len - ext, VLOG_SEGMENT_EXT) == 0;
++    }
++    closedir(d);
++    return n;
++}
++
++/* the segment the next roll takes is made ahead of it, off the commit path, and the roll takes it:
++ * values land in segments in the order of their numbers, every one reads back, across a reopen
++ * too, and one that no roll took is removed at close */
++void test_a_segment_made_ahead_is_the_one_the_roll_takes(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_SEG_TARGET);
++    /* nothing is made while the active segment is empty */
++    ASSERT_TRUE(vlog_prepare_next(v) == VLOG_OK);
++    ASSERT_EQ(vlog_files_on_disk(), (int)segment_count(v));
++    uint8_t *val = pattern(V_MEDIUM, 11);
++    vlog_id_t ids[V_MANY];
++    uint64_t last = 0;
++    for (int i = 0; i < V_MANY; i++)
++    {
++        if (i % 4 == 0) ASSERT_TRUE(vlog_prepare_next(v) == VLOG_OK);
++        ids[i] = put(v, val, V_MEDIUM);
++        uint64_t number = 0;
++        ASSERT_TRUE(vlog_segment_of(v, ids[i], &number, NULL) == VLOG_OK);
++        ASSERT_TRUE(number >= last);
++        last = number;
++    }
++    ASSERT_TRUE(segment_count(v) > 1);
++    for (int i = 0; i < V_MANY; i++) assert_reads(v, ids[i], val, V_MEDIUM);
++
++    /* one is made once the active segment is a quarter full, and not before */
++    int with_next = 0;
++    for (int i = 0; i < V_MANY && with_next == 0; i++)
++    {
++        ASSERT_TRUE(vlog_prepare_next(v) == VLOG_OK);
++        if (vlog_files_on_disk() == (int)segment_count(v) + 1)
++            with_next = vlog_files_on_disk();
++        else
++            (void)put(v, val, V_MEDIUM);
++    }
++    ASSERT_TRUE(with_next > 0);
++    vlog_close(v);
++    ASSERT_EQ(vlog_files_on_disk(), with_next - 1);
++
++    v = open_store(TDB_COMPRESS_NONE, V_SEG_TARGET);
++    for (int i = 0; i < V_MANY; i++) assert_reads(v, ids[i], val, V_MEDIUM);
++    free(val);
++    vlog_close(v);
++}
++
+ void test_sync_succeeds(void)
+ {
+     fresh_dir();
+@@ -1880,6 +1942,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_index_grows_without_holding_readers_out, tests_passed);
+     RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
+     RUN_TEST(test_list_segments_reports_each, tests_passed);
++    RUN_TEST(test_a_segment_made_ahead_is_the_one_the_roll_takes, tests_passed);
+     RUN_TEST(test_sync_succeeds, tests_passed);
+     RUN_TEST(test_invalid_args, tests_passed);
+     RUN_TEST(test_many_values_stress, tests_passed);

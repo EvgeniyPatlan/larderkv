@@ -197,6 +197,8 @@ set(TIDESDB_PATCHES
   # backup record, in a record older builds move nothing for, so an open still takes a table that a cut manifest
   # lost the commit of for a lost commit after those, rather than sweeping its keys
   # a clean close under interval syncs the value log and then the log, as the tick does
+  # the segment a value log roll takes is made ahead by a tick once the active one is a quarter full, so its
+  # header sync is off the commit path
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
