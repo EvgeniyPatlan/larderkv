@@ -159,7 +159,11 @@ set(TIDESDB_PATCHES
   # a value log id that a table or a log still names is not handed out again at open: after a power loss under
   # sync none cut a segment short, a key whose value was lost read the value a later write was given under its
   # id, another key's, with no error; it now reads as an error. a table's footer records the highest id it names
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-id-reuse.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-id-reuse.patch"
+  # a log that reads as zeros from its first byte to its last, which a power loss under sync none or interval
+  # leaves of a log whose header nothing had synced before its first append preallocated, refused every open;
+  # it is now made an empty log. a header of zeros with a byte behind it that is not one still refuses, naming it
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-log-zero-header.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

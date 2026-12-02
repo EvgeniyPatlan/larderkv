@@ -1,0 +1,599 @@
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 04768b2..d9861d9 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -468,6 +468,10 @@ static int engine_open_stores(tidesdb_t *db)
+         return TDB_ERR_INVALID_ARGS;
+     const int refused = engine_refuse_lost_names(db, path);
+     if (refused != TDB_SUCCESS) return refused;
++    /* before anything reads a log to use it, every one of which would refuse a header of zeros. the
++     * look above changes nothing, and passes over a log that is all zeros */
++    const int zeroed = engine_empty_zeroed_logs(db);
++    if (zeroed != TDB_SUCCESS) return zeroed;
+     db->manifest = tidesdb_manifest_open(path);
+     if (!db->manifest) return TDB_ERR_IO;
+ 
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index 2e895f1..20f8c78 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -177,6 +177,20 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
+  */
+ int engine_sweep_orphan_sstables(tidesdb_t *db);
+ 
++/**
++ * engine_empty_zeroed_logs
++ * make every write-ahead log that reads as zeros from its first byte to its last an empty log. a
++ * log is created with a plain write of its header, and under sync none or interval nothing syncs it
++ * before its first append preallocates, so a power loss can keep that size and lose the header:
++ * such a log held nothing that was made durable. every log is looked at first, and one that cannot
++ * be read, or has a header of zeros and a byte after it that is not, fails this with no log
++ * changed. called once the directory is locked, after the look for lost names, which changes
++ * nothing and passes over a log that is all zeros, and before anything reads a log to use it
++ * @param db the database, with its directory locked
++ * @return TDB_SUCCESS, or TDB_ERR_IO having said why
++ */
++int engine_empty_zeroed_logs(const tidesdb_t *db);
++
+ /**
+  * engine_refuse_lost_names
+  * refuse, when the configuration asks for it, an open over a manifest that does not name a family
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 546d637..da3b64a 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -1408,6 +1408,78 @@ static int engine_scan_wal_generations(const char *db_dir, engine_wal_gen_t **ou
+     return count;
+ }
+ 
++/* whether a log reads as zeros from its first byte to its last, and unless only looking make it an
++ * empty log then. a header of zeros with a byte behind it that is not one, and a log that could not
++ * be read or emptied, are said why and fail this
++ * @param path the log
++ * @param look_only nonzero to change nothing
++ * @param zeroed set when the log is all zeros, cleared otherwise
++ * @return TDB_SUCCESS, or TDB_ERR_IO */
++static int engine_zeroed_log(const char *path, const int look_only, int *zeroed)
++{
++    *zeroed = 0;
++    errno = 0;
++    const int found = block_manager_empty_if_zeroed(path, look_only);
++    if (found == BLOCK_MANAGER_READ_OK) return TDB_SUCCESS;
++    if (found == BLOCK_MANAGER_READ_EMPTIED)
++    {
++        *zeroed = 1;
++        if (!look_only)
++            TDB_DEBUG_LOG(TDB_LOG_WARN,
++                          "the log %s read as zeros, its header too, which is what a power loss "
++                          "leaves of a log nothing had synced yet. it held no record and is now an "
++                          "empty log",
++                          path);
++        return TDB_SUCCESS;
++    }
++    if (found == BLOCK_MANAGER_READ_DAMAGED)
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "the open is refused: the header of the log %s reads as zeros and bytes "
++                      "after it do not, so records may lie behind a lost header. no log was "
++                      "changed. if what that log holds may be lost, move it out of the directory "
++                      "and open again",
++                      path);
++    else
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "the open is refused: the log %s %s: %s", path,
++                      look_only ? "could not be read to tell whether its header is lost, and no "
++                                  "log was changed"
++                                : "reads as zeros and could not be emptied",
++                      errno ? strerror(errno) : "no cause was given");
++    return TDB_ERR_IO;
++}
++
++/* look at every log, or empty the ones that are all zeros, counting them in zeroed */
++static int engine_zeroed_logs_pass(const tidesdb_t *db, const engine_wal_gen_t *gens, const int n,
++                                   const int look_only, int *zeroed)
++{
++    *zeroed = 0;
++    for (int i = 0; i < n; i++)
++    {
++        char name[ENGINE_WAL_NAME_MAX], path[ENGINE_PATH_BUF_SIZE];
++        if (engine_wal_gen_name(&gens[i], name, sizeof(name)) != TDB_SUCCESS ||
++            engine_build_path(db->db_path, name, path, sizeof(path)) != TDB_SUCCESS)
++            return TDB_ERR_IO;
++        int one = 0;
++        const int rc = engine_zeroed_log(path, look_only, &one);
++        if (rc != TDB_SUCCESS) return rc;
++        *zeroed += one;
++    }
++    return TDB_SUCCESS;
++}
++
++int engine_empty_zeroed_logs(const tidesdb_t *db)
++{
++    engine_wal_gen_t *gens = NULL;
++    const int n = engine_scan_wal_generations(db->db_path, &gens);
++    if (n < 0) return TDB_ERR_IO;
++    /* every log is looked at before one is changed, so a refused open leaves them as they were */
++    int zeroed = 0;
++    int rc = engine_zeroed_logs_pass(db, gens, n, 1, &zeroed);
++    if (rc == TDB_SUCCESS && zeroed > 0) rc = engine_zeroed_logs_pass(db, gens, n, 0, &zeroed);
++    free(gens);
++    return rc;
++}
++
+ /* mark which of ids any record in any surviving log names, for the duplicate names below. only a
+  * store that already holds a duplicate pays for it, and a log is read only to look */
+ static int engine_wal_mentions(tidesdb_t *db, const uint64_t *ids, const int n_ids, int *mentioned)
+@@ -1548,8 +1620,15 @@ static int engine_one_log_mentions(const char *path, const engine_wal_gen_t *g,
+     if (stat(path, &st) != 0) return TDB_ERR_IO;
+     if ((uint64_t)st.st_size < BLOCK_MANAGER_HEADER_SIZE) return TDB_SUCCESS;
+     block_manager_t *wal = NULL;
+-    if (block_manager_open_existing(&wal, path, BLOCK_MANAGER_SYNC_NONE) != BLOCK_MANAGER_READ_OK)
+-        return TDB_ERR_IO;
++    const int opened = block_manager_open_existing(&wal, path, BLOCK_MANAGER_SYNC_NONE);
++    if (opened != BLOCK_MANAGER_READ_OK)
++    {
++        /* nor was one that is all zeros, which the open makes empty once this look is over */
++        int zeroed = 0;
++        const int looked =
++            opened == BLOCK_MANAGER_READ_DAMAGED ? engine_zeroed_log(path, 1, &zeroed) : TDB_ERR_IO;
++        return looked == TDB_SUCCESS && !zeroed ? TDB_ERR_IO : looked;
++    }
+ 
+     tidesdb_wal_pos_t at = {0};
+     int rc;
+diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index e1d9fb8..557f836 100644
+--- a/src/io/block_manager.h
++++ b/src/io/block_manager.h
+@@ -770,6 +770,28 @@ int block_manager_validate_last_block(block_manager_t *bm,
+  */
+ int block_manager_open_existing(block_manager_t **bm, const char *file_path, int sync_mode);
+ 
++/* what block_manager_empty_if_zeroed found besides the verdicts above: the file reads as zeros from
++ * its first byte to its last, and unless only asked to look it is now an empty one, of a header */
++#define BLOCK_MANAGER_READ_EMPTIED 2
++
++/**
++ * block_manager_empty_if_zeroed
++ * make a file that reads as zeros from its first byte to its last, header included, an empty one of
++ * just a header, and change nothing about any other. a file is created with a plain write of its
++ * header, so a power loss before anything synced it can keep the size a later preallocation put in
++ * the journal and lose the header: such a file held nothing that was ever made durable. a byte
++ * behind the zeros that is not one is something a lost header hides, and a read that fails is not a
++ * zero. a file shorter than a header, or whose header is not all zero, is left for the open to
++ * judge
++ * @param file_path the path of the file
++ * @param look_only nonzero to write nothing and only say what would be done
++ * @return BLOCK_MANAGER_READ_OK when there is nothing to do, BLOCK_MANAGER_READ_EMPTIED when the
++ *         file is all zeros and was made empty (or would be), BLOCK_MANAGER_READ_DAMAGED when its
++ *         header is zeros and a later byte is not, or BLOCK_MANAGER_READ_FAILED with errno set
++ *         when it could not be read or emptied
++ */
++int block_manager_empty_if_zeroed(const char *file_path, int look_only);
++
+ /**
+  * block_manager_find_last_block
+  * finds the last block of a file nothing is appending to, and changes nothing about it. the footer
+diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
+index 9c4d0df..1423008 100644
+--- a/src/io/block_manager_core.c
++++ b/src/io/block_manager_core.c
+@@ -114,6 +114,31 @@ static int read_header(const int fd)
+     return BLOCK_MANAGER_READ_OK;
+ }
+ 
++/* bytes read at a time while looking for one that is not zero */
++#define BM_ZERO_SCAN_STEP (64 * 1024)
++
++/**
++ * bm_reads_zero
++ * whether every byte of a range of a file reads as zero
++ * @param fd the file
++ * @param from the first byte of the range
++ * @param to one past its last
++ * @return 1 when every one does, 0 when one does not, -1 with errno set when a read failed
++ */
++static int bm_reads_zero(const int fd, uint64_t from, const uint64_t to)
++{
++    unsigned char buf[BM_ZERO_SCAN_STEP];
++    while (from < to)
++    {
++        const size_t n = to - from < sizeof(buf) ? (size_t)(to - from) : sizeof(buf);
++        if (bm_read_exact(fd, buf, n, from) != 0) return -1;
++        for (size_t i = 0; i < n; i++)
++            if (buf[i] != 0) return 0;
++        from += n;
++    }
++    return 1;
++}
++
+ /**
+  * get_file_size
+  * get file size using fstat
+@@ -695,6 +720,40 @@ int block_manager_open_existing(block_manager_t **bm, const char *file_path, con
+                                        BLOCK_MANAGER_PREALLOC_CHUNK, 1);
+ }
+ 
++int block_manager_empty_if_zeroed(const char *file_path, const int look_only)
++{
++    if (!file_path)
++    {
++        errno = EINVAL;
++        return BLOCK_MANAGER_READ_FAILED;
++    }
++    const int fd = bm_open_file(file_path, look_only ? O_RDONLY : O_RDWR, BLOCK_MANAGER_FILE_MODE);
++    if (fd == -1) return BLOCK_MANAGER_READ_FAILED;
++
++    int rc = BLOCK_MANAGER_READ_FAILED;
++    uint64_t size = 0;
++    if (get_file_size(fd, &size) == 0)
++    {
++        const int header =
++            size < BLOCK_MANAGER_HEADER_SIZE ? 0 : bm_reads_zero(fd, 0, BLOCK_MANAGER_HEADER_SIZE);
++        const int rest = header == 1 ? bm_reads_zero(fd, BLOCK_MANAGER_HEADER_SIZE, size) : header;
++        if (header == 0)
++            rc = BLOCK_MANAGER_READ_OK;
++        else if (rest == 0)
++            rc = BLOCK_MANAGER_READ_DAMAGED;
++        /* the header first, so that a crash anywhere in this leaves a file of ours or the zeros it
++         * found, and one sync for both the bytes and the size */
++        else if (rest == 1 && (look_only || (write_header(fd) == 0 &&
++                                             ftruncate(fd, (off_t)BLOCK_MANAGER_HEADER_SIZE) == 0 &&
++                                             fdatasync(fd) == 0)))
++            rc = BLOCK_MANAGER_READ_EMPTIED;
++    }
++    const int saved = errno;
++    close(fd);
++    errno = saved;
++    return rc;
++}
++
+ int block_manager_open_pre(block_manager_t **bm, const char *file_path, const int sync_mode,
+                            const uint64_t prealloc_chunk)
+ {
+diff --git a/test/block_manager__tests.c b/test/block_manager__tests.c
+index 950adb9..7d0f6b4 100644
+--- a/test/block_manager__tests.c
++++ b/test/block_manager__tests.c
+@@ -2098,6 +2098,116 @@ void test_block_manager_header_corruption(void)
+     remove("test_hdr_corrupt.db");
+ }
+ 
++#ifndef _WIN32
++/* a file of size bytes that all read as zero, as a power loss leaves one whose header was lost */
++static void zeroed_file(const char *path, const uint64_t size)
++{
++    FILE *f = fopen(path, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fclose(f), 0);
++    ASSERT_EQ(truncate(path, (off_t)size), 0);
++}
++
++/* the size of a file and the bytes at an offset, without the block manager */
++static uint64_t zeroed_peek(const char *path, const uint64_t at, unsigned char *out, const size_t n)
++{
++    FILE *f = fopen(path, "rb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fseek(f, 0, SEEK_END), 0);
++    const long size = ftell(f);
++    ASSERT_TRUE(size >= 0);
++    if (n > 0)
++    {
++        ASSERT_EQ(fseek(f, (long)at, SEEK_SET), 0);
++        ASSERT_EQ(fread(out, 1, n, f), n);
++    }
++    ASSERT_EQ(fclose(f), 0);
++    return (uint64_t)size;
++}
++#endif
++
++/* a file that reads as zeros from its first byte to its last is made an empty one, of just the
++ * header a fresh open writes. a header of zeros with a byte behind it that is not one is damage and
++ * is left as it is, and so is every file whose header is not all zero */
++void test_block_manager_empties_only_a_file_of_zeros(void)
++{
++#ifndef _WIN32
++    const char *path = "test_zeroed.db";
++    const char *fresh = "test_zeroed_fresh.db";
++    (void)remove(path);
++    (void)remove(fresh);
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open(&bm, fresh, BLOCK_MANAGER_SYNC_NONE), 0);
++    ASSERT_EQ(block_manager_close(bm), 0);
++    unsigned char header[BLOCK_MANAGER_HEADER_SIZE], got[BLOCK_MANAGER_HEADER_SIZE];
++    ASSERT_EQ(zeroed_peek(fresh, 0, header, sizeof(header)), BLOCK_MANAGER_HEADER_SIZE);
++
++    /* a header alone, a page and some, and the preallocation of a first append */
++    const uint64_t sizes[] = {BLOCK_MANAGER_HEADER_SIZE, 4096 + 3, 64ull << 20};
++    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
++    {
++        zeroed_file(path, sizes[i]);
++        ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_EMPTIED);
++        ASSERT_EQ(zeroed_peek(path, 0, got, sizeof(got)), BLOCK_MANAGER_HEADER_SIZE);
++        ASSERT_EQ(memcmp(got, header, sizeof(header)), 0);
++        ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_OK);
++        ASSERT_EQ(block_manager_open_existing(&bm, path, BLOCK_MANAGER_SYNC_NONE),
++                  BLOCK_MANAGER_READ_OK);
++        ASSERT_EQ(block_manager_close(bm), 0);
++    }
++
++    /* one byte behind the zeros that is not one, from right after the header to the last */
++    const uint64_t big = 64ull << 20;
++    const uint64_t at[] = {BLOCK_MANAGER_HEADER_SIZE, 4095, 4096, big - 1};
++    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++)
++    {
++        zeroed_file(path, big);
++        FILE *f = fopen(path, "r+b");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fseek(f, (long)at[i], SEEK_SET), 0);
++        ASSERT_EQ(fputc(0x5a, f), 0x5a);
++        ASSERT_EQ(fclose(f), 0);
++        ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_DAMAGED);
++        unsigned char b = 0;
++        ASSERT_EQ(zeroed_peek(path, at[i], &b, 1), big);
++        ASSERT_EQ(b, 0x5a);
++        ASSERT_EQ(zeroed_peek(path, 0, got, sizeof(got)), big);
++        for (size_t k = 0; k < sizeof(got); k++) ASSERT_EQ(got[k], 0);
++    }
++
++    /* a header of ours, one byte of a header that is not zero, and stubs shorter than a header */
++    ASSERT_EQ(block_manager_empty_if_zeroed(fresh, 0), BLOCK_MANAGER_READ_OK);
++    ASSERT_EQ(zeroed_peek(fresh, 0, got, sizeof(got)), BLOCK_MANAGER_HEADER_SIZE);
++    ASSERT_EQ(memcmp(got, header, sizeof(header)), 0);
++    for (size_t k = 0; k < BLOCK_MANAGER_HEADER_SIZE; k++)
++    {
++        zeroed_file(path, 4096);
++        FILE *f = fopen(path, "r+b");
++        ASSERT_TRUE(f != NULL);
++        ASSERT_EQ(fseek(f, (long)k, SEEK_SET), 0);
++        ASSERT_EQ(fputc(1, f), 1);
++        ASSERT_EQ(fclose(f), 0);
++        ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_OK);
++        unsigned char b = 0;
++        ASSERT_EQ(zeroed_peek(path, k, &b, 1), 4096);
++        ASSERT_EQ(b, 1);
++    }
++    for (uint64_t stub = 0; stub < BLOCK_MANAGER_HEADER_SIZE; stub += 4)
++    {
++        zeroed_file(path, stub);
++        ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_OK);
++        ASSERT_EQ(zeroed_peek(path, 0, got, 0), stub);
++    }
++
++    /* a file that is not there is not one of zeros */
++    (void)remove(path);
++    errno = 0;
++    ASSERT_EQ(block_manager_empty_if_zeroed(path, 0), BLOCK_MANAGER_READ_FAILED);
++    ASSERT_EQ(errno, ENOENT);
++    (void)remove(fresh);
++#endif
++}
++
+ void test_block_manager_strict_validation(void)
+ {
+     (void)remove("test_strict.db");
+@@ -3503,6 +3613,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_block_manager_convert_sync_mode, tests_passed);
+     RUN_TEST(test_block_manager_checksum_corruption, tests_passed);
+     RUN_TEST(test_block_manager_header_corruption, tests_passed);
++    RUN_TEST(test_block_manager_empties_only_a_file_of_zeros, tests_passed);
+     RUN_TEST(test_block_manager_strict_validation, tests_passed);
+     RUN_TEST(test_block_manager_validate_zero_size_file, tests_passed);
+     RUN_TEST(test_block_manager_footer_corruption_mid_file, tests_passed);
+diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
+index ea4081e..5ae941b 100644
+--- a/test/crash_recovery__tests.c
++++ b/test/crash_recovery__tests.c
+@@ -1946,6 +1946,206 @@ void test_torn_log_tails_are_still_tolerated(void)
+ #endif
+ }
+ 
++#ifdef __linux__
++/* the preallocation a log's first append makes, and a size small enough to fail each page of */
++#define CR_ZERO_LOG_BIG  (64u << 20)
++#define CR_ZERO_LOG_SCAN (16u * CR_BAD_PAGE)
++
++/* the name of the log by generations after the one named */
++static void cr_log_after(const char *name, const int by, char *out, const size_t cap)
++{
++    const char *dot = strchr(name, '.');
++    ASSERT_TRUE(dot != NULL);
++    const int n = snprintf(out, cap, "%0*llu%s", (int)(dot - name),
++                           strtoull(name, NULL, 10) + (unsigned long long)by, CR_WAL_EXT);
++    ASSERT_TRUE(n > 0 && (size_t)n < cap);
++}
++
++/* a log of size bytes that read as zero, header included */
++static void cr_zero_log(const char *path, const size_t size)
++{
++    FILE *f = fopen(path, "wb");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fclose(f), 0);
++    ASSERT_EQ(truncate(path, (off_t)size), 0);
++}
++
++/* whether a file is still size bytes of zeros, but for one byte at at when at is not negative */
++static int cr_still_zero(const char *path, const size_t size, const long at)
++{
++    size_t got = 0;
++    unsigned char *bytes = cr_read_file(path, &got);
++    int same = got == size;
++    for (size_t i = 0; same && i < got; i++) same = bytes[i] == ((long)i == at ? 0x5a : 0);
++    free(bytes);
++    return same;
++}
++
++/* open the store and find every key of it, with the look for lost names or without */
++static void cr_store_opens_whole(const int refuse_unnamed)
++{
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    cfg.refuse_unnamed_rebuild = refuse_unnamed;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    ASSERT_EQ(cr_store_wrong(db, CR_CF, CR_STORE_PARTS), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++}
++
++/* open the store and expect a refusal; what it left is the caller's to check */
++static void cr_store_refused(const char *what, const int refuse_unnamed)
++{
++    char dir[] = CR_STORE_DIR;
++    tidesdb_config_t cfg = cr_config(dir);
++    cfg.refuse_unnamed_rebuild = refuse_unnamed;
++    tidesdb_t *db = NULL;
++    const int rc = tidesdb_open(&cfg, &db);
++    fprintf(stderr, "%s, look for lost names %d: open %d\n", what, refuse_unnamed, rc);
++    ASSERT_TRUE(rc != TDB_SUCCESS);
++}
++#endif
++
++/* a log is created with a plain write of its header, and nothing syncs it before its first append
++ * preallocates under none or interval, so a power loss can keep that size and lose the page the
++ * header was in: the log reads as zeros from its first byte to its last. it held nothing that was
++ * made durable, so the open goes on, wherever the log sits among the others. a byte behind such a
++ * header that is not zero may be a record, and the open refuses and changes nothing, as it does
++ * when a read fails: a read that fails is not a zero */
++void test_a_log_that_reads_zero_holds_no_records(void)
++{
++#ifdef __linux__
++    cr_file_t files[CR_STORE_FILES];
++    const int n = cr_make_store(files);
++    const int last = cr_find_ext(files, n, CR_WAL_EXT, 1);
++    int data = -1;
++    for (int i = 0; i < n; i++)
++        if (cr_has_ext(files[i].name, CR_WAL_EXT) && (data < 0 || files[i].size > files[data].size))
++            data = i;
++    ASSERT_TRUE(files[data].size > 2 * CR_BAD_PAGE);
++    char name[64], path[512], from[512], to[512];
++    cr_log_after(files[last].name, 1, name, sizeof(name));
++    cr_path(path, sizeof(path), CR_STORE_DIR, name);
++
++    /* nothing but zeros, of a header's size, a page and a first preallocation, above the newest log
++     * and below one with records */
++    const size_t sizes[] = {BLOCK_MANAGER_HEADER_SIZE, CR_BAD_PAGE, CR_ZERO_LOG_BIG};
++    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++)
++        for (int round = 0; round < 4; round++)
++        {
++            const int below = round & 1, refuse = round >> 1;
++            cr_restore_dir(CR_STORE_DIR, files, n);
++            if (below)
++            {
++                cr_log_after(files[last].name, 2, name, sizeof(name));
++                cr_path(from, sizeof(from), CR_STORE_DIR, files[data].name);
++                cr_path(to, sizeof(to), CR_STORE_DIR, name);
++                ASSERT_EQ(rename(from, to), 0);
++            }
++            cr_zero_log(path, sizes[s]);
++            cr_store_opens_whole(refuse);
++            cr_store_opens_whole(refuse);
++        }
++
++    /* a byte that is not zero behind a header of zeros, deep in such a log or as the records of the
++     * log holding the newest keys, with its header or its whole first page lost */
++    const long deep = CR_ZERO_LOG_BIG / 2 + 3;
++    for (int round = 0; round < 8; round++)
++    {
++        const int shape = round & 3, refuse = round >> 2;
++        cr_restore_dir(CR_STORE_DIR, files, n);
++        cr_path(from, sizeof(from), CR_STORE_DIR, files[data].name);
++        if (shape == 3)
++        {
++            /* the damaged log above it, so the log of zeros is the first one met */
++            cr_log_after(files[last].name, 2, name, sizeof(name));
++            cr_path(to, sizeof(to), CR_STORE_DIR, name);
++            ASSERT_EQ(rename(from, to), 0);
++            snprintf(from, sizeof(from), "%s", to);
++        }
++        unsigned char *bytes = malloc(files[data].size);
++        ASSERT_TRUE(bytes != NULL);
++        memcpy(bytes, files[data].bytes, files[data].size);
++        if (shape == 0)
++        {
++            cr_zero_log(path, CR_ZERO_LOG_BIG);
++            FILE *f = fopen(path, "r+b");
++            ASSERT_TRUE(f != NULL);
++            ASSERT_EQ(fseek(f, deep, SEEK_SET), 0);
++            ASSERT_EQ(fputc(0x5a, f), 0x5a);
++            ASSERT_EQ(fclose(f), 0);
++        }
++        else
++        {
++            memset(bytes, 0, shape == 2 ? CR_BAD_PAGE : BLOCK_MANAGER_HEADER_SIZE);
++            cr_write_file(from, bytes, files[data].size);
++        }
++        /* and beside a log that is all zeros, which a refused open leaves as it is too */
++        if (shape == 3) cr_zero_log(path, CR_ZERO_LOG_SCAN);
++        cr_store_refused(shape == 0 ? "a byte deep behind zeros" : "records behind zeros", refuse);
++        if (shape == 0)
++        {
++            ASSERT_TRUE(cr_still_zero(path, CR_ZERO_LOG_BIG, deep));
++            ASSERT_EQ(cr_count_changed(CR_STORE_DIR, files, n), 1); /* the log made above */
++        }
++        else
++        {
++            size_t got = 0;
++            unsigned char *now = cr_read_file(from, &got);
++            ASSERT_EQ(got, files[data].size);
++            ASSERT_EQ(memcmp(now, bytes, got), 0);
++            free(now);
++            /* the log zeroed above, moved as well in the last shape (gone and appeared), and the
++             * log of zeros made beside it */
++            if (shape == 3) ASSERT_TRUE(cr_still_zero(path, CR_ZERO_LOG_SCAN, -1));
++            ASSERT_EQ(cr_count_changed(CR_STORE_DIR, files, n), shape == 3 ? 3 : 1);
++        }
++        free(bytes);
++    }
++
++    /* a read of the zeros that fails, in any page of them, the header's first, or by its place, and
++     * a size that cannot be had: refused with the log as it was, another log of zeros above it too,
++     * and the next open makes them empty */
++    char second[512];
++    cr_log_after(files[last].name, 2, name, sizeof(name));
++    cr_path(second, sizeof(second), CR_STORE_DIR, name);
++    const int pages = (int)(CR_ZERO_LOG_SCAN / CR_BAD_PAGE);
++    for (int round = 0; round < pages + 3; round++)
++    {
++        cr_restore_dir(CR_STORE_DIR, files, n);
++        cr_zero_log(path, CR_ZERO_LOG_SCAN);
++        cr_zero_log(second, CR_ZERO_LOG_SCAN);
++        if (round < pages)
++            cr_fault_page(path, (int64_t)round * CR_BAD_PAGE);
++        else
++            cr_fault_nth(path, round - pages + 1); /* the header's read, then the rest's */
++        if (round == pages + 2)
++        {
++            cr_fault_nth(path, 0);
++            cr_bad_fstat = 1;
++        }
++        char dir[] = CR_STORE_DIR;
++        tidesdb_config_t cfg = cr_config(dir);
++        tidesdb_t *db = NULL;
++        const int rc = tidesdb_open(&cfg, &db);
++        const int tripped = cr_bad_trips > 0;
++        cr_fault_clear();
++        if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        fprintf(stderr, "zeroed log, failed read in round %d: tripped %d, open %d\n", round,
++                tripped, rc);
++        ASSERT_TRUE(tripped);
++        ASSERT_TRUE(rc != TDB_SUCCESS);
++        ASSERT_TRUE(cr_still_zero(path, CR_ZERO_LOG_SCAN, -1));
++        ASSERT_TRUE(cr_still_zero(second, CR_ZERO_LOG_SCAN, -1));
++        ASSERT_EQ(cr_count_changed(CR_STORE_DIR, files, n), 2);
++        cr_store_opens_whole(0);
++    }
++    cr_free_dir(files, n);
++    (void)remove_directory(CR_STORE_DIR);
++    (void)remove_directory(CR_STORE_LOGS);
++#endif
++}
++
+ /* the child half of a round -- run the named phase at the given crash point and never return. an
+  * unknown phase exits non-zero, so a mistyped name fails the round rather than passing quietly by
+  * doing nothing at all */
+@@ -2011,6 +2211,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_failed_reads_while_replaying_a_flushed_log_lose_nothing, tests_passed);
+     RUN_TEST(test_table_with_a_preallocated_tail_is_read_and_left_alone, tests_passed);
+     RUN_TEST(test_torn_log_tails_are_still_tolerated, tests_passed);
++    RUN_TEST(test_a_log_that_reads_zero_holds_no_records, tests_passed);
+     RUN_TEST(test_open_keeps_a_file_it_could_not_stat, tests_passed);
+     RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
+     RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
