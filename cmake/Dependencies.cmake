@@ -187,7 +187,11 @@ set(TIDESDB_PATCHES
   # follows the log's mode and is synced first wherever a reference to it becomes durable (the interval tick,
   # an explicit sync, a checkpoint, a flush's log sync, a flush or merge install); replay ends a log at a record whose value a
   # power loss kept off the device instead of serving a key that fails every read
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-interval-vlog-sync.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-interval-vlog-sync.patch"
+  # the fixes of the final review of the branch. a new value log segment's header (and its directory entry) is
+  # synced before the segment grows when the value log is not O_DSYNC, and a segment of zeros, which a power loss
+  # left of one before, opens as an empty one instead of refusing the start
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
