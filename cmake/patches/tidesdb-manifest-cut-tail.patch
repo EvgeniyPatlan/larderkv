@@ -53,11 +53,60 @@ index 4207391..74cc5b4 100644
      return rc;
  }
  
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index c614494..a366663 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -94,6 +94,8 @@ static flush_ctx_t engine_flush_ctx(tidesdb_t *db, cf_t *const *cfs, int n_cfs)
+                          .next_sstable_id = &db->next_sstable_id,
+                          .fdm = &db->fdm,
+                          .sync_mode = engine_durable_sync_mode(db->config.memtable_sync_mode),
++                         /* full writes the log through, and none promises nothing */
++                         .sync_log = db->config.memtable_sync_mode == TDB_SYNC_INTERVAL,
+                          .value_threshold = db->config.value_separation_threshold,
+                          /* the same floor a merge retains against. a memtable holds a version chain
+                           * per key, so this is what decides how much of it reaches L1 -- read once
 diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
-index da3b64a..ec55138 100644
+index da3b64a..1514b91 100644
 --- a/src/engine/engine_recovery.c
 +++ b/src/engine/engine_recovery.c
-@@ -833,6 +833,10 @@ static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out);
+@@ -608,7 +608,7 @@ static int engine_readopt_unnamed(tidesdb_t *db, engine_klog_t *klogs, const int
+     for (int i = 0; i < n; i++)
+     {
+         engine_klog_t *k = &klogs[i];
+-        if (!k->ours || k->cf_id != cf_id) continue;
++        if (!k->ours || k->aside || k->cf_id != cf_id) continue;
+ 
+         /* the blocks that did read say where this one sits, and naming it twice would have every
+          * merge of it refused */
+@@ -652,6 +652,26 @@ static int engine_readopt_unnamed(tidesdb_t *db, engine_klog_t *klogs, const int
+     return adopted;
+ }
+ 
++/* mark to be set aside every key log whose table the blocks that did read took out and did not name
++ * again. a merge's inputs are unlinked once their last reader lets go, which can be after the
++ * commit that removed them, and an input adopted beside an output that dropped its delete brings
++ * the deleted key back */
++static void engine_aside_removed(const tidesdb_t *db, engine_klog_t *klogs, const int n)
++{
++    for (int i = 0; i < n; i++)
++    {
++        engine_klog_t *k = &klogs[i];
++        if (!k->ours || !tidesdb_manifest_replayed_remove(db->manifest, k->cf_id, k->id) ||
++            tidesdb_manifest_find_level_by_id(db->manifest, k->cf_id, k->id) > 0)
++            continue;
++        TDB_DEBUG_LOG(TDB_LOG_WARN,
++                      "rebuild does not adopt %s, the manifest took it out and its reader had not "
++                      "let it go",
++                      k->name);
++        k->aside = 1;
++    }
++}
++
+ /* whether the key ranges two tables record meet. one holding only intervals has no key to hide */
+ static int engine_ranges_meet(const sstable_t *a, const sstable_t *b)
+ {
+@@ -833,6 +853,10 @@ static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out);
  /* add a family to the mentions, or what this mention says of it */
  static int engine_add_mention(engine_mentions_t *out, const uint64_t cf_id, const int writes);
  
@@ -68,7 +117,15 @@ index da3b64a..ec55138 100644
  /* rename a key log so that nothing takes it for a table. a name set aside before is not taken over,
   * since what it holds may be the last copy of something too. returns TDB_SUCCESS or TDB_ERR_IO */
  static int engine_set_aside(const tidesdb_t *db, const engine_klog_t *k)
-@@ -1113,6 +1117,204 @@ static int engine_logs_reach(tidesdb_t *db, const uint64_t from)
+@@ -928,6 +952,7 @@ static int engine_rebuild_from_sstables(tidesdb_t *db, uint64_t *out_max_id)
+     int aside_before = 0;
+     const int n_klogs = engine_list_klogs(db->db_path, &klogs, &aside_before);
+     int rc = n_klogs < 0 ? n_klogs : engine_log_mentions(db, &logs);
++    engine_aside_removed(db, klogs, n_klogs);
+ 
+     const int dropped = rc == TDB_SUCCESS ? engine_drop_absent_entries(db) : 0;
+     if (dropped < 0) rc = TDB_ERR_MEMORY;
+@@ -1113,6 +1138,214 @@ static int engine_logs_reach(tidesdb_t *db, const uint64_t from)
      return rc == TDB_SUCCESS ? found : rc;
  }
  
@@ -122,8 +179,10 @@ index da3b64a..ec55138 100644
 +    {
 +        const engine_klog_t *k = &klogs[i];
 +        uint64_t seq = 0;
++        /* one the manifest took out is no lost commit, whatever it holds */
 +        if (!k->ours || !engine_cf_is_named(manifest, k->cf_id) ||
-+            tidesdb_manifest_find_level_by_id(manifest, k->cf_id, k->id) > 0)
++            tidesdb_manifest_find_level_by_id(manifest, k->cf_id, k->id) > 0 ||
++            tidesdb_manifest_replayed_remove(manifest, k->cf_id, k->id))
 +            continue;
 +        const int rc = engine_klog_newest_seq(db, k->cf_id, k->id, &seq);
 +        if (rc == TDB_SUCCESS)
@@ -217,8 +276,13 @@ index da3b64a..ec55138 100644
 +        return 1;
 +    }
 +    /* with no syncing a kill takes the last writes of the log with it, so a flush it cut short has
-+     * a table no log accounts for */
-+    if (!newest || db->config.memtable_sync_mode == TDB_SYNC_NONE) return 0;
++     * a table no log accounts for. it never leaves a last block framed whole that will not read */
++    if (!newest ||
++        (db->config.memtable_sync_mode == TDB_SYNC_NONE && !tidesdb_manifest_tail_framed(manifest)))
++        return 0;
++    /* a flush's commit records the newest sequence it named, which a merge that later dropped that
++     * record does not take back */
++    if (newest->seq <= atomic_load_explicit(&manifest->sequence, memory_order_acquire)) return 0;
 +    const int reach = engine_named_reach(db, manifest, UINT64_MAX, newest->seq, 0);
 +    if (reach != 0) return reach < 0 ? reach : 0;
 +    if (!quiet)
@@ -240,9 +304,12 @@ index da3b64a..ec55138 100644
 + * table the catalogue does not name is accounted for when a log still to be replayed holds a record
 + * at or below its newest sequence: a flush that a crash cut short left its log, which holds the
 + * oldest of what it wrote. one that is not shows a lost commit when
-+ * - it is newer than every table the catalogue names that is there: a merge a crash cut short has
-+ *   its inputs, which are named and as new, and a clone copies tables that are named. not under
-+ *   sync none, whose log a kill leaves short of what was flushed from it
++ * - it is newer than every table the catalogue names that is there, and than the sequence the
++ *   catalogue last recorded, which every flush commit raises to the newest it names (a merge can
++ *   drop that record, and a copy a failed flush left is no newer): a merge a crash cut short has
++ *   its inputs, which are named and as new, and a clone copies tables that are named. under sync
++ *   none, whose log a kill leaves short of what was flushed from it, only when the last block is
++ *   framed whole and would not read, which no kill leaves
 + * - a table the catalogue names of its family, with a smaller id, is gone, and none that is there
 + *   has the same newest sequence: what a merge wrote. one a crash cut short wrote the newest
 + *   record of one of its inputs, which are there
@@ -273,7 +340,7 @@ index da3b64a..ec55138 100644
  /* the families whose names are lost. a manifest that recovery rebuilds over names what is left of
   * it. any other may still end early, at a block or in a torn one, and then it never handed out the
   * ids of the families past its end. nothing is written to a family, and no table of it made, before
-@@ -1121,8 +1323,12 @@ static int engine_logs_reach(tidesdb_t *db, const uint64_t from)
+@@ -1121,8 +1354,12 @@ static int engine_logs_reach(tidesdb_t *db, const uint64_t from)
   * or a merge */
  static int engine_find_lost(tidesdb_t *db, tidesdb_manifest_t *manifest, engine_mentions_t *lost)
  {
@@ -288,7 +355,7 @@ index da3b64a..ec55138 100644
      const uint64_t from =
          rebuilds ? 0 : atomic_load_explicit(&manifest->next_cf_id, memory_order_acquire);
  
-@@ -1213,6 +1419,14 @@ int engine_recover_cfs(tidesdb_t *db)
+@@ -1213,6 +1450,14 @@ int engine_recover_cfs(tidesdb_t *db)
          }
      }
  
@@ -303,7 +370,7 @@ index da3b64a..ec55138 100644
      /* a manifest that would not read, or only up to damage, does not describe every table, so the
       * files on disk complete it. done before the registry is read so the adopted entries are simply
       * part of it */
-@@ -1521,6 +1735,7 @@ static int engine_wal_mentions(tidesdb_t *db, const uint64_t *ids, const int n_i
+@@ -1521,6 +1766,7 @@ static int engine_wal_mentions(tidesdb_t *db, const uint64_t *ids, const int n_i
   * @param aborted the commits the logs cancel. one can come after what it cancels, in a later log
   * @param collect whether the cancelled commits met join them, or all are known
   * @param stage the prepares seen and how they were decided
@@ -311,7 +378,7 @@ index da3b64a..ec55138 100644
   */
  typedef struct
  {
-@@ -1528,6 +1743,7 @@ typedef struct
+@@ -1528,6 +1774,7 @@ typedef struct
      tidesdb_l0_aborted_set_t aborted;
      int collect;
      tdb_prepare_stage_t *stage;
@@ -319,7 +386,7 @@ index da3b64a..ec55138 100644
  } engine_log_scan_t;
  
  /* add a family to the mentions, or what this mention says of it. an id past what a database hands
-@@ -1589,6 +1805,8 @@ static int engine_record_mentions(const block_manager_block_t *block, const uint
+@@ -1589,6 +1836,8 @@ static int engine_record_mentions(const block_manager_block_t *block, const uint
              break;
          }
          const int cancelled = batch && engine_seq_aborted(&scan->aborted, e.seq);
@@ -328,7 +395,7 @@ index da3b64a..ec55138 100644
          rc = engine_add_mention(scan->out, e.cf_index, lands && !cancelled);
          if (rc != TDB_SUCCESS || batch) continue;
          if (n == cap)
-@@ -1717,6 +1935,22 @@ static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out)
+@@ -1717,6 +1966,22 @@ static int engine_log_mentions_roughly(tidesdb_t *db, engine_mentions_t *out)
      return rc;
  }
  
@@ -351,11 +418,403 @@ index da3b64a..ec55138 100644
  /* the index of the first record sharing cfs[i]'s name, i itself when it is the first */
  static int engine_first_of_name(const tidesdb_manifest_cf_t *cfs, const int i)
  {
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 3c8a20e..ed79d94 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -510,6 +510,15 @@ static int flush_commit_and_install(const flush_ctx_t *fx, const tidesdb_memtabl
+         return TDB_ERR_IO;
+     }
+ 
++    /* the commit records the newest sequence a table it names holds. a merge may drop that record
++     * later, and the manifest still says it was committed, so an open does not take a copy of the
++     * table a failed flush left for one whose commit it lost */
++    uint64_t newest = 0;
++    for (int i = 0; i < n_out; i++)
++        if (outputs[i].sst && outputs[i].sst->newest_seq > newest)
++            newest = outputs[i].sst->newest_seq;
++    tidesdb_manifest_update_sequence(fx->manifest, newest);
++
+     if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+     {
+         /* a commit that fails drops the records it was carrying but keeps the live set it already
+@@ -685,6 +694,18 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
+     tdb_epoch_wait_drained(&immutable->writers);
+     flush_wait_decided(fx, immutable);
+ 
++    /* the log is made durable before any table built from it can be, so that a table a power loss
++     * leaves without its commit has the log beside it that accounts for it. otherwise the log's
++     * last interval can be lost while the table is not, and the open takes that table for a commit
++     * the manifest lost */
++    block_manager_t *wal = atomic_load_explicit(&immutable->wal, memory_order_acquire);
++    if (fx->sync_log && wal && flush_holds_records(immutable) &&
++        block_manager_escalate_fsync(wal) != 0)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "could not sync the log %s before its flush", wal->file_path);
++        return TDB_ERR_IO;
++    }
++
+     /* while the last commit is owed, its own is tried before anything is built. a table the
+      * manifest then refuses may be named in what a torn write left, so it cannot be deleted, and
+      * each retry would leave one more */
+diff --git a/src/flush/flush.h b/src/flush/flush.h
+index 0093f5b..8094044 100644
+--- a/src/flush/flush.h
++++ b/src/flush/flush.h
+@@ -36,6 +36,8 @@
+  * @param fdm the db-global descriptor budget, for releasing a flushed immutable's WAL descriptor,
+  * or NULL when the immutables carry no WAL
+  * @param sync_mode the block-manager sync mode driving the klog and manifest durability barriers
++ * @param sync_log non-zero to sync an immutable's log before its tables are built, which sync
++ *                 interval needs and full, which writes the log through, does not
+  * @param value_threshold the database's value separation size, which a family that keeps its values
+  *                        inline raises out of reach rather than switching off -- see
+  *                        cf_config_value_threshold, which resolves the two
+@@ -73,6 +75,7 @@ typedef struct
+     _Atomic(uint64_t) *next_sstable_id;
+     fd_manager_t *fdm;
+     int sync_mode;
++    int sync_log;
+     size_t value_threshold;
+     uint64_t gc_floor;
+     void (*on_flush)(void *ctx, uint64_t cf_id);
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index 6ef6105..bd23cff 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -118,6 +118,16 @@ typedef struct
+     uint16_t config_blob_len;
+ } tidesdb_manifest_cf_t;
+ 
++/* a table the replayed log took out
++ * @param cf_id its family
++ * @param id its id
++ */
++typedef struct
++{
++    uint64_t cf_id;
++    uint64_t id;
++} tidesdb_manifest_removed_t;
++
+ /**
+  * tidesdb_manifest_t
+  * in-memory representation of the db-level manifest
+@@ -168,6 +178,11 @@ typedef struct
+  * one. what a drop before the last snapshot left is not in it
+  * @param num_dropped how many
+  * @param dropped_capacity how many dropped has room for
++ * @param removed the tables the replayed log took out and did not name again, for a rebuild that
++ * meets one still on disk: an input is unlinked once its last reader lets go, which can be after
++ * the commit that removed it. what a removal before the last snapshot left is not in it
++ * @param num_removed how many
++ * @param removed_capacity how many removed has room for
+  * @param lock reader-writer lock for thread safety. writer-preferring, because the readers are the
+  * engine's own background work -- a compaction asks it the level of every input file of every
+  * merge -- and under sustained flush a plain rwlock never lets a writer in at all. a column family
+@@ -206,6 +221,9 @@ typedef struct
+     uint64_t *dropped;
+     int num_dropped;
+     int dropped_capacity;
++    tidesdb_manifest_removed_t *removed;
++    int num_removed;
++    int removed_capacity;
+     tdb_wprwlock_t lock;
+     _Atomic(int) active_ops;
+     tdb_wait_stat_t commit_wait;
+@@ -310,6 +328,18 @@ int tidesdb_manifest_is_blank(const tidesdb_manifest_t *manifest);
+  */
+ int tidesdb_manifest_tail_framed(const tidesdb_manifest_t *manifest);
+ 
++/**
++ * tidesdb_manifest_replayed_remove
++ * whether the replayed log took a table out and did not name it again after. it answers no for one
++ * removed before the log's last snapshot, which names only the live ones
++ * @param manifest the manifest
++ * @param cf_id the table's family
++ * @param id the table
++ * @return 1 when its removal was replayed, 0 otherwise
++ */
++int tidesdb_manifest_replayed_remove(const tidesdb_manifest_t *manifest, uint64_t cf_id,
++                                     uint64_t id);
++
+ /**
+  * tidesdb_manifest_replayed_drop
+  * whether the replayed log records that a family was dropped. it answers no for one dropped before
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index 2f6fb39..6b6f51a 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -461,6 +461,9 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     manifest->dropped = NULL;
+     manifest->num_dropped = 0;
+     manifest->dropped_capacity = 0;
++    manifest->removed = NULL;
++    manifest->num_removed = 0;
++    manifest->removed_capacity = 0;
+     atomic_init(&manifest->active_ops, 0);
+     /* the struct is malloc'd, so every field is set here or holds what the allocator left */
+     tdb_wait_init(&manifest->commit_wait);
+@@ -642,6 +645,14 @@ int tidesdb_manifest_tail_framed(const tidesdb_manifest_t *manifest)
+     return manifest ? manifest->tail_framed : 0;
+ }
+ 
++int tidesdb_manifest_replayed_remove(const tidesdb_manifest_t *manifest, const uint64_t cf_id,
++                                     const uint64_t id)
++{
++    for (int i = 0; manifest && i < manifest->num_removed; i++)
++        if (manifest->removed[i].cf_id == cf_id && manifest->removed[i].id == id) return 1;
++    return 0;
++}
++
+ int tidesdb_manifest_replayed_drop(const tidesdb_manifest_t *manifest, const uint64_t cf_id)
+ {
+     for (int i = 0; manifest && i < manifest->num_dropped; i++)
+@@ -854,6 +865,7 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
+     tdb_wprwlock_destroy(&manifest->lock);
+     free(manifest->pending);
+     free(manifest->dropped);
++    free(manifest->removed);
+     free(manifest->cfs);
+     free(manifest->entries);
+     free(manifest->index);
+diff --git a/src/manifest/manifest_record.c b/src/manifest/manifest_record.c
+index 3cf2862..0e8a362 100644
+--- a/src/manifest/manifest_record.c
++++ b/src/manifest/manifest_record.c
+@@ -195,6 +195,39 @@ static int manifest_note_dropped(tidesdb_manifest_t *manifest, const uint64_t cf
+     return 0;
+ }
+ 
++/**
++ * manifest_note_removed
++ * remember that the replayed log took a table out, or forget it when the log names it again
++ * @param manifest the set being rebuilt
++ * @param cf_id the table's family
++ * @param id the table
++ * @param removed non-zero for a removal, zero for an add
++ * @return 0 on success, -1 when there was no memory
++ */
++static int manifest_note_removed(tidesdb_manifest_t *manifest, const uint64_t cf_id,
++                                 const uint64_t id, const int removed)
++{
++    for (int i = 0; i < manifest->num_removed; i++)
++    {
++        if (manifest->removed[i].cf_id != cf_id || manifest->removed[i].id != id) continue;
++        if (!removed) manifest->removed[i] = manifest->removed[--manifest->num_removed];
++        return 0;
++    }
++    if (!removed) return 0;
++    if (manifest->num_removed == manifest->removed_capacity)
++    {
++        const int capacity =
++            manifest->removed_capacity ? manifest->removed_capacity * 2 : MANIFEST_INITIAL_CAPACITY;
++        tidesdb_manifest_removed_t *grown =
++            realloc(manifest->removed, (size_t)capacity * sizeof(*grown));
++        if (!grown) return -1;
++        manifest->removed = grown;
++        manifest->removed_capacity = capacity;
++    }
++    manifest->removed[manifest->num_removed++] = (tidesdb_manifest_removed_t){cf_id, id};
++    return 0;
++}
++
+ /**
+  * manifest_apply_cf_record
+  * apply one column-family record -- an add, a drop, or the family id high-water
+@@ -281,7 +314,8 @@ static int manifest_apply_sstable_record(tidesdb_manifest_t *manifest, const uin
+             const int partition = (int)manifest_get_u32(data + off + 37);
+             const int birth_level = (int)manifest_get_u32(data + off + 41);
+             if (tidesdb_manifest_add_sstable_unlocked(manifest, cf_id, level, id, ne, sz, partition,
+-                                                      birth_level) != 0)
++                                                      birth_level) != 0 ||
++                manifest_note_removed(manifest, cf_id, id, 0) != 0)
+                 return MANIFEST_APPLY_NO_MEMORY;
+             *out_next = off + MANIFEST_REC_ADD_P_SIZE;
+             return 0;
+@@ -312,6 +346,7 @@ static int manifest_apply_sstable_record(tidesdb_manifest_t *manifest, const uin
+             /* the result says whether the entry was there, not whether anything went wrong; a
+              * replayed remove for something already absent reaches the same set either way */
+             (void)manifest_remove_entry_unlocked(manifest, cf_id, level, id);
++            if (manifest_note_removed(manifest, cf_id, id, 1) != 0) return MANIFEST_APPLY_NO_MEMORY;
+             *out_next = off + MANIFEST_REC_REMOVE_SIZE;
+             return 0;
+         }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index a3e08b0..0e1b809 100644
+index a3e08b0..9c9a260 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -13513,6 +13513,249 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
+@@ -3754,14 +3754,16 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+ 
+ /* a crash that cut the last append short is recovered without a rebuild, which would rename the
+  * family, and stays recovered once the database has gone on committing: the tables named before the
+- * tail and the ones flushed after it are all there at the open after that */
++ * tail and the ones flushed after it are all there at the open after that. a whole last block under
++ * a checksum that does not hold is no crash's: the commit it held returned, the log of its flush is
++ * gone, and its table, the only copy of its key, is kept as well */
+ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+ {
+     char db_path[] = ENGINE_TEST_DB_DIR;
+-    const int survivors = ENGINE_TEST_DAMAGE_TABLES - 1;
+     /* one byte short, half gone, and a whole last block under a checksum that does not hold */
+     for (int tail = 0; tail < 3; tail++)
+     {
++        const int survivors = ENGINE_TEST_DAMAGE_TABLES - (tail < 2);
+         engine_manifest_image_t image;
+         engine_make_flushed_database(db_path, &image);
+         /* the log as it stood when the last flush committed, before the block the close added */
+@@ -3785,7 +3787,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+         {
+             engine_require_keys(db_path, "kv", 0, survivors);
+             engine_require_keys(db_path, "kv", ENGINE_TEST_DAMAGE_LATE_KEY, 1);
+-            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
++            /* four tables are enough for a merge */
++            if (tail < 2) ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
+         }
+     }
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+@@ -4584,6 +4587,54 @@ static int engine_takes_failure(_Atomic(int) *left)
+     return 1;
+ }
+ 
++/* set to have the next write to the manifest kill the process, as a power loss between a flush's
++ * table and its commit would end it */
++static _Atomic(int) engine_kill_at_manifest_write = 0;
++
++/* the size each log had when it was last synced, kept in memory a killed child shares with the
++ * test, so the test can cut every log back to what a power loss would have left of it */
++#define ENGINE_TEST_SYNCED_LOGS 16
++typedef struct
++{
++    char name[64];
++    off_t size;
++} engine_synced_log_t;
++static engine_synced_log_t *engine_synced_logs = NULL;
++
++static void engine_note_log_sync(const int fd)
++{
++    if (!engine_synced_logs) return;
++    char link[64], target[ENGINE_TEST_PATH_MAX];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return;
++    target[n] = '\0';
++    const char *ext = strrchr(target, '.');
++    const char *base = strrchr(target, '/');
++    struct stat st;
++    if (!ext || strcmp(ext, TDB_WAL_EXT) != 0 || !base || fstat(fd, &st) != 0) return;
++    for (int i = 0; i < ENGINE_TEST_SYNCED_LOGS; i++)
++        if (engine_synced_logs[i].name[0] == '\0' ||
++            strcmp(engine_synced_logs[i].name, base + 1) == 0)
++        {
++            snprintf(engine_synced_logs[i].name, sizeof(engine_synced_logs[i].name), "%s",
++                     base + 1);
++            engine_synced_logs[i].size = st.st_size;
++            return;
++        }
++}
++
++static void engine_kill_at_manifest(const int fd)
++{
++    if (!atomic_load(&engine_kill_at_manifest_write)) return;
++    char link[64], target[ENGINE_TEST_PATH_MAX];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return;
++    target[n] = '\0';
++    if (strstr(target, "MANIFEST")) (void)kill(getpid(), SIGKILL);
++}
++
+ static int engine_refuses_commit(const int fd)
+ {
+     if (atomic_load(&engine_failing_commits) <= 0) return 0;
+@@ -4765,12 +4816,14 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+         errno = EIO;
+         return -1;
+     }
++    engine_kill_at_manifest(fd);
+     if (engine_refuses_commit(fd)) return -1;
+     return (ssize_t)syscall(SYS_pwrite64, fd, buf, count, offset);
+ }
+ 
+ ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
+ {
++    engine_kill_at_manifest(fd);
+     if (engine_refuses_commit(fd)) return -1;
+     return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
+ }
+@@ -4797,7 +4850,9 @@ int fdatasync(int fd)
+ {
+     engine_mutation();
+     engine_note_sync(fd);
+-    return (int)syscall(SYS_fdatasync, fd);
++    const int rc = (int)syscall(SYS_fdatasync, fd);
++    if (rc == 0) engine_note_log_sync(fd);
++    return rc;
+ }
+ 
+ /* listings to fail: every opendir while the first is set, and every readdir once the second has
+@@ -4943,6 +4998,7 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
+ }
+ 
+ #define ENGINE_TEST_REBUILD_TTL 2 /* seconds a value outlives its merge by */
++#define ENGINE_TEST_ORPHAN_MERGE_ID 900 /* a table id past every one this database handed out */
+ #define ENGINE_TEST_REBUILD_LAPSED                                \
+     4000000 /* microseconds, past the ttl and a tick of the clock \
+              */
+@@ -4977,6 +5033,9 @@ void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
+     engine_put_flushed(db, cf, "b", "late");
+     engine_put_flushed(db, cf, "c", "later");
+     ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    /* under an id the replayed blocks never took out, as an input removed before the manifest's
++     * last snapshot is: one they took out is set aside, not adopted */
++    engine_klog_path(path, sizeof(path), ENGINE_TEST_ORPHAN_MERGE_ID, "");
+     ASSERT_EQ(rename(aside, path), 0);
+     engine_damage_manifest_block(damaged);
+     usleep(ENGINE_TEST_REBUILD_LAPSED);
+@@ -6500,18 +6559,28 @@ void test_engine_a_rebuild_counts_a_restated_tables_range_deletes(void)
+     ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) >= ENGINE_TEST_CLOCK_RANGE_DELETES);
+     const uint64_t newest = (uint64_t)WEXITSTATUS(status);
+ 
++    /* the catalogue written again with no clock in it, as one a flush of an older build committed
++     * holds: a flush now records the newest sequence it names */
++    tidesdb_manifest_t *was = tidesdb_manifest_open(ENGINE_TEST_MANIFEST_PATH);
++    ASSERT_TRUE(was != NULL);
++    ASSERT_EQ(was->num_entries, 2);
++    ASSERT_EQ(remove(ENGINE_TEST_MANIFEST_PATH), 0);
+     tidesdb_manifest_t *m = tidesdb_manifest_open(ENGINE_TEST_MANIFEST_PATH);
+     ASSERT_TRUE(m != NULL);
+-    ASSERT_TRUE(atomic_load(&m->sequence) < newest);
+-    ASSERT_EQ(m->num_entries, 2);
++    for (int i = 0; i < was->num_cfs; i++)
++        ASSERT_EQ(tidesdb_manifest_add_cf(m, was->cfs[i].id, was->cfs[i].name,
++                                          was->cfs[i].config_blob, was->cfs[i].config_blob_len),
++                  0);
+     for (int i = 0; i < 2; i++)
+     {
+-        const tidesdb_manifest_entry_t e = m->entries[0];
+-        ASSERT_EQ(tidesdb_manifest_remove_sstable(m, e.column_family_id, e.level, e.id), 0);
++        const tidesdb_manifest_entry_t e = was->entries[i];
+         ASSERT_EQ(tidesdb_manifest_add_sstable(m, e.column_family_id, e.level, e.id, e.num_entries,
+                                                e.size_bytes + 1, e.partition),
+                   0);
+     }
++    tidesdb_manifest_update_next_cf_id(m, atomic_load(&was->next_cf_id));
++    tidesdb_manifest_close(was);
++    ASSERT_TRUE(atomic_load(&m->sequence) < newest);
+     ASSERT_EQ(tidesdb_manifest_commit(m, ENGINE_TEST_MANIFEST_PATH, 0), 0);
+     for (int i = 0; i < 2; i++)
+     {
+@@ -6576,6 +6645,9 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
+     engine_put_flushed(db, cf, "c", "late");
+     engine_put_flushed(db, cf, "d", "later");
+     ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    /* under an id the replayed blocks never took out, as an input removed before the manifest's
++     * last snapshot is: one they took out is set aside, not adopted */
++    engine_klog_path(path, sizeof(path), ENGINE_TEST_ORPHAN_MERGE_ID, "");
+     ASSERT_EQ(rename(aside, path), 0);
+     engine_damage_manifest_block(damaged);
+ 
+@@ -13513,6 +13585,688 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
  #endif
  }
  
@@ -557,8 +1016,108 @@ index a3e08b0..0e1b809 100644
 +#endif
 +
 +#ifdef __linux__
-+#define ENGINE_TEST_ORPHAN_MERGE_ID 900 /* a table id past every one this database handed out */
 +
++/* the last whole block of a manifest with one byte of it flipped: after a flush, after a merge, and
++ * after a merge that deleted everything it read and wrote nothing. nothing comes after the block,
++ * so it reads as a torn append, but it is framed and the commit it held returned: the log of the
++ * flush is gone, and the inputs of the merge unlinked. the tables of the first two are kept. the
++ * third left nothing to tell its inputs from tables moved away, so its open is refused as before,
++ * and changes nothing */
++#define ENGINE_TEST_FLIP_KINDS 3
++
++static void engine_make_flipped_database(char *db_path, const int kind)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    fflush(NULL);
++    const pid_t pid = fork();
++    ASSERT_TRUE(pid >= 0);
++    if (pid == 0)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_column_family_t *cf = NULL;
++        if (kind < 2)
++        {
++            engine_open_for_rebuild(db_path, &db, &cf);
++            engine_put_flushed(db, cf, "a", "first");
++            engine_put_flushed(db, cf, "b", "second");
++        }
++        else
++        {
++            engine_open_with_cf(db_path, &db, &cf);
++            engine_put_flushed(db, cf, "a", "first");
++            engine_put_flushed(db, cf, "a", NULL);
++        }
++        if (kind > 0) engine_merge_family(db, cf);
++        /* the merge wrote nothing, so no table is left for anything but the manifest to name */
++        if (kind == 2) ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 0);
++        _exit(0);
++    }
++    int status = 0;
++    ASSERT_EQ(waitpid(pid, &status, 0), pid);
++    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++    engine_manifest_image_t image;
++    engine_manifest_read(&image);
++    image.bytes[image.at[image.blocks - 1] + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^= ENGINE_TEST_MASK;
++    engine_manifest_write(image.bytes, image.len);
++}
++
++/* how many of the keys a flipped database holds do not read back as written */
++static int engine_flipped_keys_wrong(tidesdb_t *db)
++{
++    const char *keys[] = {"a", "b", "base00000"};
++    const char *vals[] = {"first", "second", "base00000"};
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    if (!cf) return 1;
++    int wrong = 0;
++    for (int i = 0; i < 3; i++)
++    {
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *value = NULL;
++        size_t size = 0;
++        const int got =
++            tidesdb_txn_get(t, cf, (const uint8_t *)keys[i], strlen(keys[i]), &value, &size);
++        wrong += got != TDB_SUCCESS || size != strlen(vals[i]) || memcmp(value, vals[i], size) != 0;
++        free(value);
++        tidesdb_txn_free(t);
++    }
++    return wrong;
++}
++
++void test_engine_a_flipped_last_block_keeps_what_it_named(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    int bad = 0;
++    for (int kind = 0; kind < ENGINE_TEST_FLIP_KINDS; kind++)
++    {
++        engine_make_flipped_database(db_path, kind);
++        if (kind == 2)
++        {
++            engine_require_refused(db_path, TDB_ERR_IO, NULL, "a merge to nothing");
++            continue;
++        }
++        for (int open = 0; open < 2; open++)
++        {
++            engine_refuse_unnamed = 1;
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            const int rc = tidesdb_open(&cfg, &db);
++            engine_refuse_unnamed = 0;
++            const int wrong = rc == TDB_SUCCESS ? engine_flipped_keys_wrong(db) : -1;
++            if (rc == TDB_SUCCESS) ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            if (wrong != 0)
++            {
++                fprintf(stderr, "kind %d, open %d: rc=%d, %d keys wrong\n", kind, open, rc, wrong);
++                bad++;
++            }
++        }
++    }
++    ASSERT_EQ(bad, 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
++#ifdef __linux__
 +/* a table the manifest names that is gone, beside what a merge a crash cut short leaves, is no
 + * commit the manifest lost: that output wrote the newest record of an input that is still there.
 + * the open is refused, as for any missing table, and changes nothing, rather than rebuilt without
@@ -602,17 +1161,362 @@ index a3e08b0..0e1b809 100644
 +}
 +#endif
 +
++#ifdef __linux__
++/* what a crash leaves of a clone or of a failed flush whose retry landed is a copy of a table the
++ * manifest names: as new as that table and no newer. under every syncing mode the open sweeps it as
++ * before, rebuilding nothing, and a clone it cut short stays an empty family */
++void test_engine_copies_of_named_tables_are_no_lost_commit(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL};
++    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = modes[m];
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_put_flushed(db, cf, "a", "first");
++        engine_put_flushed(db, cf, "b", "second");
++        /* the family a clone creates before it copies anything */
++        ASSERT_EQ(tidesdb_create_column_family(db, "copy", &cc), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++        ASSERT_EQ(engine_klog_ids(ids), 2);
++
++        /* every table copied under the clone's family, and the newest once more under its own, as
++         * a failed flush leaves the table its retry built again */
++        char path[ENGINE_TEST_PATH_MAX], copy[ENGINE_TEST_PATH_MAX];
++        const uint64_t newest = ids[0] > ids[1] ? ids[0] : ids[1];
++        for (int i = 0; i < 2; i++)
++        {
++            engine_klog_path(path, sizeof(path), ids[i], "");
++            snprintf(copy, sizeof(copy), "%s%s%012d.%012d.klog", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                     1, ENGINE_TEST_ORPHAN_MERGE_ID + i);
++            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++        }
++        engine_klog_path(path, sizeof(path), newest, "");
++        engine_klog_path(copy, sizeof(copy), ENGINE_TEST_ORPHAN_MERGE_ID, "");
++        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++
++        cfg.refuse_unnamed_rebuild = 1;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_manifest_self_healed(db->manifest), 0);
++        engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "a", "first");
++        engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "b", "second");
++        engine_assert_committed(db, tidesdb_get_column_family(db, "copy"), "a", NULL);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 2);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
++#ifdef __linux__
++/* what a crash between a flush's table and its commit leaves: the table no manifest names, and the
++ * log it was flushed from, which holds its keys. the open sweeps the table and replays the log,
++ * under every syncing mode, rebuilding nothing */
++void test_engine_a_flush_cut_short_before_its_commit_heals_nothing(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL};
++    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        (void)remove_directory(ENGINE_TEST_CUT_WHOLE_DIR);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        if (pid == 0)
++        {
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            cfg.memtable_sync_mode = modes[m];
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            engine_put_flushed(db, cf, "a", "first");
++            engine_put_value(db, cf, "b", "second");
++            ASSERT_EQ(tidesdb_sync_wal(db), TDB_SUCCESS);
++            /* the directory as it stood before the flush of b, its log included */
++            engine_copy_database(ENGINE_TEST_DB_DIR, ENGINE_TEST_CUT_WHOLE_DIR);
++            ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++
++        /* the flush's table beside everything as it was before its commit */
++        uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++        ASSERT_EQ(engine_klog_ids(ids), 2);
++        const uint64_t flushed = ids[0] > ids[1] ? ids[0] : ids[1];
++        char path[ENGINE_TEST_PATH_MAX], copy[ENGINE_TEST_PATH_MAX];
++        engine_klog_path(path, sizeof(path), flushed, "");
++        snprintf(copy, sizeof(copy), "%s%s" ENGINE_TEST_CF0_PREFIX "%012llu.klog",
++                 ENGINE_TEST_CUT_WHOLE_DIR, PATH_SEPARATOR, (unsigned long long)flushed);
++        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++        engine_copy_database(ENGINE_TEST_CUT_WHOLE_DIR, ENGINE_TEST_DB_DIR);
++
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = modes[m];
++        cfg.refuse_unnamed_rebuild = 1;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_manifest_self_healed(db->manifest), 0);
++        engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "a", "first");
++        engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "b", "second");
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(ENGINE_TEST_CUT_WHOLE_DIR);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
++#ifdef __linux__
++#define ENGINE_TEST_PINNED_SHAPES                                  \
++    3 /* nothing damaged, the last block cut off, its byte flipped \
++       */
++
++/* a merge that dropped a delete and the put it deleted, whose commit the manifest still reads, and
++ * the input holding the put left on disk, as a reader that pins it until after the commit leaves
++ * it: the inputs go when their last reference drops. a flush comes after. with the manifest whole,
++ * cut before that flush's block, or with that block's byte flipped, no open brings the deleted key
++ * back: a table the manifest's own blocks took out is never adopted */
++void test_engine_a_removed_input_left_on_disk_stays_removed(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    int bad = 0;
++    for (int shape = 0; shape < ENGINE_TEST_PINNED_SHAPES; shape++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        if (pid == 0)
++        {
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            cfg.memtable_sync_mode = TDB_SYNC_FULL;
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            engine_put_flushed(db, cf, "a", "deleted");
++            uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++            ASSERT_EQ(engine_klog_ids(ids), 1);
++            char path[ENGINE_TEST_PATH_MAX], pinned[ENGINE_TEST_PATH_MAX];
++            engine_klog_path(path, sizeof(path), ids[0], "");
++            engine_klog_path(pinned, sizeof(pinned), ids[0], ".pinned");
++            ASSERT_EQ(engine_copy_file(path, pinned, UINT64_MAX), 0);
++            engine_put_flushed(db, cf, "a", NULL);
++            engine_merge_family(db, cf);
++            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 0);
++            ASSERT_EQ(rename(pinned, path), 0);
++            engine_put_flushed(db, cf, "z", "later");
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++        engine_manifest_image_t image;
++        engine_manifest_read(&image);
++        if (shape == 1) engine_manifest_write(image.bytes, image.at[image.blocks - 1]);
++        if (shape == 2)
++        {
++            image.bytes[image.at[image.blocks - 1] + BLOCK_MANAGER_BLOCK_HEADER_SIZE] ^=
++                ENGINE_TEST_MASK;
++            engine_manifest_write(image.bytes, image.len);
++        }
++        for (int open = 0; open < 2; open++)
++        {
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            cfg.memtable_sync_mode = TDB_SYNC_FULL;
++            cfg.refuse_unnamed_rebuild = 1;
++            const int rc = tidesdb_open(&cfg, &db);
++            int wrong = rc != TDB_SUCCESS;
++            if (rc == TDB_SUCCESS)
++            {
++                tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++                tidesdb_txn_t *t = NULL;
++                ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++                uint8_t *value = NULL;
++                size_t size = 0;
++                wrong += tidesdb_txn_get(t, cf, (const uint8_t *)"a", 1, &value, &size) !=
++                         TDB_ERR_NOT_FOUND;
++                free(value);
++                value = NULL;
++                wrong +=
++                    tidesdb_txn_get(t, cf, (const uint8_t *)"z", 1, &value, &size) != TDB_SUCCESS;
++                free(value);
++                tidesdb_txn_free(t);
++                ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++            }
++            if (wrong)
++            {
++                fprintf(stderr, "shape %d, open %d: rc=%d, %d keys wrong\n", shape, open, rc,
++                        wrong);
++                bad++;
++            }
++        }
++    }
++    ASSERT_EQ(bad, 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
++/* cut every log back to what it held when it was last synced, and a log never synced to its
++ * header, as a power loss leaves them */
++static void engine_lose_unsynced_log_tails(void)
++{
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        const char *ext = strrchr(e->d_name, '.');
++        if (!ext || strcmp(ext, TDB_WAL_EXT) != 0) continue;
++        off_t keep = BLOCK_MANAGER_HEADER_SIZE;
++        for (int i = 0; i < ENGINE_TEST_SYNCED_LOGS; i++)
++            if (strcmp(engine_synced_logs[i].name, e->d_name) == 0)
++                keep = engine_synced_logs[i].size;
++        char path[ENGINE_TEST_PATH_MAX];
++        snprintf(path, sizeof(path), "%s%s%.200s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR, e->d_name);
++        struct stat st;
++        ASSERT_EQ(stat(path, &st), 0);
++        if (st.st_size > keep) ASSERT_EQ(truncate(path, keep), 0);
++    }
++    closedir(d);
++}
++
++/* a power loss under sync interval after a flush's table reached the disk and before its commit
++ * did, with the log of the flushed memtable cut back to its last sync: the table is an orphan that
++ * log accounts for, so the open rebuilds nothing, and replays what the log held */
++void test_engine_a_power_loss_before_a_flush_commit_heals_nothing(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_synced_logs = mmap(NULL, ENGINE_TEST_SYNCED_LOGS * sizeof(*engine_synced_logs),
++                              PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
++    ASSERT_TRUE(engine_synced_logs != MAP_FAILED);
++    memset(engine_synced_logs, 0, ENGINE_TEST_SYNCED_LOGS * sizeof(*engine_synced_logs));
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    fflush(NULL);
++    const pid_t pid = fork();
++    ASSERT_TRUE(pid >= 0);
++    if (pid == 0)
++    {
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = TDB_SYNC_INTERVAL;
++        cfg.memtable_sync_interval_us = 600ULL * 1000 * 1000; /* no tick within the test */
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_put_flushed(db, cf, "a", "first");
++        engine_put_value(db, cf, "b", "second");
++        atomic_store(&engine_kill_at_manifest_write, 1);
++        (void)tidesdb_flush_memtable(db);
++        _exit(1);
++    }
++    int status = 0;
++    ASSERT_EQ(waitpid(pid, &status, 0), pid);
++    ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 2);
++    engine_lose_unsynced_log_tails();
++
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = TDB_SYNC_INTERVAL;
++    cfg.refuse_unnamed_rebuild = 1;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    const int healed = tidesdb_manifest_self_healed(db->manifest);
++    if (healed) fprintf(stderr, "a power loss before a flush's commit healed the manifest\n");
++    engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "a", "first");
++    engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "b", "second");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(healed, 0);
++    (void)munmap(engine_synced_logs, ENGINE_TEST_SYNCED_LOGS * sizeof(*engine_synced_logs));
++    engine_synced_logs = NULL;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
++#ifdef __linux__
++/* what a failed flush leaves when its retry landed is a copy of a table the manifest named. once a
++ * merge has dropped that table's newest record with the delete that ended it, no named table is as
++ * new as the copy, but the manifest committed what it holds: the open sweeps the copy, rebuilds
++ * nothing, and the deleted key stays deleted */
++void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
++{
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL};
++    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        if (pid == 0)
++        {
++            tidesdb_t *db = NULL;
++            tidesdb_config_t cfg = engine_test_config(db_path);
++            cfg.memtable_sync_mode = modes[m];
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++            engine_put_flushed(db, cf, "a", "deleted");
++            uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
++            ASSERT_EQ(engine_klog_ids(ids), 1);
++            char path[ENGINE_TEST_PATH_MAX], copy[ENGINE_TEST_PATH_MAX];
++            engine_klog_path(path, sizeof(path), ids[0], "");
++            engine_klog_path(copy, sizeof(copy), ENGINE_TEST_ORPHAN_MERGE_ID, "");
++            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++            engine_put_flushed(db, cf, "a", NULL);
++            engine_merge_family(db, cf);
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++
++        tidesdb_t *db = NULL;
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = modes[m];
++        cfg.refuse_unnamed_rebuild = 1;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        const int healed = tidesdb_manifest_self_healed(db->manifest);
++        if (healed) fprintf(stderr, "mode %d: a copy of a table merged away healed\n", modes[m]);
++        engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "a", NULL);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(healed, 0);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -13718,6 +13961,11 @@ int main(int argc, char **argv)
+@@ -13718,6 +14472,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_key_log_left_behind_hands_out_no_id_again, tests_passed);
      RUN_TEST(test_engine_an_unreadable_table_from_before_the_field_refuses_the_open, tests_passed);
      RUN_TEST(test_engine_old_tables_are_walked_past_a_full_descriptor_budget, tests_passed);
 +#ifdef __linux__
 +    RUN_TEST(test_engine_a_manifest_cut_after_its_names_keeps_every_table, tests_passed);
 +    RUN_TEST(test_engine_a_backup_under_flushes_holds_only_what_its_manifest_names, tests_passed);
++    RUN_TEST(test_engine_a_flipped_last_block_keeps_what_it_named, tests_passed);
 +    RUN_TEST(test_engine_a_missing_table_beside_a_cut_short_merge_is_refused, tests_passed);
++    RUN_TEST(test_engine_copies_of_named_tables_are_no_lost_commit, tests_passed);
++    RUN_TEST(test_engine_a_flush_cut_short_before_its_commit_heals_nothing, tests_passed);
++    RUN_TEST(test_engine_a_removed_input_left_on_disk_stays_removed, tests_passed);
++    RUN_TEST(test_engine_a_power_loss_before_a_flush_commit_heals_nothing, tests_passed);
++    RUN_TEST(test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit, tests_passed);
 +#endif
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;

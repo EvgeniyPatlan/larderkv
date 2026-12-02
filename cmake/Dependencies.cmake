@@ -168,7 +168,11 @@ set(TIDESDB_PATCHES
   # back) read clean, and the open swept the tables the lost blocks named, the only copy of their keys, or
   # was refused over the inputs a lost merge unlinked. a table no log accounts for that is newer than all
   # the manifest names, or what a merge wrote over named tables that are gone, now rebuilds the manifest
-  # over the tables on disk. a backup copies only the tables its copied manifest names
+  # over the tables on disk, under sync none only when the last block is framed whole and does not read. a
+  # table the readable blocks took out is set aside, not adopted, and a flush commit records the newest
+  # sequence it names, so a copy a failed flush left is never taken for a lost commit. under sync interval
+  # a flush syncs its log before it builds tables, so a power loss leaves none unaccounted. a backup copies
+  # only the tables its copied manifest names
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-cut-tail.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
