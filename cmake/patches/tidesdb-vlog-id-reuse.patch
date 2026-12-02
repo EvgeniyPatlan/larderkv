@@ -1,0 +1,1047 @@
+diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
+index c6bb409..80c0688 100644
+--- a/doc/05-internals/invariants.md
++++ b/doc/05-internals/invariants.md
+@@ -195,6 +195,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
+ | --- | --- | --- |
+ | The clock resumes above the highest of four durable high-water marks | [Recovery](/internals/recovery) | `test_engine_cf_id_not_reused_after_drop_reopen` covers the family-id mark; the sstable and prepared marks are **indirect** |
+ | Replay applies at the record's own sequence, not its file position | [Recovery](/internals/recovery) | `test_engine_overwrite_across_recovery` |
++| No value id something names is handed out again | [Value log](/internals/value-log#recovery) | `test_engine_a_cut_value_log_hands_out_no_id_again` (tables, and tables whose footer predates the field), `test_engine_a_replayed_log_hands_out_no_id_again` (logs), `test_engine_a_key_log_left_behind_hands_out_no_id_again` (a key log a rebuild adopts); `test_footer_records_the_highest_value_id` |
+ | The prepared-transaction staging map spans generations | [Recovery](/internals/recovery) | `test_engine_prepared_survives_flush` |
+ | Families are rebuilt before log records naming them are applied | [Recovery](/internals/recovery) | `test_engine_cf_recovery` |
+ | One create of a name wins, and the rest are refused as existing | [Recovery](/internals/recovery) | `test_engine_concurrent_create_of_one_name_admits_one_and_reopens` -- sixteen threads create one name at once, five rounds, and the store reopens each time. Without the ddl lock every creator found the name free, each persisted a record of its own, the losers reported out of memory, and the next open refused the whole store |
+diff --git a/doc/05-internals/recovery.md b/doc/05-internals/recovery.md
+index 1424c8f..06b8389 100644
+--- a/doc/05-internals/recovery.md
++++ b/doc/05-internals/recovery.md
+@@ -190,6 +190,10 @@ catalogue.
+ 
+ **No sequence is reissued.** The clock resumes above the highest of four durable high-water marks.
+ 
++**No value id something names is reissued.** The value log resumes above every id its segments hold,
++every recovered table names and every log entry names, so a key whose value a lost segment took
++reads as an error rather than as a value written later; see [Value log](/internals/value-log#recovery).
++
+ **No decided transaction is left in doubt, and no undecided one is decided for you.** Decisions
+ in the log are applied; prepares without them are handed back.
+ 
+diff --git a/doc/05-internals/value-log.md b/doc/05-internals/value-log.md
+index 9b56cb0..4b78ca4 100644
+--- a/doc/05-internals/value-log.md
++++ b/doc/05-internals/value-log.md
+@@ -271,6 +271,18 @@ is actually there.
+ A torn tail, from a crash mid-append, is skipped by the block scan. Nothing else is affected: the
+ segment is unlinked whole when it is eventually dropped, so there is no gap to reason about.
+ 
++**The next id is above every id something still names, not only above those the segments hold.**
++A segment cut short or lost -- the tail a power loss under sync `none` never wrote, a file that is
++gone -- holds none of the ids at its end, while a table or a log that names one of them may still be
++there. Taken from the segments alone, the next id handed those ids out again, and an old key then
++read the value written under its id since: another key's value, with no error. So an open also
++raises it past the highest id that every table it recovers names (the footer records it), every
++entry of every log it reads (whatever replay does with that entry), and every key log it finds and
++cannot remove (a rebuild after manifest damage would adopt it). A key whose value was lost then
++reads as an error, as it should. A table written before footers recorded the id, and holding
++separated values, is walked once per open for it; one whose entries cannot all be read fails the
++open, because an id it missed could be handed out again.
++
+ ## Invariants
+ 
+ | Invariant | Why |
+@@ -285,4 +297,4 @@ segment is unlinked whole when it is eventually dropped, so there is no gap to r
+ | Liveness is decided by the caller's set, never by the index alone | The index holds dropped values until their segment drains, so it would report garbage as live |
+ | Every block carries its own id, and reads check it | A stale index must produce an error, never another value's bytes |
+ | Every block carries the encoding chain it was written through | Compaction carries a value forward without re-encoding it, so the sstable referencing it may record a different pipeline |
+-| Ids are never reissued | The next id resumes above every id recovered |
++| Ids are never reissued while something names them | The next id resumes above every id a segment holds and every id a recovered table, a replayed log or a key log left on disk names. Ids that nothing names any more -- the values of a drained segment -- can be handed out again; nothing can read them under the old ones |
+diff --git a/doc/06-appendix/formats.md b/doc/06-appendix/formats.md
+index a57e6bd..32b5126 100644
+--- a/doc/06-appendix/formats.md
++++ b/doc/06-appendix/formats.md
+@@ -196,8 +196,14 @@ Then a variable tail:
+      n  encoding pipeline ids
+      4  value log reference count
+     24  per reference: segment(8) + bytes(8) + count(8)
++     8  highest value log id the table names, 0 for none
+ ```
+ 
++The highest id is what an open hands out ids above, whatever happened to the segments since. A
++footer that ends after the references was written by a build that did not record it; such a table
++holding separated values is walked for it at open. A build that does not know the field reads the
++footer up to the references and passes over what follows.
++
+ The value log references are how an sstable records which segments it draws separated values from
+ and how much of each it holds, which is what lets a reclaim decide a segment is worth draining
+ without reading every key log.
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 0797aa7..04768b2 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -546,6 +546,11 @@ static int engine_open_recover(tidesdb_t *db, int *out_recovered)
+     /* before the workers start, so no file being written right now can be mistaken for an orphan */
+     (void)engine_sweep_orphan_sstables(db);
+ 
++    /* the value log took its next id from its segments; the tables raise it past every id they
++     * name, and the replay below past every id a log names, before anything writes a value */
++    rc = engine_raise_vlog_ids(db);
++    if (rc != TDB_SUCCESS) return rc;
++
+     uint64_t wal_max_seq = 0;
+     rc = engine_recover_wal(db, out_recovered, &wal_max_seq, db->prepared);
+     if (rc != TDB_SUCCESS) return rc;
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index adce05e..2e895f1 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -222,6 +222,19 @@ int engine_replay_superseded(void *ctx, uint32_t cf_index, const uint8_t *key, s
+  */
+ int engine_recovered_max_sstable_seq(tidesdb_t *db, uint64_t *out_max_seq);
+ 
++/**
++ * engine_raise_vlog_ids
++ * have the value log hand out ids above every id a recovered table names. it took its next id from
++ * the records in its segments, and a segment cut short or lost by a power loss holds none of the
++ * ids at its end while a table that names one is still there: handed out again, such an id makes
++ * that key read another key's value. a table records the highest id it names in its footer; one
++ * written before footers did and holding separated values is walked
++ * @param db the database, after cf recovery and before anything is written
++ * @return TDB_SUCCESS, TDB_ERR_MEMORY, or TDB_ERR_IO when the tables could not be listed or such a
++ *         table's entries could not all be read
++ */
++int engine_raise_vlog_ids(tidesdb_t *db);
++
+ /**
+  * engine_recover_wal
+  * replay every surviving WAL generation into L0 as an immutable and install a fresh active memtable
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 353d295..34cfd91 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -60,6 +60,67 @@ int engine_recovered_max_sstable_seq(tidesdb_t *db, uint64_t *out_max_seq)
+     return TDB_SUCCESS;
+ }
+ 
++/* a table walked once at open for the value ids it names stays out of the block cache */
++#define ENGINE_VLOG_WALK_NO_CACHE 0
++
++/* the highest value-log id a table names. its footer says, unless the table was written before
++ * footers recorded it; such a table that holds separated values is walked. one that records none in
++ * its histogram is taken at its word: it named no value that could be read when it was built.
++ * TDB_ERR_IO when the walk could not read every entry, since an id it missed could be handed out
++ * again */
++static int engine_sstable_max_vlog_id(sstable_t *sst, uint64_t *out)
++{
++    *out = sst->max_vlog_id;
++    if (sst->max_vlog_id_known || sst->vlog_ref_count == 0) return TDB_SUCCESS;
++
++    sstable_iter_t *it = NULL;
++    if (sstable_iter_new(sst, ENGINE_VLOG_WALK_NO_CACHE, &it) != TDB_SUCCESS) return TDB_ERR_IO;
++    int rc = TDB_SUCCESS;
++    (void)sstable_iter_seek_first(it);
++    while (sstable_iter_valid(it))
++    {
++        uint8_t *key = NULL, *value = NULL;
++        size_t key_size = 0, value_size = 0;
++        uint64_t vlog_id = 0, seq = 0;
++        int64_t ttl = 0;
++        uint8_t deleted = 0;
++        if (sstable_iter_get(it, &key, &key_size, &value, &value_size, &vlog_id, &seq, &ttl,
++                             &deleted) != TDB_SUCCESS)
++        {
++            rc = TDB_ERR_IO;
++            break;
++        }
++        if (vlog_id > *out) *out = vlog_id;
++        if (sstable_iter_next(it) != TDB_SUCCESS) break;
++    }
++    if (sstable_iter_read_failed(it)) rc = TDB_ERR_IO;
++    sstable_iter_free(it);
++    if (rc != TDB_SUCCESS)
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "sstable %s could not be read for the value ids it names; they could be "
++                      "handed out again",
++                      sst->klog_path);
++    return rc;
++}
++
++int engine_raise_vlog_ids(tidesdb_t *db)
++{
++    if (!db->vlog) return TDB_SUCCESS;
++    sstable_t **all = NULL;
++    const int n = engine_collect_sstables(db, &all);
++    if (n < 0) return TDB_ERR_MEMORY;
++    int rc = TDB_SUCCESS;
++    for (int i = 0; i < n; i++)
++    {
++        uint64_t named = 0;
++        if (rc == TDB_SUCCESS && all[i]) rc = engine_sstable_max_vlog_id(all[i], &named);
++        if (rc == TDB_SUCCESS) vlog_raise_next_id(db->vlog, named);
++        if (all[i] && sstable_unref(all[i])) sstable_close(all[i]);
++    }
++    free(all);
++    return rc;
++}
++
+ /* a table id past this was never handed out. they count up from one, one to a table, so a file that
+  * carries a larger one is not a table of this database, and adopting it would have the next id wrap
+  */
+@@ -223,6 +284,23 @@ static int engine_is_klog_stage_name(const char *name)
+     return strcmp(name + len - suffix_len, TDB_SSTABLE_KLOG_STAGE_EXT) == 0;
+ }
+ 
++/* raise the value log past the ids a key log names that the manifest does not, when it stays on
++ * disk: a rebuild after manifest damage adopts it, and an id it names handed out meanwhile would be
++ * read as its key's value. one that will not open is no table a rebuild adopts */
++static void engine_note_unnamed_vlog_ids(tidesdb_t *db, const uint64_t cf_id, const uint64_t id)
++{
++    if (!db->vlog) return;
++    const tidesdb_manifest_entry_t entry = {.column_family_id = cf_id, .id = id};
++    sstable_t *sst = NULL;
++    if (sstable_open_from_manifest(&sst, db->db_path, "unnamed", &entry, BLOCK_MANAGER_SYNC_NONE,
++                                   &db->encodings, NULL, &db->fdm, db->arena,
++                                   &db->now_seconds) != TDB_SUCCESS)
++        return;
++    uint64_t named = 0;
++    if (engine_sstable_max_vlog_id(sst, &named) == TDB_SUCCESS) vlog_raise_next_id(db->vlog, named);
++    sstable_close(sst);
++}
++
+ /* remove the key logs in dir that the manifest does not name, and any staging file left beside
+  * them. returns the number of files unlinked */
+ static int engine_sweep_dir(tidesdb_t *db, const char *dir)
+@@ -249,7 +327,11 @@ static int engine_sweep_dir(tidesdb_t *db, const char *dir)
+         if (remove(path) == 0)
+             swept++;
+         else
++        {
+             TDB_DEBUG_LOG(TDB_LOG_WARN, "could not unlink orphaned %s", path);
++            /* it stays, and a rebuild after manifest damage adopts it, ids and all */
++            if (is_klog) engine_note_unnamed_vlog_ids(db, cf_id, id);
++        }
+     }
+     closedir(d);
+     return swept;
+diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
+index f13d245..cf4888c 100644
+--- a/src/memtable/memtable.c
++++ b/src/memtable/memtable.c
+@@ -658,6 +658,11 @@ void tidesdb_l0_set_vlog(tidesdb_l0_t *l0, vlog_t *vlog)
+     if (l0) l0->vlog = vlog;
+ }
+ 
++void tidesdb_l0_note_vlog_id(tidesdb_l0_t *l0, const uint64_t vlog_id)
++{
++    if (l0 && l0->vlog) vlog_raise_next_id(l0->vlog, vlog_id);
++}
++
+ void tidesdb_l0_set_wal_ack_on_stage(tidesdb_l0_t *l0, const int ack_on_stage)
+ {
+     if (l0) l0->wal_ack_on_stage = ack_on_stage;
+diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
+index da43cf8..9ac96e4 100644
+--- a/src/memtable/memtable.h
++++ b/src/memtable/memtable.h
+@@ -495,6 +495,16 @@ int tidesdb_l0_range_has_newer(tidesdb_l0_t *l0, uint32_t cf_index, const uint8_
+  */
+ void tidesdb_l0_set_vlog(tidesdb_l0_t *l0, vlog_t *vlog);
+ 
++/**
++ * tidesdb_l0_note_vlog_id
++ * tell the shared value log that a log being replayed names this id, so it is not handed out again.
++ * the segment holding its value may have been cut short or lost, and the id is then above every one
++ * the segments hold
++ * @param l0 the subsystem
++ * @param vlog_id the id a log entry names
++ */
++void tidesdb_l0_note_vlog_id(tidesdb_l0_t *l0, uint64_t vlog_id);
++
+ /**
+  * tidesdb_l0_apply_reference
+  * make one committed write visible whose value was already appended to the shared value log, so
+diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
+index 9e51809..1347738 100644
+--- a/src/sstable/sstable.c
++++ b/src/sstable/sstable.c
+@@ -170,6 +170,8 @@ static void sstable_adopt_footer(sstable_t *sst, sstable_footer_t *footer)
+     sst->max_key_size = footer->max_key_size;
+     sst->vlog_refs = footer->vlog_refs;
+     sst->vlog_ref_count = footer->vlog_ref_count;
++    sst->max_vlog_id = footer->max_vlog_id;
++    sst->max_vlog_id_known = footer->max_vlog_id_known;
+     footer->min_key = NULL;
+     footer->max_key = NULL;
+     footer->vlog_refs = NULL;
+diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
+index e992381..714a74c 100644
+--- a/src/sstable/sstable.h
++++ b/src/sstable/sstable.h
+@@ -100,6 +100,9 @@ typedef struct
+  *        each they hold, owned by the footer (freed by sstable_footer_free). summed over the live
+  *        tables it is what the store's segment liveness is, so reclamation needs no scan
+  * @param vlog_ref_count how many entries vlog_refs holds
++ * @param max_vlog_id the highest value-log id the table names, 0 for none
++ * @param max_vlog_id_known whether the footer records max_vlog_id. a table written before it did
++ *        does not, and its entries are what say it
+  */
+ typedef struct
+ {
+@@ -128,6 +131,8 @@ typedef struct
+     uint8_t encoding_count;
+     sstable_vlog_ref_t *vlog_refs;
+     uint32_t vlog_ref_count;
++    uint64_t max_vlog_id;
++    int max_vlog_id_known;
+ } sstable_footer_t;
+ 
+ /**
+@@ -174,6 +179,8 @@ typedef struct
+  * @param vlog_refs cached footer field, which value-log segments this table's separated values live
+  * in and how much of each they hold, owned by the sstable
+  * @param vlog_ref_count how many entries vlog_refs holds
++ * @param max_vlog_id cached footer field, the highest value-log id the table names, 0 for none
++ * @param max_vlog_id_known whether the footer recorded it (sstable_footer_t)
+  * @param range_del_offset cached footer field, where this table's interval-delete block sits in the
+  *                         klog, 0 when it carries none
+  * @param range_del_size cached footer field, the size of that block, 0 when it carries none
+@@ -256,6 +263,8 @@ typedef struct
+ 
+     sstable_vlog_ref_t *vlog_refs;
+     uint32_t vlog_ref_count;
++    uint64_t max_vlog_id;
++    int max_vlog_id_known;
+ 
+     tdb_refcount_t refcount;
+     _Atomic(int64_t) last_access_time;
+diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 356b7da..9e94d02 100644
+--- a/src/sstable/sstable_builder.c
++++ b/src/sstable/sstable_builder.c
+@@ -67,6 +67,10 @@ struct sstable_builder
+     uint32_t vlog_ref_count;
+     uint32_t vlog_ref_cap;
+ 
++    /* the highest value-log id an entry names, which the footer records: an open hands out ids
++     * above it, whatever happened to the segment that held the value */
++    uint64_t max_vlog_id;
++
+     /* index entries of values this build respilled and has not yet published; flushed before the
+      * table can be installed. nothing can read those values until then, so they go into the index
+      * a batch at a time rather than one write lock per value */
+@@ -310,6 +314,7 @@ static int sstable_builder_emit(sstable_builder_t *builder, const uint8_t *key,
+ 
+     builder->num_entries++;
+     if (flags & TDB_KV_FLAG_TOMBSTONE) builder->tombstone_count++;
++    if (vlog_id > builder->max_vlog_id) builder->max_vlog_id = vlog_id;
+ 
+     /* a spilled value leaves only its reference behind, so the klog grows by the key and the entry
+      * metadata alone -- which is why this cannot be counted from the logical value size */
+@@ -499,6 +504,7 @@ static int sstable_write_footer(sstable_builder_t *builder, const btree_t *tree,
+     memcpy(footer.encoding_pipeline, builder->encoding_pipeline, builder->encoding_count);
+     footer.vlog_refs = builder->vlog_refs;
+     footer.vlog_ref_count = builder->vlog_ref_count;
++    footer.max_vlog_id = builder->max_vlog_id;
+ 
+     uint8_t *buf = NULL;
+     size_t buf_size = 0;
+@@ -584,6 +590,8 @@ static int sstable_build_handle(sstable_builder_t *builder, const btree_t *tree,
+     sst->distinct_key_count = builder->distinct_key_count;
+     sst->tombstone_count = builder->tombstone_count;
+     sst->max_seq = tree->max_seq;
++    sst->max_vlog_id = builder->max_vlog_id;
++    sst->max_vlog_id_known = 1;
+     sstable_note_newest_seq(sst);
+     sst->total_key_bytes = builder->total_key_bytes;
+     sst->total_value_bytes = builder->total_value_bytes;
+diff --git a/src/sstable/sstable_footer.c b/src/sstable/sstable_footer.c
+index 5e89873..eeaadb3 100644
+--- a/src/sstable/sstable_footer.c
++++ b/src/sstable/sstable_footer.c
+@@ -24,6 +24,10 @@
+ /* one histogram entry on disk -- segment number, framed bytes, value count */
+ #define TDB_SSTABLE_VLOG_REF_BYTES 24
+ 
++/* the highest value-log id the table names, after the histogram. a build that predates it reads
++ * the footer up to the histogram and passes over what follows */
++#define TDB_SSTABLE_MAX_VLOG_ID_BYTES 8
++
+ int sstable_footer_serialize(const sstable_footer_t *footer, uint8_t **out, size_t *out_size)
+ {
+     if (!footer || !out || !out_size) return TDB_ERR_INVALID_ARGS;
+@@ -34,7 +38,8 @@ int sstable_footer_serialize(const sstable_footer_t *footer, uint8_t **out, size
+     const size_t total = TDB_SSTABLE_FOOTER_FIXED_BYTES + sizeof(uint32_t) + footer->min_key_size +
+                          sizeof(uint32_t) + footer->max_key_size + sizeof(uint8_t) +
+                          footer->encoding_count + sizeof(uint32_t) +
+-                         (size_t)footer->vlog_ref_count * TDB_SSTABLE_VLOG_REF_BYTES;
++                         (size_t)footer->vlog_ref_count * TDB_SSTABLE_VLOG_REF_BYTES +
++                         TDB_SSTABLE_MAX_VLOG_ID_BYTES;
+ 
+     uint8_t *buf = malloc(total);
+     if (!buf) return TDB_ERR_MEMORY;
+@@ -110,6 +115,7 @@ int sstable_footer_serialize(const sstable_footer_t *footer, uint8_t **out, size
+         tdb_encode_be64(footer->vlog_refs[i].count, p);
+         p += sizeof(uint64_t);
+     }
++    tdb_encode_be64(footer->max_vlog_id, p);
+ 
+     *out = buf;
+     *out_size = total;
+@@ -319,6 +325,20 @@ int sstable_footer_parse(const uint8_t *data, size_t size, sstable_footer_t *out
+     if (rc == TDB_SUCCESS) rc = sstable_footer_parse_encodings(&p, &rem, out);
+     if (rc == TDB_SUCCESS) rc = sstable_footer_parse_vlog_refs(&p, &rem, out);
+ 
++    /* a footer that ends at the histogram was written before the highest id was recorded. one that
++     * goes on records it, and one that goes on for less than that was cut */
++    if (rc == TDB_SUCCESS && rem > 0 && rem < TDB_SSTABLE_MAX_VLOG_ID_BYTES)
++    {
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "sstable footer ends %zu bytes into its highest value id",
++                      rem);
++        rc = TDB_ERR_CORRUPTION;
++    }
++    if (rc == TDB_SUCCESS && rem > 0)
++    {
++        out->max_vlog_id = tdb_decode_be64(p);
++        out->max_vlog_id_known = 1;
++    }
++
+     if (rc != TDB_SUCCESS) sstable_footer_free(out);
+     return rc;
+ }
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index 15d583e..a47742c 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -1059,6 +1059,19 @@ uint64_t vlog_next_id(vlog_t *v)
+     return v ? atomic_load_explicit(&v->next_id, memory_order_acquire) : 0;
+ }
+ 
++void vlog_raise_next_id(vlog_t *v, const uint64_t named)
++{
++    /* nothing can follow the last id there is */
++    if (!v || named == UINT64_MAX) return;
++    uint64_t next = atomic_load_explicit(&v->next_id, memory_order_acquire);
++    while (named >= next &&
++           !atomic_compare_exchange_weak_explicit(&v->next_id, &next, named + 1,
++                                                  memory_order_acq_rel, memory_order_acquire))
++    {
++        /* next reloaded with the live value on failure; the loop re-checks it */
++    }
++}
++
+ /**
+  * vlog_slot_of_number
+  * finds the table slot holding a segment number
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index 6e4d6fc..3f81b8e 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -506,6 +506,18 @@ int vlog_get_stats(vlog_t *vlog, vlog_stats_t *out);
+  */
+ uint64_t vlog_next_id(vlog_t *vlog);
+ 
++/**
++ * vlog_raise_next_id
++ * makes the next id assigned lie above one that something still names. an open takes the next id
++ * from the records in the segments, and a segment cut short or lost holds none of the ids at its
++ * end, while a table or a log that names one of them may still be there: handed out again, such an
++ * id makes that key read another key's value. raised from every table and log an open finds, before
++ * anything is written
++ * @param vlog handle
++ * @param named an id something names
++ */
++void vlog_raise_next_id(vlog_t *vlog, uint64_t named);
++
+ /**
+  * vlog_live_add
+  * adds an sstable's hold on a segment, called for each installed table after a vlog_live_reset. the
+diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
+index 18e78a7..c65ec51 100644
+--- a/src/txn/l0_adapter.c
++++ b/src/txn/l0_adapter.c
+@@ -320,6 +320,15 @@ int tidesdb_l0_scan_aborts(block_manager_t *wal, tidesdb_l0_aborted_set_t *out)
+     return rc;
+ }
+ 
++/* an entry replay reads names its value whether it is applied, staged, or left out as superseded or
++ * cancelled -- a later open may decide otherwise -- so the value log is told, and does not hand the
++ * id out again. the segment holding the value may be cut short or gone. a batch already in a table
++ * is never applied from its log, and the table names its ids */
++static void l0_note_vlog_ref(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *e)
++{
++    if (e->flags & TDB_WAL_ENTRY_VLOG_REF) tidesdb_l0_note_vlog_id(l0, e->vlog_id);
++}
++
+ /* fold one two-phase record into the staging map, applying a COMMIT's batch inline. a COMMIT
+  * carries the write set at the sequence phase two drew when it decided, so it replays exactly like
+  * an ordinary write batch and lands in this generation, in sequence order with everything around
+@@ -381,6 +390,7 @@ static int l0_replay_two_phase(tidesdb_l0_t *l0, tidesdb_wal_cursor_t *wc, uint6
+         free(entries);
+         return TDB_ERR_CORRUPTION;
+     }
++    for (int i = 0; i < count; i++) l0_note_vlog_ref(l0, &entries[i]);
+ 
+     int rc = TDB_SUCCESS;
+     if (wc->kind == TDB_WAL_KIND_COMMIT && !data_already_durable)
+@@ -456,6 +466,7 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
+     int r;
+     while ((r = tidesdb_wal_cursor_next(&wc, &e)) == 1)
+     {
++        l0_note_vlog_ref(l0, &e);
+         /* a batch whose commit failed after it was already durable is left out entirely. its
+          * sequence still advances the clock, so nothing later reuses it */
+         if (l0_aborted_contains(aborted, e.seq))
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 9204b7e..20f997a 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -17,6 +17,8 @@
+ #include "../src/engine/engine_internal.h" /* ENGINE_FIRST_WAL_GENERATION */
+ #include "../src/engine/engine_types.h"
+ #include "../src/manifest/manifest.h" /* the inner txn a prefix delete is buffered on */
++#include "../src/sstable/sstable.h"   /* a footer written the way an older build did */
++#include "../src/sstable/vlog.h"      /* the segment file name */
+ #include "../src/txn/mvcc.h"          /* TDB_MVCC_COMMIT_RING_SIZE, the eviction window */
+ #include "../src/txn/txn.h"           /* tdb_txn_delete_prefix, not yet a public call */
+ #include "../src/txn/wal_record.h"    /* records forged into a log */
+@@ -4723,10 +4725,19 @@ static int engine_is_log(const char *path)
+     return ext && (strcmp(ext, TDB_WAL_EXT) == 0 || strcmp(ext, TDB_WAL_FLUSHED_EXT) == 0);
+ }
+ 
++/* the key log whose removal fails, by the end of its name; empty for none */
++static char engine_failing_klog[ENGINE_TEST_PATH_MAX] = "";
++
+ int remove(const char *path)
+ {
+     engine_mutation();
+     struct stat st;
++    const size_t len = strlen(path), tail = strlen(engine_failing_klog);
++    if (tail > 0 && len >= tail && strcmp(path + len - tail, engine_failing_klog) == 0)
++    {
++        errno = EIO;
++        return -1;
++    }
+     if (atomic_load(&engine_failing_removes) > 0 && engine_is_log(path) && stat(path, &st) == 0 &&
+         st.st_size > BLOCK_MANAGER_HEADER_SIZE && engine_takes_one(&engine_failing_removes))
+     {
+@@ -12973,6 +12984,419 @@ void test_engine_a_held_flush_is_logged_once(void)
+ #endif
+ }
+ 
++/* value-log ids at open: a store whose segments lost values that tables or logs still name */
++#define ENGINE_TEST_IDS_KEYS  120
++#define ENGINE_TEST_IDS_BYTES 3000
++#define ENGINE_TEST_IDS_CUT \
++    2 /* the highest segments holding records that are cut to their header */
++
++static tidesdb_config_t engine_ids_config(char *db_path)
++{
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = TDB_SYNC_FULL;
++    cfg.vlog_segment_size = ENGINE_TEST_VLOG_SEGMENT_SIZE;
++    cfg.value_separation_threshold = ENGINE_TEST_IDS_BYTES / 2;
++    return cfg;
++}
++
++/* a value that says which key it belongs to */
++static void engine_ids_value(char *out, const char *key)
++{
++    memset(out, 'a' + (int)(strlen(key) + (unsigned char)key[strlen(key) - 1]) % 26,
++           ENGINE_TEST_IDS_BYTES);
++    out[ENGINE_TEST_IDS_BYTES] = '\0';
++    memcpy(out, key, strlen(key));
++    out[strlen(key)] = '|';
++}
++
++static void engine_ids_put_all(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
++{
++    static char value[ENGINE_TEST_IDS_BYTES + 1];
++    char key[16];
++    for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++    {
++        snprintf(key, sizeof(key), "%c%03d", prefix, i);
++        engine_ids_value(value, key);
++        engine_put_value(db, cf, key, value);
++    }
++}
++
++static void engine_ids_flush(tidesdb_t *db)
++{
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++}
++
++/* every key either reads its own value or fails; never another key's. returns how many failed */
++static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
++{
++    static char want[ENGINE_TEST_IDS_BYTES + 1];
++    char key[16];
++    int failed = 0;
++    for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++    {
++        snprintf(key, sizeof(key), "%c%03d", prefix, i);
++        engine_ids_value(want, key);
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *value = NULL;
++        size_t size = 0;
++        const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
++        tidesdb_txn_rollback(t);
++        tidesdb_txn_free(t);
++        ASSERT_TRUE(rc != TDB_ERR_NOT_FOUND);
++        if (rc != TDB_SUCCESS)
++        {
++            failed++;
++            continue;
++        }
++        if (size != ENGINE_TEST_IDS_BYTES || memcmp(value, want, size) != 0)
++        {
++            printf("  %s reads %.12s\n", key, value ? (const char *)value : "");
++            fflush(stdout);
++        }
++        ASSERT_EQ((int)size, ENGINE_TEST_IDS_BYTES);
++        ASSERT_TRUE(memcmp(value, want, size) == 0);
++        free(value);
++    }
++    return failed;
++}
++
++/* cut the highest segments that hold records down to their header, or all of them, as a power loss
++ * under sync none can leave them: the values are gone and the tables and logs naming them are not
++ */
++static void engine_ids_cut_segments_of(const int all)
++{
++    uint64_t numbers[256];
++    int n = 0;
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL && n < 256)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len > strlen(VLOG_SEGMENT_EXT) &&
++            strcmp(e->d_name + len - strlen(VLOG_SEGMENT_EXT), VLOG_SEGMENT_EXT) == 0)
++            numbers[n++] = strtoull(e->d_name, NULL, 10);
++    }
++    closedir(d);
++    int cut = 0;
++    for (uint64_t top = UINT64_MAX; all || cut < ENGINE_TEST_IDS_CUT;)
++    {
++        uint64_t best = 0;
++        int found = 0;
++        for (int i = 0; i < n; i++)
++            if (numbers[i] < top && (!found || numbers[i] > best))
++            {
++                best = numbers[i];
++                found = 1;
++            }
++        if (!found) break;
++        top = best;
++        char path[ENGINE_TEST_PATH_MAX];
++        snprintf(path, sizeof(path), "%s%s%0*llu%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                 VLOG_SEGMENT_DIGITS, (unsigned long long)best, VLOG_SEGMENT_EXT);
++        struct stat st;
++        ASSERT_EQ(stat(path, &st), 0);
++        if (st.st_size <= BLOCK_MANAGER_HEADER_SIZE) continue;
++        ASSERT_EQ(truncate(path, BLOCK_MANAGER_HEADER_SIZE), 0);
++        cut++;
++    }
++    ASSERT_TRUE(all ? cut > 0 : cut == ENGINE_TEST_IDS_CUT);
++}
++
++static void engine_ids_cut_segments(void)
++{
++    engine_ids_cut_segments_of(0);
++}
++
++/* where the first leaf of the last key log stripped starts */
++static int64_t engine_ids_first_leaf = -1;
++
++/* rewrite a key log's footer as a build that did not record the highest value id wrote it */
++static void engine_ids_strip_footer(const char *path)
++{
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open_existing(&bm, path, BLOCK_MANAGER_SYNC_NONE),
++              BLOCK_MANAGER_READ_OK);
++    uint64_t offset = 0, end = 0;
++    ASSERT_EQ(block_manager_find_last_block(bm, &offset, &end), BLOCK_MANAGER_READ_OK);
++    block_manager_block_t *block = NULL;
++    uint32_t size = 0;
++    ASSERT_EQ(block_manager_read_block(bm, offset, &block, &size), BLOCK_MANAGER_READ_OK);
++    sstable_footer_t footer;
++    ASSERT_EQ(sstable_footer_parse(block->data, block->size, &footer), TDB_SUCCESS);
++    ASSERT_TRUE(footer.max_vlog_id_known);
++    engine_ids_first_leaf = footer.first_leaf_offset;
++    sstable_footer_free(&footer);
++    ASSERT_EQ(block_manager_truncate_to(bm, offset), 0);
++    ASSERT_TRUE(block_manager_write_raw(bm, block->data, (uint32_t)(block->size - 8)) >= 0);
++    block_manager_block_free(block);
++    (void)block_manager_close(bm);
++}
++
++static void engine_ids_strip_footers(void)
++{
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    int stripped = 0;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name);
++        if (len <= strlen(TDB_SSTABLE_KLOG_EXT) ||
++            strcmp(e->d_name + len - strlen(TDB_SSTABLE_KLOG_EXT), TDB_SSTABLE_KLOG_EXT) != 0)
++            continue;
++        char path[ENGINE_TEST_PATH_MAX];
++        snprintf(path, sizeof(path), "%s%s%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR, e->d_name);
++        engine_ids_strip_footer(path);
++        stripped++;
++    }
++    closedir(d);
++    ASSERT_TRUE(stripped > 0);
++}
++
++/* the new values written after such an open, and every old key read before and after a reopen */
++static void engine_ids_write_and_read(char *db_path, const int lost_at_least)
++{
++    tidesdb_config_t cfg = engine_ids_config(db_path);
++    tidesdb_t *db = NULL;
++    for (int open = 0; open < 2; open++)
++    {
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        ASSERT_TRUE(cf != NULL);
++        if (open == 0)
++        {
++            ASSERT_TRUE(engine_ids_check(db, cf, 'a') >= lost_at_least);
++            engine_ids_put_all(db, cf, 'b');
++            engine_ids_flush(db);
++        }
++        ASSERT_TRUE(engine_ids_check(db, cf, 'a') >= lost_at_least);
++        ASSERT_EQ(engine_ids_check(db, cf, 'b'), 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++}
++
++/* the segments that held the newest values cut short: the tables still name those ids, and an open
++ * that hands them out again makes the old keys read the new keys' values. a table written before
++ * footers recorded its highest id is walked for it */
++void test_engine_a_cut_value_log_hands_out_no_id_again(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int strip = 0; strip < 2; strip++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_ids_config(db_path);
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_ids_put_all(db, cf, 'a');
++        engine_ids_flush(db);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        if (strip) engine_ids_strip_footers();
++        engine_ids_cut_segments();
++        engine_ids_write_and_read(db_path, 1);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* the same with the values named by a log alone: a process that ended without a close. and once
++ * more with every value cut and an open that only flushed the log before the one that writes: the
++ * table it flushed names values none of which could be found, so it records none in its histogram
++ */
++void test_engine_a_replayed_log_hands_out_no_id_again(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int flushed_first = 0; flushed_first < 2; flushed_first++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_ids_config(db_path);
++        fflush(NULL);
++        const pid_t pid = fork();
++        ASSERT_TRUE(pid >= 0);
++        if (pid == 0)
++        {
++            tidesdb_t *db = NULL;
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++            ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++            engine_ids_put_all(db, tidesdb_get_column_family(db, "kv"), 'a');
++            _exit(0);
++        }
++        int status = 0;
++        ASSERT_EQ(waitpid(pid, &status, 0), pid);
++        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++        engine_ids_cut_segments_of(flushed_first);
++        if (flushed_first)
++        {
++            tidesdb_t *db = NULL;
++            ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++            ASSERT_TRUE(engine_wait_queued(db, 0));
++            ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        }
++        engine_ids_write_and_read(db_path, flushed_first ? ENGINE_TEST_IDS_KEYS : 1);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* the same with the values named by a prepare alone, which a restart hands back in doubt and phase
++ * two then applies */
++void test_engine_a_prepared_log_hands_out_no_id_again(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const uint8_t xid[] = "xid-whose-values-were-cut";
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_ids_config(db_path);
++    fflush(NULL);
++    const pid_t pid = fork();
++    ASSERT_TRUE(pid >= 0);
++    tidesdb_t *db = NULL;
++    if (pid == 0)
++    {
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        static char value[ENGINE_TEST_IDS_BYTES + 1];
++        char key[16];
++        tidesdb_txn_t *pending = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &pending), TDB_SUCCESS);
++        for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++        {
++            snprintf(key, sizeof(key), "a%03d", i);
++            engine_ids_value(value, key);
++            ASSERT_EQ(tidesdb_txn_put(pending, cf, (const uint8_t *)key, strlen(key),
++                                      (const uint8_t *)value, ENGINE_TEST_IDS_BYTES, -1),
++                      TDB_SUCCESS);
++        }
++        ASSERT_EQ(tidesdb_txn_prepare(pending, xid, sizeof(xid) - 1), TDB_SUCCESS);
++        _exit(0);
++    }
++    int status = 0;
++    ASSERT_EQ(waitpid(pid, &status, 0), pid);
++    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++    engine_ids_cut_segments();
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    engine_ids_put_all(db, cf, 'b');
++    engine_ids_flush(db);
++    int count = -1;
++    tidesdb_prepared_txn_t found[2];
++    ASSERT_EQ(tidesdb_recover_prepared(db, found, 2, &count), TDB_SUCCESS);
++    ASSERT_EQ(count, 1);
++    ASSERT_EQ(tidesdb_txn_commit_prepared(found[0].txn), TDB_SUCCESS);
++    tidesdb_txn_free(found[0].txn);
++    ASSERT_TRUE(engine_ids_check(db, cf, 'a') >= 1);
++    ASSERT_EQ(engine_ids_check(db, cf, 'b'), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a table written before footers recorded its highest value id, whose entries cannot all be read,
++ * refuses the open: an id it names and the walk missed could be handed out again */
++void test_engine_an_unreadable_table_from_before_the_field_refuses_the_open(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_ids_config(db_path);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    engine_ids_put_all(db, tidesdb_get_column_family(db, "kv"), 'a');
++    engine_ids_flush(db);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_ids_strip_footers();
++    /* a byte inside its first leaf; the store holds that one table */
++    ASSERT_TRUE(engine_ids_first_leaf > 0);
++    char path[ENGINE_TEST_PATH_MAX];
++    snprintf(path, sizeof(path), "%s%s%0*d.%0*d%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++             TDB_SSTABLE_CF_DIGITS, 0, TDB_SSTABLE_ID_DIGITS, 1, TDB_SSTABLE_KLOG_EXT);
++    const int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDWR, 0);
++    ASSERT_TRUE(fd >= 0);
++    unsigned char byte = 0;
++    const off_t at = (off_t)engine_ids_first_leaf + BLOCK_MANAGER_BLOCK_HEADER_SIZE + 4;
++    ASSERT_EQ((int)syscall(SYS_pread64, fd, &byte, 1, at), 1);
++    byte ^= ENGINE_TEST_MASK;
++    ASSERT_EQ((int)syscall(SYS_pwrite64, fd, &byte, 1, at), 1);
++    (void)syscall(SYS_close, fd);
++    ASSERT_TRUE(tidesdb_open(&cfg, &db) != TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a key log merged away that could not be removed, its values reclaimed: an open that hands their
++ * ids out again, and a rebuild after manifest damage that adopts it, make its keys read other keys'
++ * values */
++void test_engine_a_key_log_left_behind_hands_out_no_id_again(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_ids_config(db_path);
++    tidesdb_t *db = NULL;
++    snprintf(engine_failing_klog, sizeof(engine_failing_klog), ".%0*d%s", TDB_SSTABLE_ID_DIGITS, 1,
++             TDB_SSTABLE_KLOG_EXT);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    engine_ids_put_all(db, cf, 'a');
++    engine_ids_flush(db);
++    char key[16];
++    for (int i = 0; i < ENGINE_TEST_IDS_KEYS; i++)
++    {
++        snprintf(key, sizeof(key), "a%03d", i);
++        engine_put_value(db, cf, key, NULL);
++    }
++    engine_ids_flush(db);
++    engine_merge_when_free(db, cf);
++    /* a live table past it, so its table id is not handed out again either */
++    engine_put_value(db, cf, "zz", "z");
++    engine_ids_flush(db);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    /* the segments are sealed by this open and reclaimed */
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    engine_vlog_gc(db);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cf = tidesdb_get_column_family(db, "kv");
++    engine_ids_put_all(db, cf, 'b');
++    engine_ids_flush(db);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    engine_failing_klog[0] = '\0';
++    /* a manifest whose first block will not read: the rebuild adopts every key log on disk */
++    const int fd = (int)syscall(SYS_openat, AT_FDCWD, ENGINE_TEST_MANIFEST_PATH, O_RDWR, 0);
++    ASSERT_TRUE(fd >= 0);
++    static const unsigned char junk[4] = {0xff, 0xff, 0xff, 0xff};
++    ASSERT_EQ((int)syscall(SYS_pwrite64, fd, junk, sizeof(junk), (off_t)12), (int)sizeof(junk));
++    (void)syscall(SYS_close, fd);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cf = NULL;
++    for (int id = 0; !cf && id < 8; id++)
++    {
++        char name[32];
++        snprintf(name, sizeof(name), CF_DIR_PREFIX "%0*d", CF_DIR_ID_DIGITS, id);
++        cf = tidesdb_get_column_family(db, name);
++    }
++    ASSERT_TRUE(cf != NULL);
++    ASSERT_EQ(engine_ids_check(db, cf, 'a'), ENGINE_TEST_IDS_KEYS);
++    ASSERT_EQ(engine_ids_check(db, cf, 'b'), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -13171,6 +13595,11 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
+     RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
+     RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);
++    RUN_TEST(test_engine_a_cut_value_log_hands_out_no_id_again, tests_passed);
++    RUN_TEST(test_engine_a_replayed_log_hands_out_no_id_again, tests_passed);
++    RUN_TEST(test_engine_a_prepared_log_hands_out_no_id_again, tests_passed);
++    RUN_TEST(test_engine_a_key_log_left_behind_hands_out_no_id_again, tests_passed);
++    RUN_TEST(test_engine_an_unreadable_table_from_before_the_field_refuses_the_open, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }
+diff --git a/test/sstable__tests.c b/test/sstable__tests.c
+index a984dbb..4e0e99c 100644
+--- a/test/sstable__tests.c
++++ b/test/sstable__tests.c
+@@ -179,6 +179,37 @@ void test_footer_roundtrip_empty(void)
+     sstable_footer_free(&out);
+ }
+ 
++/* the highest value id a table names travels in its footer, after the histogram. a footer that
++ * ends at the histogram is one an older build wrote, and one cut inside the id is damage */
++void test_footer_records_the_highest_value_id(void)
++{
++    sstable_footer_t in = {0};
++    in.version = TDB_SSTABLE_FORMAT_VERSION;
++    in.min_key = (uint8_t *)"k";
++    in.min_key_size = 1;
++    in.max_key = (uint8_t *)"k";
++    in.max_key_size = 1;
++    in.max_vlog_id = 0x0102030405060708ull;
++
++    uint8_t *buf = NULL;
++    size_t buf_size = 0;
++    ASSERT_EQ(sstable_footer_serialize(&in, &buf, &buf_size), TDB_SUCCESS);
++
++    sstable_footer_t out = {0};
++    ASSERT_EQ(sstable_footer_parse(buf, buf_size, &out), TDB_SUCCESS);
++    ASSERT_TRUE(out.max_vlog_id_known);
++    ASSERT_EQ(out.max_vlog_id, in.max_vlog_id);
++    sstable_footer_free(&out);
++
++    ASSERT_EQ(sstable_footer_parse(buf, buf_size - 8, &out), TDB_SUCCESS);
++    ASSERT_TRUE(!out.max_vlog_id_known);
++    ASSERT_EQ(out.max_vlog_id, 0u);
++    sstable_footer_free(&out);
++
++    ASSERT_EQ(sstable_footer_parse(buf, buf_size - 4, &out), TDB_ERR_CORRUPTION);
++    free(buf);
++}
++
+ /* a bad magic, a wrong version, and a truncated buffer are each rejected as corruption */
+ void test_footer_rejects_bad_input(void)
+ {
+@@ -1691,6 +1722,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_footer_roundtrip, tests_passed);
+     RUN_TEST(test_footer_roundtrip_empty, tests_passed);
+     RUN_TEST(test_footer_rejects_bad_input, tests_passed);
++    RUN_TEST(test_footer_records_the_highest_value_id, tests_passed);
+     RUN_TEST(test_klog_filename, tests_passed);
+     RUN_TEST(test_open_from_manifest, tests_passed);
+     RUN_TEST(test_refcount_basics, tests_passed);
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index 54a7b0b..1962bac 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -181,6 +181,28 @@ void test_open_fresh_empty(void)
+     vlog_close(v);
+ }
+ 
++/* the next id is raised above an id something names and never lowered, and the last id there is
++ * cannot be followed */
++void test_next_id_rises_above_a_named_id(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++    ASSERT_EQ((int)vlog_next_id(v), 1);
++    vlog_raise_next_id(v, 0);
++    ASSERT_EQ((int)vlog_next_id(v), 1);
++    vlog_raise_next_id(v, 1);
++    ASSERT_EQ((int)vlog_next_id(v), 2);
++    vlog_raise_next_id(v, 9);
++    ASSERT_EQ((int)vlog_next_id(v), 10);
++    vlog_raise_next_id(v, 4);
++    ASSERT_EQ((int)vlog_next_id(v), 10);
++    vlog_raise_next_id(v, UINT64_MAX);
++    ASSERT_EQ((int)vlog_next_id(v), 10);
++    uint8_t one = 1;
++    ASSERT_EQ((int)put(v, &one, 1), 10);
++    vlog_close(v);
++}
++
+ void test_roundtrip_one_byte(void)
+ {
+     roundtrip_size(1);
+@@ -1773,6 +1795,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_reclaim_never_retires_a_segment_a_roll_is_publishing, tests_passed);
+     RUN_TEST(test_respill_copies_a_block_under_its_own_chain, tests_passed);
+     RUN_TEST(test_respill_batched_publishes_on_flush, tests_passed);
++    RUN_TEST(test_next_id_rises_above_a_named_id, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+     return tests_failed > 0 ? 1 : 0;
+ }

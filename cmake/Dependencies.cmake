@@ -155,7 +155,11 @@ set(TIDESDB_PATCHES
   # a flushed log whose unlink failed was replayed over what came after it: deleted keys came back, newer writes
   # were hidden and live separated values could not be read. it is emptied, and where that fails too no newer
   # memtable is installed past it, so a crash finds every newer log beside it
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-unlinked-log.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-unlinked-log.patch"
+  # a value log id that a table or a log still names is not handed out again at open: after a power loss under
+  # sync none cut a segment short, a key whose value was lost read the value a later write was given under its
+  # id, another key's, with no error; it now reads as an error. a table's footer records the highest id it names
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-id-reuse.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
