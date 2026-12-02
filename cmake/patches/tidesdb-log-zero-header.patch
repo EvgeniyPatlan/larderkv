@@ -597,3 +597,61 @@ index ea4081e..5ae941b 100644
      RUN_TEST(test_open_keeps_a_file_it_could_not_stat, tests_passed);
      RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
      RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 4c90029..a3e08b0 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -7541,6 +7541,45 @@ void test_engine_names_that_cannot_be_looked_for_change_nothing(void)
+ #endif
+ }
+ 
++/* a log whose header is neither ours nor zeros is one the look for lost names cannot read, whatever
++ * it makes of a log that is all zeros, and the open refuses before the manifest is rebuilt */
++void test_engine_a_log_with_a_foreign_header_fails_the_look(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    engine_make_log_database(db_path, &engine_log_shapes[3]);
++    engine_damage_names(1);
++    char path[ENGINE_TEST_PATH_MAX] = {0};
++    off_t largest = -1;
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    while ((e = readdir(d)) != NULL)
++    {
++        char at[ENGINE_TEST_PATH_MAX];
++        const size_t n = strlen(e->d_name);
++        if (n < 4 || strcmp(e->d_name + n - 4, ".log") != 0) continue;
++        snprintf(at, sizeof(at), "%s%s%.200s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR, e->d_name);
++        struct stat st;
++        ASSERT_EQ(stat(at, &st), 0);
++        if (st.st_size > largest)
++        {
++            largest = st.st_size;
++            snprintf(path, sizeof(path), "%s", at);
++        }
++    }
++    closedir(d);
++    ASSERT_TRUE(largest > BLOCK_MANAGER_HEADER_SIZE);
++    FILE *f = fopen(path, "r+b");
++    ASSERT_TRUE(f != NULL);
++    ASSERT_EQ(fwrite("\xff\xff\xff\xff\xff\xff\xff\xff", 1, BLOCK_MANAGER_HEADER_SIZE, f),
++              (size_t)BLOCK_MANAGER_HEADER_SIZE);
++    ASSERT_EQ(fclose(f), 0);
++    engine_require_refused(db_path, TDB_ERR_IO, NULL, "a foreign header");
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ void test_engine_create_completes_under_sustained_flush(void)
+ {
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+@@ -13599,6 +13638,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_names_that_are_not_lost_refuse_nothing, tests_passed);
+     RUN_TEST(test_engine_a_broken_table_of_a_lost_family_refuses_the_open, tests_passed);
+     RUN_TEST(test_engine_names_that_cannot_be_looked_for_change_nothing, tests_passed);
++    RUN_TEST(test_engine_a_log_with_a_foreign_header_fails_the_look, tests_passed);
+     RUN_TEST(test_engine_a_failed_open_leaves_a_damaged_last_block_alone, tests_passed);
+     RUN_TEST(test_engine_runtime_config_rejects_an_unbacked_encoding, tests_passed);
+     RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
