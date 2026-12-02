@@ -53,7 +53,8 @@ void LTrim(ExecContext& ctx, const ArgList& argv) {
   const bool ok = WriteOneKey(
       ctx, argv[1],
       [&](WriteTxn& txn, int64_t now_ms) {
-        auto obj = LoadObject(txn, ctx.session.db, argv[1], now_ms);
+        // a lost value is a string's: ListTrim answers WRONGTYPE, which needs only the type
+        auto obj = LoadObject(txn, ctx.session.db, argv[1], now_ms, LostPolicy::kTolerate);
         if (!obj.ok()) return obj.status();
         const bool live = obj->state == ObjectState::kLive;
         Status s = ListTrim(txn, ctx.session.db, argv[1], start, stop, now_ms);

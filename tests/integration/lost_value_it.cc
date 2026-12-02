@@ -48,16 +48,21 @@ class LostValueIT : public ::testing::Test {
       for (int i = 0; i < kTtl; ++i, ++lost_blocks) {
         ASSERT_EQ(c->Command({"SET", Key("lt", i), Big(Key("lt", i)), "EX", "100000"}).str, "OK");
       }
-      for (int i = 0; i < 2; ++i, ++lost_blocks) {  // expire while the server is up again
-        ASSERT_EQ(c->Command({"SET", Key("le", i), Big(Key("le", i)), "PX", "3000"}).str, "OK");
-      }
       ASSERT_EQ(c->Command({"HSET", "lh", "f", Big("lh"), "g", "small"}).integer, 2);
       ++lost_blocks;
       ASSERT_EQ(c->Command({"RPUSH", "ll", Big("ll"), "x"}).integer, 2);
       ++lost_blocks;
-      ASSERT_EQ(c->Command({"SET", "xe", "small", "PX", "3000"}).str, "OK");
       for (int i = 0; i < 8000; ++i)
         ASSERT_EQ(c->Command({"SET", "f" + std::to_string(i), std::string(200, 'x')}).str, "OK");
+      // The keys that fall due while the restarted server runs are written last, with a deadline counted
+      // from now, so how long the writes above took does not matter. They must still be there, readable,
+      // when the server stops: a first server that reaped them would leave nothing to be lost or reaped.
+      for (int i = 0; i < 2; ++i, ++lost_blocks) {  // lost, and due after the restart
+        ASSERT_EQ(c->Command({"SET", Key("le", i), Big(Key("le", i)), "PX", "10000"}).str, "OK");
+      }
+      ASSERT_EQ(c->Command({"SET", "xe", "small", "PX", "10000"}).str, "OK");
+      ASSERT_EQ(c->Command({"GET", "xe"}).str, "small") << "xe fell due before the server stopped";
+      ASSERT_EQ(c->Command({"EXISTS", "le0", "le1"}).integer, 2) << "le fell due before the server stopped";
       ASSERT_EQ(s.Terminate(), 0);
       ASSERT_EQ(CutValueLogTail(dir_.path(), lost_blocks), lost_blocks);
     }
@@ -65,6 +70,11 @@ class LostValueIT : public ::testing::Test {
                                            TestServer::Options{.extra_args = args, .dir = dir_.str()});
     c_ = server_->Connect();
     ASSERT_NE(c_, nullptr);
+    // the precondition of the reaper tests: le0 and le1 are lost (an expired readable key would answer nil)
+    for (const char* k : {"le0", "le1"}) {
+      const RespValue r = c_->Command({"GET", k});
+      ASSERT_EQ(r.type, RespValue::Type::kError) << k << ": " << ToDebugString(r);
+    }
   }
 
   static std::string Key(const std::string& p, int i) { return p + std::to_string(i); }
@@ -198,6 +208,7 @@ TEST_F(LostValueIT, AWrongTypeCommandNeedsOnlyTheType) {
                                                                {"SADD", "lp0", "x"},
                                                                {"ZADD", "lp0", "1", "x"},
                                                                {"LLEN", "lp0"},
+                                                               {"LTRIM", "lp0", "0", "1"},
                                                                {"HGET", "lp0", "f"},
                                                                {"SCARD", "lp0"}}) {
     const RespValue r = Cmd(cmd);
@@ -245,7 +256,8 @@ TEST_F(LostValueIT, TheBlindSetFilterIsReadyDespiteALostKey) {
 }
 
 TEST_F(LostValueIT, TheReaperKeepsReapingPastALostKeyThatExpired) {
-  // le0, le1 (lost, deadline 3 s) and xe (readable, same deadline) sit in the same batch of the expire index
+  // le0, le1 (lost, deadline 10 s after the last write) and xe (readable, same deadline) sit in the same
+  // batch of the expire index
   EXPECT_TRUE(WaitFor([&] { return InfoField(*c_, "stats", "expired_keys") >= 1; }, std::chrono::seconds(20)))
       << InfoField(*c_, "stats", "expired_keys") << "\n"
       << server_->StderrSinceStart();
