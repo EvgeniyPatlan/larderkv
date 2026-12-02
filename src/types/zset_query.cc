@@ -54,9 +54,9 @@ Result<std::vector<ScoreMember>> ZsetRange(ReadView& view, uint8_t db, std::stri
 
 Status StoreZset(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::string_view dst,
                  const std::vector<ScoreMember>& items, int64_t now_ms) {
-  auto old = LoadForWrite(txn, db, dst, now_ms);
+  auto old = LoadForWrite(txn, db, dst, now_ms, LostPolicy::kTolerate);
   if (!old.ok()) return old.status();
-  if (old->live()) {
+  if (old->exists()) {  // a lost dst is replaced like any other
     if (Status st = DeleteObject(txn, db, dst, old->meta); !st.ok()) return st;
   }
   if (items.empty()) return Status::Ok();

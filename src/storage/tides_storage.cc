@@ -67,6 +67,10 @@ int ToTdbSync(SyncMode m) {
   return TDB_SYNC_INTERVAL;
 }
 
+Status LostValue(std::string_view what) {
+  return Status::ValueLost(std::string(what) + ": the engine lists the key but cannot read its value");
+}
+
 class TidesIterator final : public Iterator {
  public:
   TidesIterator(tidesdb_iter_t* it, IterOptions opts) : it_(it), opts_(std::move(opts)) {}
@@ -110,6 +114,7 @@ class TidesIterator final : public Iterator {
   }
   std::string_view key() const override { return key_; }
   std::string_view value() const override { return value_; }
+  bool value_lost() const override { return value_lost_; }
 
  private:
   Status RawSeekForPrev(std::string_view t) {
@@ -122,14 +127,27 @@ class TidesIterator final : public Iterator {
                     forward ? "iter next" : "iter prev");
   }
 
-  // Loads the engine's current entry. End of data is OK with engine_valid_ = false.
+  // Loads the engine's current entry. End of data is OK with engine_valid_ = false. An entry whose value
+  // the engine cannot read is a lost value: the iterator stops on it (tolerate_lost_values) or reports it.
   Status Position(int rc, const char* what) {
     engine_valid_ = false;
+    value_lost_ = false;
     if (rc == TDB_ERR_NOT_FOUND) return Status::Ok();
     if (rc != TDB_SUCCESS) return FromTdb(rc, what);
     if (!tidesdb_iter_valid(it_)) return Status::Ok();
     TdbBuffer k, v;
     rc = tidesdb_iter_key_value(it_, &k.data, &k.size, &v.data, &v.size);
+    if (rc == TDB_ERR_IO) {  // the key is readable without its value
+      TdbBuffer key_only;
+      const int key_rc = tidesdb_iter_key(it_, &key_only.data, &key_only.size);
+      if (key_rc != TDB_SUCCESS) return FromTdb(key_rc, "iter key");
+      if (!opts_.tolerate_lost_values) return LostValue("iter value");
+      key_.assign(key_only.view());
+      value_.clear();
+      value_lost_ = true;
+      engine_valid_ = true;
+      return Status::Ok();
+    }
     if (rc != TDB_SUCCESS) return FromTdb(rc, "iter key_value");
     key_.assign(k.view());
     value_.assign(v.view());
@@ -142,7 +160,22 @@ class TidesIterator final : public Iterator {
   std::string key_;
   std::string value_;
   bool engine_valid_ = false;
+  bool value_lost_ = false;
 };
+
+// True when the engine lists `key` in cf: a read of it failed on its value, not on the key.
+bool KeyListed(tidesdb_txn_t* txn, tidesdb_column_family_t* cf, std::string_view key) {
+  tidesdb_iter_options_t opts{};
+  tidesdb_iter_t* it = nullptr;
+  if (tidesdb_iter_new_opts(txn, cf, &opts, &it) != TDB_SUCCESS) return false;
+  bool listed = false;
+  if (tidesdb_iter_seek(it, Bytes(key), key.size()) == TDB_SUCCESS && tidesdb_iter_valid(it)) {
+    TdbBuffer k;
+    listed = tidesdb_iter_key(it, &k.data, &k.size) == TDB_SUCCESS && k.view() == key;
+  }
+  tidesdb_iter_free(it);
+  return listed;
+}
 
 Result<std::string> TxnGet(tidesdb_txn_t* txn, tidesdb_column_family_t* cf, std::string_view key) {
   if (Status st = ValidateKey(key); !st.ok()) return st;
@@ -153,6 +186,7 @@ Result<std::string> TxnGet(tidesdb_txn_t* txn, tidesdb_column_family_t* cf, std:
     v.size = 0;
     return tidesdb_txn_get(txn, cf, Bytes(key), key.size(), &v.data, &v.size);
   });
+  if (rc == TDB_ERR_IO && KeyListed(txn, cf, key)) return LostValue("get");
   if (rc != TDB_SUCCESS) return FromTdb(rc, "get");
   return std::string(v.view());
 }

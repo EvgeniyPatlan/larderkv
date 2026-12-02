@@ -20,6 +20,9 @@ enum class StatusCode : uint8_t {
   kInternal,   // a bug: invariant violated
   kUserError,  // a command-level error; message is the exact Redis reply text
   kTimedOut,   // a deadline passed before the operation could complete (blocking socket I/O)
+  // The engine lists the key but cannot read its value: the value log lost the bytes, or reading them
+  // failed. Nothing else about the key is known. A genuine disk fault reads the same way.
+  kValueLost,
 };
 
 std::string_view StatusCodeName(StatusCode code);
@@ -39,9 +42,11 @@ class [[nodiscard]] Status {
   static Status Internal(std::string msg) { return {StatusCode::kInternal, std::move(msg)}; }
   static Status UserError(std::string reply) { return {StatusCode::kUserError, std::move(reply)}; }
   static Status TimedOut(std::string msg = {}) { return {StatusCode::kTimedOut, std::move(msg)}; }
+  static Status ValueLost(std::string msg) { return {StatusCode::kValueLost, std::move(msg)}; }
 
   bool ok() const { return code_ == StatusCode::kOk; }
   bool IsNotFound() const { return code_ == StatusCode::kNotFound; }
+  bool IsValueLost() const { return code_ == StatusCode::kValueLost; }
   StatusCode code() const { return code_; }
   const std::string& message() const { return message_; }
   // "OK", "NotFound", or "Corruption: bad block".

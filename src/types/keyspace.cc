@@ -11,9 +11,9 @@ Result<int64_t> DeleteKeys(WriteTxn& txn, uint8_t db, const std::vector<std::str
                            int64_t now_ms) {
   int64_t deleted = 0;
   for (std::string_view key : keys) {
-    auto obj = LoadForWrite(txn, db, key, now_ms);
+    auto obj = LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate);
     if (!obj.ok()) return obj.status();
-    if (!obj->live()) continue;
+    if (!obj->exists()) continue;  // a lost key exists: its record goes, whatever it held
     if (Status st = DeleteObject(txn, db, key, obj->meta); !st.ok()) return st;
     ++deleted;
   }
@@ -24,17 +24,17 @@ Result<int64_t> CountExisting(ReadView& view, uint8_t db, const std::vector<std:
                               int64_t now_ms) {
   int64_t n = 0;
   for (std::string_view key : keys) {
-    auto obj = LoadObject(view, db, key, now_ms);
+    auto obj = LoadObject(view, db, key, now_ms, LostPolicy::kTolerate);
     if (!obj.ok()) return obj.status();
-    if (obj->live()) ++n;
+    if (obj->exists()) ++n;
   }
   return n;
 }
 
 Result<std::string> TypeOf(ReadView& view, uint8_t db, std::string_view key, int64_t now_ms) {
-  auto obj = LoadObject(view, db, key, now_ms);
+  auto obj = LoadObject(view, db, key, now_ms, LostPolicy::kTolerate);
   if (!obj.ok()) return obj.status();
-  return obj->live() ? std::string(encoding::TypeName(obj->meta.type)) : std::string("none");
+  return obj->exists() ? std::string(encoding::TypeName(obj->meta.type)) : std::string("none");
 }
 
 Status FlushDb(WriteTxn& txn, uint8_t db) {
@@ -55,12 +55,17 @@ Status FlushAll(WriteTxn& txn) {
 }
 
 Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms) {
-  auto it = view.NewIterator(ColumnFamily::kMeta,
-                             {encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))});
+  IterOptions range{encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))};
+  range.tolerate_lost_values = true;  // a key whose value is lost is a key: its deadline cannot be told
+  auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
   if (!it.ok()) return it.status();
   uint64_t n = 0;
   Status st = (*it)->SeekToFirst();
   for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+    if ((*it)->value_lost()) {
+      ++n;
+      continue;
+    }
     auto meta = encoding::DecodeMetadata((*it)->value());
     if (!meta.ok()) return meta.status();
     if (!meta->meta.IsExpired(now_ms)) ++n;
@@ -84,8 +89,16 @@ bool ConditionHolds(const ExpireCondition& c, int64_t current, int64_t when) {
 
 Result<int64_t> SetKeyExpire(WriteTxn& txn, uint8_t db, std::string_view key, int64_t when_ms,
                              const ExpireCondition& cond, int64_t now_ms) {
-  auto obj = LoadForWrite(txn, db, key, now_ms);
+  auto obj = LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate);
   if (!obj.ok()) return obj.status();
+  if (obj->lost()) {
+    // A deadline in the past removes the key whatever it held. Any other needs the record it is written into
+    // (the value is in it), and a condition needs the deadline it compares with: both are lost.
+    const bool plain = !cond.nx && !cond.xx && !cond.gt && !cond.lt;
+    if (!plain || when_ms > now_ms) return LostValueError(key);
+    if (Status st = DeleteObject(txn, db, key, obj->meta); !st.ok()) return st;
+    return int64_t{1};
+  }
   if (!obj->live() || !ConditionHolds(cond, obj->meta.expire_ms, when_ms)) return int64_t{0};
   const Status st = when_ms <= now_ms ? DeleteObject(txn, db, key, obj->meta)
                                       : SetObjectExpire(txn, db, key, *obj, when_ms);
@@ -112,13 +125,14 @@ Result<int64_t> PersistKey(WriteTxn& txn, uint8_t db, std::string_view key, int6
 
 Result<int64_t> RenameKey(WriteTxn& txn, uint8_t db, std::string_view src, std::string_view dst, bool nx,
                           int64_t now_ms) {
-  auto from = LoadForWrite(txn, db, src, now_ms);
+  auto from = LoadForWrite(txn, db, src, now_ms, LostPolicy::kTolerate);
   if (!from.ok()) return from.status();
-  if (!from->live()) return Status::UserError(std::string(kErrNoSuchKey));
+  if (!from->exists()) return Status::UserError(std::string(kErrNoSuchKey));
   if (src == dst) return int64_t{nx ? 0 : 1};
-  auto to = LoadForWrite(txn, db, dst, now_ms);
+  if (from->lost()) return LostValueError(src);  // there is nothing to move
+  auto to = LoadForWrite(txn, db, dst, now_ms, LostPolicy::kTolerate);
   if (!to.ok()) return to.status();
-  if (to->live()) {
+  if (to->exists()) {  // a lost dst is replaced like any other
     if (nx) return int64_t{0};
     if (Status st = DeleteObject(txn, db, dst, to->meta); !st.ok()) return st;
   }

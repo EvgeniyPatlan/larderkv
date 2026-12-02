@@ -10,6 +10,7 @@ namespace larderkv {
 namespace {
 
 Result<bool> AnyMeta(ReadView& view, IterOptions range) {
+  range.tolerate_lost_values = true;  // only whether there is a key
   auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
   if (!it.ok()) return it.status();
   if (Status st = (*it)->SeekToFirst(); !st.ok()) return st;  // reaching the end is OK, not an error
@@ -19,9 +20,10 @@ Result<bool> AnyMeta(ReadView& view, IterOptions range) {
 // Calls fn(user_key) for the slot's meta records in db 0 until fn returns false. [0][slot] .. [0][slot+1]:
 // valid for 16383 too ([0][0x40][0x00] sorts after every slot).
 Status ForSlotKeys(ReadView& view, uint16_t slot, const std::function<bool(std::string_view)>& fn) {
-  auto it = view.NewIterator(
-      ColumnFamily::kMeta,
-      {encoding::MetaSlotPrefix(0, slot), encoding::MetaSlotPrefix(0, static_cast<uint16_t>(slot + 1))});
+  IterOptions range{encoding::MetaSlotPrefix(0, slot),
+                    encoding::MetaSlotPrefix(0, static_cast<uint16_t>(slot + 1))};
+  range.tolerate_lost_values = true;  // only the keys are read
+  auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
   if (!it.ok()) return it.status();
   Status st = (*it)->SeekToFirst();
   for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {

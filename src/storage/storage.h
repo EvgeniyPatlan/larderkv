@@ -26,6 +26,11 @@ struct IterOptions {
   // memory owned by its (long-lived, mostly idle) thread. Results are the same; storages without a
   // cache ignore it.
   bool fill_cache = true;
+  // false: an entry whose value cannot be read (see Status::ValueLost) fails the positioning call that
+  // reaches it, with that status. true: the iterator stops on it as on any entry, key() is its key,
+  // value() is empty and value_lost() is true; a caller that sets this checks value_lost() before it
+  // reads value(), since an empty value can also be a real one.
+  bool tolerate_lost_values = false;
 };
 
 // A new Iterator is unpositioned (Valid() == false) until a Seek* call.
@@ -50,12 +55,15 @@ class Iterator {
   virtual bool Valid() const = 0;
   virtual std::string_view key() const = 0;
   virtual std::string_view value() const = 0;
+  // Valid() and the entry's value could not be read (IterOptions::tolerate_lost_values).
+  virtual bool value_lost() const { return false; }
 };
 
 class ReadView {
  public:
   virtual ~ReadView() = default;
-  // NotFound when absent; InvalidArgument for an empty key.
+  // NotFound when absent; InvalidArgument for an empty key; ValueLost when the key is there but its value
+  // cannot be read.
   virtual Result<std::string> Get(ColumnFamily cf, std::string_view key) = 0;
   virtual Result<std::unique_ptr<Iterator>> NewIterator(ColumnFamily cf, IterOptions opts = {}) = 0;
 };

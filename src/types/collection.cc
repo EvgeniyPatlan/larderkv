@@ -15,7 +15,9 @@ namespace {
 Result<Collection> Typed(Result<StoredObject> obj, uint8_t db, std::string_view key,
                          encoding::ValueType type) {
   if (!obj.ok()) return obj.status();
-  if (obj->live() && obj->meta.type != type) return Status::UserError(std::string(kErrWrongType));
+  // A lost value is a string's (see ObjectState::kLost): the type, which is all this needs, is known.
+  if (obj->lost() || (obj->live() && obj->meta.type != type))
+    return Status::UserError(std::string(kErrWrongType));
   Collection c;
   c.db = db;
   c.key = std::string(key);
@@ -44,14 +46,14 @@ std::string Collection::SubkeyFor(std::string_view field) const {
 
 Result<Collection> LoadCollection(ReadView& view, uint8_t db, std::string_view key, encoding::ValueType type,
                                   int64_t now_ms) {
-  auto obj = LoadObject(view, db, key, now_ms);
+  auto obj = LoadObject(view, db, key, now_ms, LostPolicy::kTolerate);
   if (obj.ok() && obj->state == ObjectState::kExpired) obj = StoredObject{};
   return Typed(std::move(obj), db, key, type);
 }
 
 Result<Collection> LoadCollectionForWrite(WriteTxn& txn, uint8_t db, std::string_view key,
                                           encoding::ValueType type, int64_t now_ms) {
-  return Typed(LoadForWrite(txn, db, key, now_ms), db, key, type);
+  return Typed(LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate), db, key, type);
 }
 
 Status InitCollection(Collection* c, encoding::ValueType type, OidAllocator& oids) {

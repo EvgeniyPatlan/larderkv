@@ -44,8 +44,10 @@ Result<size_t> ExpireReaper::DeleteDue(uint8_t db, std::span<const Due> due) {
   const Status st = engine_.Write(db, keys, [&](WriteTxn& txn, int64_t now_ms) {
     deleted = 0;  // fn re-runs after a commit conflict
     for (const Due& d : due) {
-      auto obj = LoadObject(txn, db, d.key, now_ms);
+      auto obj = LoadObject(txn, db, d.key, now_ms, LostPolicy::kTolerate);
       if (!obj.ok()) return obj.status();
+      // A lost record cannot be shown to carry this deadline, so it is never deleted on a guess (kExpired
+      // is what `same` asks for) and only the entry that fell due goes: the cycle must go on past it.
       // kExpired (not just "exists"): a bogus entry can never delete live, non-expiring data.
       const bool same = obj->state == ObjectState::kExpired &&
                         static_cast<uint64_t>(obj->meta.expire_ms) == d.expire_ms && obj->meta.oid == d.oid;

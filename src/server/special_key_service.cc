@@ -29,6 +29,7 @@ Status ScanChunk(Storage& storage, SpecialKeyFilter& filter, const std::atomic<b
   // extra cache of resident memory), and a full pass would replace the workload's hot set anyway.
   IterOptions opts;
   opts.fill_cache = false;
+  opts.tolerate_lost_values = true;  // a key whose value is lost is special: its deadline cannot be told
   auto it = (*view)->NewIterator(ColumnFamily::kMeta, std::move(opts));
   if (!it.ok()) return it.status();
   Iterator& i = **it;
@@ -37,7 +38,7 @@ Status ScanChunk(Storage& storage, SpecialKeyFilter& filter, const std::atomic<b
   size_t n = 0;
   while (st.ok() && i.Valid() && n < kScanChunk) {
     if (n % kStopCheckEvery == 0 && stop.load(std::memory_order_relaxed)) return Status::Ok();
-    if (encoding::MetaIsSpecial(i.value())) {
+    if (i.value_lost() || encoding::MetaIsSpecial(i.value())) {
       filter.Insert(i.key());
       ++*specials;
     }

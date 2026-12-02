@@ -133,12 +133,14 @@ void SpecialKeyFilter::NoteSkippedRead() noexcept { skipped_.fetch_add(1, std::m
 uint64_t SpecialKeyFilter::skipped_reads() const noexcept { return skipped_.load(std::memory_order_relaxed); }
 
 Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter) {
-  auto it = view.NewIterator(ColumnFamily::kMeta);
+  IterOptions opts;
+  opts.tolerate_lost_values = true;  // special, as the scan that fills the filter takes it
+  auto it = view.NewIterator(ColumnFamily::kMeta, std::move(opts));
   if (!it.ok()) return it.status();
   SpecialKeyCheck out;
   Status st = (*it)->SeekToFirst();
   while (st.ok() && (*it)->Valid()) {
-    if (encoding::MetaIsSpecial((*it)->value())) {
+    if ((*it)->value_lost() || encoding::MetaIsSpecial((*it)->value())) {
       ++out.specials;
       if (!filter.MayContain((*it)->key())) ++out.missing;
     }

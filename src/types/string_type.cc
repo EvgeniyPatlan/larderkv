@@ -43,20 +43,22 @@ Status StringSet(WriteTxn& txn, uint8_t db, std::string_view key, std::string_vi
     out->read_skipped = true;
     return WriteString(txn, db, key, value, opts.expire_ms, StoredObject{});
   }
-  auto old = LoadForWrite(txn, db, key, now_ms);
+  // A lost old value is replaced like any other: only what the command reads of it (GET, KEEPTTL) fails.
+  auto old = LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate);
   if (!old.ok()) return old.status();
+  if (old->lost() && (opts.get || opts.keep_ttl)) return LostValueError(key);
   if (opts.get && old->live()) {
     if (!old->IsString()) return WrongType();
     out->old_value = old->payload;
   }
-  if ((opts.condition == Condition::kIfMissing && old->live()) ||
-      (opts.condition == Condition::kIfExists && !old->live())) {
+  if ((opts.condition == Condition::kIfMissing && old->exists()) ||
+      (opts.condition == Condition::kIfExists && !old->exists())) {
     return Status::Ok();
   }
   out->written = true;
   const int64_t expire_ms = opts.keep_ttl ? (old->live() ? old->meta.expire_ms : 0) : opts.expire_ms;
   if (expire_ms != 0 && expire_ms <= now_ms) {  // EXAT/PXAT in the past: set, then already expired
-    return old->live() ? DeleteObject(txn, db, key, old->meta) : Status::Ok();
+    return old->exists() ? DeleteObject(txn, db, key, old->meta) : Status::Ok();
   }
   return WriteString(txn, db, key, value, expire_ms, *old);
 }
@@ -77,9 +79,9 @@ Result<bool> StringMultiSet(WriteTxn& txn, uint8_t db, const std::vector<KeyValu
   if (skipped_reads != nullptr) *skipped_reads = 0;
   if (only_if_none_exist) {
     for (const auto& [key, value] : pairs) {
-      auto obj = LoadForWrite(txn, db, key, now_ms);
+      auto obj = LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate);
       if (!obj.ok()) return obj.status();
-      if (obj->live()) return false;
+      if (obj->exists()) return false;
     }
   }
   for (const auto& [key, value] : pairs) {
@@ -88,7 +90,7 @@ Result<bool> StringMultiSet(WriteTxn& txn, uint8_t db, const std::vector<KeyValu
       if (skipped_reads != nullptr) ++*skipped_reads;
       continue;
     }
-    auto old = LoadForWrite(txn, db, key, now_ms);
+    auto old = LoadForWrite(txn, db, key, now_ms, LostPolicy::kTolerate);
     if (!old.ok()) return old.status();
     if (Status st = WriteString(txn, db, key, value, 0, *old); !st.ok()) return st;
   }

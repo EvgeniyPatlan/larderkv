@@ -41,6 +41,11 @@ void ReplyError(ExecContext& ctx, const Status& st) {
     case StatusCode::kNoSpace:
       spdlog::error("write failed, disk full: {}", st.message());
       return ctx.reply.Error("ERR disk full, writes disabled");
+    case StatusCode::kValueLost:
+      // A value the engine lists but cannot read, met where no command named the key (the element of a
+      // collection, a value inside a script). The commands that load a key's record answer with the key.
+      spdlog::error("a stored value cannot be read, client id={}: {}", ctx.session.id, st.ToString());
+      return ctx.reply.Error(kErrValueLost);
     default:
       spdlog::error("command failed for client id={}: {}", ctx.session.id, st.ToString());
       return ctx.reply.Error(kErrStorage);

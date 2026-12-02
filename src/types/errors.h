@@ -95,6 +95,8 @@ inline constexpr std::string_view kErrInternal = "ERR internal error";
 // LarderKV-only: a storage failure behind a command (reply_util.cc ReplyError; a FULLRESYNC whose
 // snapshot could not be taken). The detail is logged, never sent (spec §5.4).
 inline constexpr std::string_view kErrStorage = "ERR storage error";
+inline constexpr std::string_view kErrValueLost =
+    "ERR a stored value cannot be read: it was lost from storage";
 
 // M4 sorted sets (zslParseRange, zslParseLexRange, ZADD/ZINCRBY NaN, ZUNION WEIGHTS).
 inline constexpr std::string_view kErrMinMaxNotFloat = "ERR min or max is not a float";

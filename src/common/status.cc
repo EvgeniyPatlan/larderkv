@@ -26,6 +26,8 @@ std::string_view StatusCodeName(StatusCode code) {
       return "UserError";
     case StatusCode::kTimedOut:
       return "TimedOut";
+    case StatusCode::kValueLost:
+      return "ValueLost";
   }
   return "Unknown";
 }

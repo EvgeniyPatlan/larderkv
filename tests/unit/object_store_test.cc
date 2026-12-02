@@ -260,5 +260,51 @@ TEST_F(ObjectStoreTest, PutObjectMetaKeepsTheExpireEntry) {
   EXPECT_EQ(obj->meta.size, 2u);
   EXPECT_TRUE((*view)->Get(ColumnFamily::kExpire, encoding::ExpireKeyFor(0, 9000, "s")).ok());
 }
+
+// A view over which every read of the meta key of "lost" answers ValueLost, as the engine does when the value
+// log lost the bytes of a key it still lists.
+class LostView final : public ReadView {
+ public:
+  Result<std::string> Get(ColumnFamily, std::string_view key) override {
+    if (key == MetaKeyFor(0, "lost")) return Status::ValueLost("the engine lists the key");
+    return Status::NotFound();
+  }
+  Result<std::unique_ptr<Iterator>> NewIterator(ColumnFamily, IterOptions) override {
+    return Status::Internal("not used");
+  }
+};
+
+TEST(LostObject, StrictLoadAnswersAnErrorThatNamesTheKey) {
+  LostView view;
+  auto obj = LoadObject(view, 0, "lost", kNow);
+  ASSERT_FALSE(obj.ok());
+  EXPECT_EQ(obj.status().code(), StatusCode::kUserError);
+  EXPECT_NE(obj.status().message().find("'lost'"), std::string::npos) << obj.status().message();
+  EXPECT_EQ(obj.status().message().find("storage error"), std::string::npos);
+}
+
+TEST(LostObject, TolerantLoadReportsAKeyThatExistsAsAString) {
+  LostView view;
+  auto obj = LoadObject(view, 0, "lost", kNow, LostPolicy::kTolerate);
+  ASSERT_TRUE(obj.ok()) << obj.status().ToString();
+  EXPECT_TRUE(obj->lost());
+  EXPECT_TRUE(obj->exists());
+  EXPECT_FALSE(obj->live());
+  EXPECT_EQ(obj->meta.type, ValueType::kString);
+  EXPECT_EQ(obj->meta.expire_ms, 0);
+  auto missing = LoadObject(view, 0, "other", kNow, LostPolicy::kTolerate);
+  ASSERT_TRUE(missing.ok());
+  EXPECT_FALSE(missing->exists());
+}
+
+TEST(LostObject, TheErrorShowsAKeyThatCannotBreakTheReply) {
+  const std::string msg = LostValueError(std::string("a'b\r\n\x01\xff") + std::string(300, 'z')).message();
+  EXPECT_EQ(msg.find('\r'), std::string::npos);
+  EXPECT_EQ(msg.find('\n'), std::string::npos);
+  EXPECT_NE(msg.find("a\\x27b\\x0d\\x0a\\x01\\xff"), std::string::npos) << msg;
+  EXPECT_NE(msg.find("..."), std::string::npos);
+  EXPECT_LT(msg.size(), 300u);
+}
+
 }  // namespace
 }  // namespace larderkv

@@ -101,8 +101,9 @@ Result<std::vector<ZsetSource>> LoadZsetSources(ReadView& view, uint8_t db,
   std::vector<ZsetSource> out;
   out.reserve(keys.size());
   for (std::string_view key : keys) {
-    auto obj = LoadObject(view, db, key, now_ms);
+    auto obj = LoadObject(view, db, key, now_ms, LostPolicy::kTolerate);
     if (!obj.ok()) return obj.status();
+    if (obj->lost()) return Status::UserError(std::string(kErrWrongType));  // a lost value is a string's
     ZsetSource src;
     if (obj->live()) {
       const ValueType type = obj->meta.type;

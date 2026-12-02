@@ -11,14 +11,23 @@ namespace {
 
 using encoding::ValueType;
 
+// A key whose value is lost is listed as a live string (see ObjectState::kLost): its deadline cannot be told.
 IterOptions DbRange(uint8_t db) {
-  return {encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))};
+  IterOptions o{encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))};
+  o.tolerate_lost_values = true;
+  return o;
 }
 
 // Decodes the current entry. *live is false for expired objects.
 Status Current(const Iterator& it, int64_t now_ms, std::string* user_key, ValueType* type, bool* live) {
   encoding::MetaKey mk;
   if (!encoding::DecodeMetaKey(it.key(), &mk)) return Status::Corruption("bad meta key");
+  if (it.value_lost()) {
+    *user_key = std::string(mk.user_key);
+    *type = ValueType::kString;
+    *live = true;
+    return Status::Ok();
+  }
   auto meta = encoding::DecodeMetadata(it.value());
   if (!meta.ok()) return meta.status();
   *user_key = std::string(mk.user_key);

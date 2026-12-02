@@ -12,7 +12,19 @@
 //   meta.expire_ms != 0  <=>  an entry ExpireKeyFor(db, expire_ms, key) -> oid exists.
 namespace larderkv {
 
-enum class ObjectState : uint8_t { kMissing, kExpired, kLive };
+// kLost: the meta record is listed but its value cannot be read (Status::ValueLost). Only the loaders told to
+// tolerate it (LostPolicy::kTolerate) report it, and the caller then decides, per command, what a key that
+// exists, is a string (collection records are far below the value separation threshold, only a string's can
+// be separated) and has an unknown deadline and value allows. meta is a string without a deadline; live() is
+// false, so a caller that does not look for lost() takes the key for a missing one.
+enum class ObjectState : uint8_t { kMissing, kExpired, kLive, kLost };
+
+// What a loader does with a key whose value is lost: fail with LostValueError (naming the key), or report
+// kLost.
+enum class LostPolicy : uint8_t { kError, kTolerate };
+
+// The reply of a command that needs the value or the deadline of key and finds it lost.
+Status LostValueError(std::string_view key);
 
 struct StoredObject {
   ObjectState state = ObjectState::kMissing;
@@ -20,6 +32,9 @@ struct StoredObject {
   std::string payload;  // STRING value
 
   bool live() const { return state == ObjectState::kLive; }
+  bool lost() const { return state == ObjectState::kLost; }
+  // The key is there, whether or not anything of it can be read.
+  bool exists() const { return live() || lost(); }
   bool IsString() const { return live() && meta.type == encoding::ValueType::kString; }
 };
 
@@ -27,11 +42,15 @@ std::string ExpireValue(uint64_t oid);  // value of an expire-CF entry: big-endi
 bool DecodeExpireValue(std::string_view value, uint64_t* oid);  // M7b D2: false unless 8 bytes
 
 // Reads (db, key). An object whose deadline is <= now_ms is reported as kExpired.
-Result<StoredObject> LoadObject(ReadView& view, uint8_t db, std::string_view key, int64_t now_ms);
+Result<StoredObject> LoadObject(ReadView& view, uint8_t db, std::string_view key, int64_t now_ms,
+                                LostPolicy lost = LostPolicy::kError);
 // For writers: like LoadObject, but an expired object is deleted in txn (with its expire
 // entry and collection data) and reported as kMissing.
-Result<StoredObject> LoadForWrite(WriteTxn& txn, uint8_t db, std::string_view key, int64_t now_ms);
-// Deletes meta, the expire entry (if any) and the collection data of the object.
+Result<StoredObject> LoadForWrite(WriteTxn& txn, uint8_t db, std::string_view key, int64_t now_ms,
+                                  LostPolicy lost = LostPolicy::kError);
+// Deletes meta, the expire entry (if any) and the collection data of the object. Given the meta of a lost
+// object it deletes the meta record only: the expire entry it may have had names a deadline nobody can read,
+// stays, and is dropped by the reaper when it falls due (the record it names no longer says that deadline).
 Status DeleteObject(WriteTxn& txn, uint8_t db, std::string_view key, const encoding::Metadata& meta);
 // Replaces `old` (from LoadForWrite) with a string. expire_ms is absolute; 0 = no expiry.
 Status WriteString(WriteTxn& txn, uint8_t db, std::string_view key, std::string_view value, int64_t expire_ms,

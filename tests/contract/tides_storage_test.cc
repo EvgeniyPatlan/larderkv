@@ -14,6 +14,7 @@
 #include "exec/lock_manager.h"
 #include "storage/tides_storage.h"
 #include "support/temp_dir.h"
+#include "support/vlog_cut.h"
 
 extern "C" {
 #include <db.h>
@@ -717,6 +718,107 @@ TEST(TidesStorage, BatchWriteCostIsLinear) {
   const double small = BatchWriteSeconds(engine, 4000);
   const double large = BatchWriteSeconds(engine, 16000);
   EXPECT_LT(large, 8 * small) << "4000 writes: " << small << " s, 16000 writes: " << large << " s";
+}
+
+// Values the engine lists but cannot read: the newest value log segment loses its tail while the store is
+// down (what a power loss can leave), so the last `lost` of `total` separated values name bytes that are
+// gone.
+std::string BigValue(int i) { return std::string(3000, static_cast<char>('a' + i % 26)); }
+
+void WriteThenLoseTheTail(const TempDir& dir, int total, int lost) {
+  {
+    auto s = MustOpen(OptionsFor(dir));
+    ASSERT_NE(s, nullptr);
+    auto txn = s->BeginWrite();
+    ASSERT_TRUE(txn.ok());
+    for (int i = 0; i < total; ++i) {
+      ASSERT_TRUE((*txn)->Put(ColumnFamily::kMeta, "k" + std::to_string(100 + i), BigValue(i)).ok());
+    }
+    ASSERT_TRUE((*txn)->Put(ColumnFamily::kMeta, "small", "v").ok());
+    ASSERT_TRUE((*txn)->Commit().ok());
+    ASSERT_TRUE(s->Checkpoint().ok());
+  }
+  ASSERT_EQ(CutValueLogTail(dir.path(), static_cast<size_t>(lost)), static_cast<size_t>(lost));
+}
+
+TEST(TidesStorageLostValue, GetSaysTheValueIsLostAndNotThatTheKeyIsMissingOrFailed) {
+  TempDir dir;
+  WriteThenLoseTheTail(dir, 10, 3);
+  auto s = MustOpen(OptionsFor(dir));
+  ASSERT_NE(s, nullptr);
+  auto view = s->BeginRead();
+  ASSERT_TRUE(view.ok());
+  for (int i = 0; i < 7; ++i) {
+    auto v = (*view)->Get(ColumnFamily::kMeta, "k" + std::to_string(100 + i));
+    ASSERT_TRUE(v.ok()) << i << ": " << v.status().ToString();
+    EXPECT_EQ(*v, BigValue(i));
+  }
+  for (int i = 7; i < 10; ++i) {
+    auto v = (*view)->Get(ColumnFamily::kMeta, "k" + std::to_string(100 + i));
+    ASSERT_FALSE(v.ok());
+    EXPECT_EQ(v.status().code(), StatusCode::kValueLost) << v.status().ToString();
+  }
+  auto none = (*view)->Get(ColumnFamily::kMeta, "k999");
+  ASSERT_FALSE(none.ok());
+  EXPECT_TRUE(none.status().IsNotFound()) << none.status().ToString();
+  auto small = (*view)->Get(ColumnFamily::kMeta, "small");
+  ASSERT_TRUE(small.ok());
+  EXPECT_EQ(*small, "v");
+  // inside a write transaction too, which stays usable
+  auto txn = s->BeginWrite();
+  ASSERT_TRUE(txn.ok());
+  EXPECT_EQ((*txn)->Get(ColumnFamily::kMeta, "k109").status().code(), StatusCode::kValueLost);
+  ASSERT_TRUE((*txn)->Put(ColumnFamily::kMeta, "k109", "replaced").ok());
+  EXPECT_EQ(*(*txn)->Get(ColumnFamily::kMeta, "k109"), "replaced");  // its own write is not lost
+  ASSERT_TRUE((*txn)->Commit().ok());
+  EXPECT_EQ(*(*view)->Get(ColumnFamily::kMeta, "k109"), "replaced");
+}
+
+TEST(TidesStorageLostValue, AnIteratorReportsALostValueUnlessToldToTolerateIt) {
+  TempDir dir;
+  WriteThenLoseTheTail(dir, 10, 3);
+  auto s = MustOpen(OptionsFor(dir));
+  ASSERT_NE(s, nullptr);
+  auto view = s->BeginRead();
+  ASSERT_TRUE(view.ok());
+  {  // strict: the walk stops at the first lost value with the status for it
+    auto it = (*view)->NewIterator(ColumnFamily::kMeta);
+    ASSERT_TRUE(it.ok());
+    Status st = (*it)->SeekToFirst();
+    int seen = 0;
+    for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) ++seen;
+    EXPECT_EQ(st.code(), StatusCode::kValueLost) << st.ToString();
+    EXPECT_EQ(seen, 7);
+    EXPECT_FALSE((*it)->Valid());
+  }
+  for (bool backward : {false, true}) {  // tolerant: every key is there, the lost ones say so
+    IterOptions o;
+    o.tolerate_lost_values = true;
+    auto it = (*view)->NewIterator(ColumnFamily::kMeta, o);
+    ASSERT_TRUE(it.ok());
+    Status st = backward ? (*it)->SeekToLast() : (*it)->SeekToFirst();
+    std::vector<std::string> keys;
+    int lost = 0;
+    for (; st.ok() && (*it)->Valid(); st = backward ? (*it)->Prev() : (*it)->Next()) {
+      keys.emplace_back((*it)->key());
+      if ((*it)->value_lost()) {
+        ++lost;
+        EXPECT_TRUE((*it)->value().empty());
+      } else if ((*it)->key() != "small") {
+        const int i = std::stoi(std::string((*it)->key().substr(1))) - 100;
+        EXPECT_EQ((*it)->value(), BigValue(i)) << (*it)->key();
+      }
+    }
+    ASSERT_TRUE(st.ok()) << st.ToString();
+    EXPECT_EQ(keys.size(), 11u);
+    EXPECT_EQ(lost, 3);
+    // a seek onto a lost key lands on it
+    st = (*it)->Seek("k108");
+    ASSERT_TRUE(st.ok()) << st.ToString();
+    ASSERT_TRUE((*it)->Valid());
+    EXPECT_EQ((*it)->key(), "k108");
+    EXPECT_TRUE((*it)->value_lost());
+  }
 }
 
 }  // namespace

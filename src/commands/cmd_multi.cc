@@ -36,7 +36,7 @@ void Watch(ExecContext& ctx, const ArgList& argv) {
   const Status st = ctx.server.engine().Read([&](ReadView& view, int64_t now_ms) {
     for (size_t i = 1; i < argv.size(); ++i) {
       if (!fresh[i]) continue;
-      auto obj = LoadObject(view, s.db, argv[i], now_ms);
+      auto obj = LoadObject(view, s.db, argv[i], now_ms, LostPolicy::kTolerate);  // only its expiry matters
       if (!obj.ok()) return obj.status();
       expired[i] = obj->state == ObjectState::kExpired ? 1 : 0;
     }
@@ -81,7 +81,7 @@ Result<bool> WatchFailed(ExecContext& ctx) {
   for (const DbKey& k : ctx.server.watches().KeysWatchedLive(*w)) {
     bool expired = false;
     const Status st = ctx.server.engine().Read([&](ReadView& view, int64_t now_ms) {  // routed into the batch
-      auto obj = LoadObject(view, k.db, k.key, now_ms);
+      auto obj = LoadObject(view, k.db, k.key, now_ms, LostPolicy::kTolerate);
       if (!obj.ok()) return obj.status();
       expired = obj->state == ObjectState::kExpired;
       return Status::Ok();

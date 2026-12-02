@@ -13,6 +13,8 @@
 namespace larderkv {
 namespace {
 
+constexpr size_t kLostKeyShown = 128;  // bytes of the key an error reply shows
+
 using encoding::Metadata;
 using encoding::ValueType;
 
@@ -48,10 +50,32 @@ bool DecodeExpireValue(std::string_view value, uint64_t* oid) {
   return value.size() == 8 && coding::GetFixed64BE(&value, oid);
 }
 
-Result<StoredObject> LoadObject(ReadView& view, uint8_t db, std::string_view key, int64_t now_ms) {
+Status LostValueError(std::string_view key) {
+  std::string shown;
+  for (char c : key.substr(0, kLostKeyShown)) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u >= 0x20 && u < 0x7f && c != '\'' && c != '\\') {
+      shown += c;
+    } else {
+      static constexpr char kHex[] = "0123456789abcdef";
+      shown += {'\\', 'x', kHex[u >> 4], kHex[u & 15]};
+    }
+  }
+  if (key.size() > kLostKeyShown) shown += "...";
+  return Status::UserError("ERR the value of key '" + shown + "' cannot be read: it was lost from storage");
+}
+
+Result<StoredObject> LoadObject(ReadView& view, uint8_t db, std::string_view key, int64_t now_ms,
+                                LostPolicy lost) {
   auto raw = view.Get(ColumnFamily::kMeta, encoding::MetaKeyFor(db, key));
   if (!raw.ok()) {
     if (raw.status().IsNotFound()) return StoredObject{};
+    if (raw.status().IsValueLost()) {
+      if (lost == LostPolicy::kError) return LostValueError(key);
+      StoredObject obj;
+      obj.state = ObjectState::kLost;
+      return obj;
+    }
     return raw.status();
   }
   auto decoded = encoding::DecodeMetadata(*raw);
@@ -63,8 +87,9 @@ Result<StoredObject> LoadObject(ReadView& view, uint8_t db, std::string_view key
   return obj;
 }
 
-Result<StoredObject> LoadForWrite(WriteTxn& txn, uint8_t db, std::string_view key, int64_t now_ms) {
-  auto obj = LoadObject(txn, db, key, now_ms);
+Result<StoredObject> LoadForWrite(WriteTxn& txn, uint8_t db, std::string_view key, int64_t now_ms,
+                                  LostPolicy lost) {
+  auto obj = LoadObject(txn, db, key, now_ms, lost);
   if (!obj.ok() || obj->state != ObjectState::kExpired) return obj;
   if (Status st = DeleteObject(txn, db, key, obj->meta); !st.ok()) return st;
   return StoredObject{};

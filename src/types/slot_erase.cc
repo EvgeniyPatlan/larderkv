@@ -9,7 +9,9 @@ namespace larderkv {
 Result<ExpireDeletes> CollectExpireDeletes(ReadView& view, uint16_t first, uint16_t last,
                                            std::string_view after, size_t limit) {
   ExpireDeletes out;
-  auto it = view.NewIterator(ColumnFamily::kMeta, SlotRangeBounds(first, last));
+  IterOptions bounds = SlotRangeBounds(first, last);
+  bounds.tolerate_lost_values = true;
+  auto it = view.NewIterator(ColumnFamily::kMeta, std::move(bounds));
   if (!it.ok()) return it.status();
   Status st = after.empty() ? (*it)->SeekToFirst() : (*it)->Seek(after);
   if (st.ok() && !after.empty() && (*it)->Valid() && (*it)->key() == after) st = (*it)->Next();
@@ -18,9 +20,12 @@ Result<ExpireDeletes> CollectExpireDeletes(ReadView& view, uint16_t first, uint1
     if (walked++ >= limit) return out;  // more to walk: resume after the last key
     encoding::MetaKey mk;
     if (!encoding::DecodeMetaKey((*it)->key(), &mk)) return Status::Corruption("undecodable meta key");
+    out.resume_after = std::string((*it)->key());
+    // A lost record names no deadline, so its expire entry is not found here; the reaper drops the entry
+    // when it falls due, finding no record that carries its deadline.
+    if ((*it)->value_lost()) continue;
     auto meta = encoding::DecodeMetadata((*it)->value());
     if (!meta.ok()) return meta.status();
-    out.resume_after = std::string((*it)->key());
     if (meta->meta.expire_ms == 0) continue;
     out.ops.push_back(
         {encoding::ReplOpType::kDelete, ColumnFamily::kExpire,
