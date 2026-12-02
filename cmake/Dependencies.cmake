@@ -163,7 +163,13 @@ set(TIDESDB_PATCHES
   # a log that reads as zeros from its first byte to its last, which a power loss under sync none or interval
   # leaves of a log whose header nothing had synced before its first append preallocated, refused every open;
   # it is now made an empty log. a header of zeros with a byte behind it that is not one still refuses, naming it
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-log-zero-header.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-log-zero-header.patch"
+  # a manifest that lost a commit that returned (cut back past its last family name, an earlier copy put
+  # back) read clean, and the open swept the tables the lost blocks named, the only copy of their keys, or
+  # was refused over the inputs a lost merge unlinked. a table no log accounts for that is newer than all
+  # the manifest names, or what a merge wrote over named tables that are gone, now rebuilds the manifest
+  # over the tables on disk. a backup copies only the tables its copied manifest names
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-cut-tail.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
