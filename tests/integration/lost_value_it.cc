@@ -319,5 +319,54 @@ TEST_F(LostValueIT, ElementsOfACollectionWhoseValueIsLost) {
   EXPECT_EQ(Exists("lh") + Exists("ll"), 0);
 }
 
+// The contract under a restart in sync-mode none (and interval): a log record whose value the value log lost
+// is taken for the torn end of its log, as a power loss leaves it, so that write and every later one in the
+// same log are not there, the writes before it are served, and TidesDB says which log generation ended early.
+// No key is served as lost: a power loss under none or interval may lose the last writes anyway.
+TEST(LostValueNoneRestartIT, ALogRecordWhoseValueIsLostEndsItsLogAndTheWritesBeforeItAreServed) {
+  constexpr int kBefore = 5;  // log-named values the cut leaves
+  constexpr int kCut = 5;     // log-named values it takes
+  constexpr int kAfter = 3;   // small writes after them in the same log
+  TempDir dir{"larderkv-lost-none"};
+  const std::vector<std::string> args = {"--sync-mode", "none"};
+  {
+    TestServer s(LARDERKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
+    auto c = s.Connect();
+    ASSERT_NE(c, nullptr);
+    for (int i = 0; i < kBefore + kCut; ++i)
+      ASSERT_EQ(c->Command({"SET", "lg" + std::to_string(i), Big("lg" + std::to_string(i))}).str, "OK");
+    for (int i = 0; i < kAfter; ++i)
+      ASSERT_EQ(c->Command({"SET", "sm" + std::to_string(i), "small"}).str, "OK");
+    ASSERT_EQ(s.Terminate(), 0);
+    ASSERT_EQ(CutValueLogTail(dir.path(), kCut), static_cast<size_t>(kCut));
+  }
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = args, .dir = dir.str()});
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  EXPECT_NE(s.StderrSinceStart().find("ends at a record naming a value the value log does not hold"),
+            std::string::npos)
+      << s.StderrSinceStart();
+  for (int i = 0; i < kBefore; ++i) {
+    const std::string k = "lg" + std::to_string(i);
+    EXPECT_EQ(c->Command({"GET", k}).str, Big(k)) << k;
+  }
+  for (int i = kBefore; i < kBefore + kCut; ++i) {
+    const std::string k = "lg" + std::to_string(i);
+    const RespValue r = c->Command({"GET", k});
+    EXPECT_EQ(r.type, RespValue::Type::kNull) << k << ": " << ToDebugString(r);
+  }
+  for (int i = 0; i < kAfter; ++i) {
+    const std::string k = "sm" + std::to_string(i);
+    EXPECT_EQ(c->Command({"EXISTS", k}).integer, 0) << k;
+  }
+  // the server goes on serving and taking writes, and they stay
+  EXPECT_EQ(c->Command({"SET", "lg9", "again"}).str, "OK");
+  s.Restart();
+  c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  EXPECT_EQ(c->Command({"GET", "lg9"}).str, "again");
+  EXPECT_EQ(c->Command({"GET", "lg0"}).str, Big("lg0"));
+}
+
 }  // namespace
 }  // namespace larderkv::test
