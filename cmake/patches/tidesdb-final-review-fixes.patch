@@ -56,6 +56,26 @@ index 57635ae..afaff54 100644
  
          /* the next rotation's log is prepared here, on a flush worker, rather than by the committer
           * whose commit rotated, so creating the file is device work no commit waits on. a rotation
+diff --git a/src/engine/engine_ops.c b/src/engine/engine_ops.c
+index a252437..5d3f480 100644
+--- a/src/engine/engine_ops.c
++++ b/src/engine/engine_ops.c
+@@ -33,9 +33,12 @@ int engine_sync_wal(tidesdb_t *db)
+     if (!db) return TDB_ERR_INVALID_ARGS;
+ 
+     /* the values first: a commit separates its value before it appends the record naming it, so
+-     * every record already in the log names a value an append has marked, and the sync below can
+-     * only make records durable whose values this one did. a value log that would not sync leaves
+-     * the log as it is, rather than making durable references to bytes that may never land */
++     * every record in the log when this pass starts names a value the pass makes durable. it does
++     * not hold that for a record appended after the pass started: the log sync below can make that
++     * one durable ahead of its value. such a record is of the last interval, and a power loss that
++     * keeps it without its value leaves the torn end of its log, which replay takes as the end, so
++     * nothing may rely on this sync for a strict order. a value log that would not sync leaves the
++     * log as it is, rather than making durable references to bytes that may never land */
+     if (db->vlog && vlog_sync_pending(db->vlog) != VLOG_OK) return TDB_ERR_IO;
+ 
+     /* pinned rather than locked: the rotation lock is on the commit path, and holding it across a
 diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
 index 0bfa24c..47bd3d0 100644
 --- a/src/engine/engine_reaper.c
