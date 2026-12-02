@@ -37,6 +37,7 @@ struct MultiState {
   bool has_non_stale = false;      // a queued command lacks the stale flag
   bool has_non_loading = false;    // a queued command lacks the loading flag
   bool has_may_replicate = false;  // a queued write, EVAL or EVALSHA (CLIENT PAUSE WRITE, D21)
+  bool has_stoppable = false;      // a queued write stop-writes-on-flush-error refuses (StopsWithFlushes)
   std::vector<std::vector<std::string>> queued;
 };
 

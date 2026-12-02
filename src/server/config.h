@@ -55,6 +55,12 @@ struct ConfigValues {
   // B3: each TidesDB memtable keeps a whole-key bloom (1/64 of memtable-size, at least 64 KB) so a point
   // read skips the memtables that cannot hold its key (startup only).
   bool memtable_bloom = true;
+  // After Redis's stop-writes-on-bgsave-error: once TidesDB's flushes have failed for longer than
+  // stop_writes_on_flush_error_after seconds (0 = at once), write commands other than DEL, UNLINK, FLUSHDB
+  // and FLUSHALL answer MISCONF until a flush installs. A failed flush keeps its memtable and log and so does
+  // every newer one, so without it memory and logs grow for as long as flushes fail (runtime).
+  bool stop_writes_on_flush_error = true;
+  int64_t stop_writes_on_flush_error_after = 60;
   std::string requirepass;  // empty = no AUTH required
   int maxclients = 10000;
   int64_t busy_reply_threshold_ms = 5000;  // busy-reply-threshold / lua-time-limit (M5b)

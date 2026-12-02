@@ -126,6 +126,12 @@ struct ServerStats {
   uint64_t blind_set_filter_bytes = 0;
   uint64_t blind_set_filter_rebuilds = 0;  // completed SpecialKeyService rebuilds
   uint64_t blind_set_skipped_reads = 0;    // SET keys written without a pre-write read
+  // Flushes (FlushErrorGuard's last reading) and whether stop-writes-on-flush-error refuses writes.
+  bool flush_failing = false;
+  int64_t flush_failing_seconds = 0;
+  uint64_t flush_failures = 0;
+  std::string flush_last_error;  // empty = none since the store opened
+  bool flush_writes_stopped = false;
 };
 
 // What command handlers may ask of the server. Implemented by App (Task 19) and
@@ -149,6 +155,8 @@ class ServerServices {
   virtual cluster::ClusterManager* cluster() = 0;  // null unless cluster-enabled (M7a)
   virtual migrate::MigrationService* migration() = 0;  // null unless cluster-enabled (M7b)
   virtual SpecialKeyFilter& special_keys() = 0;        // blind SET (B1); fed by the storage hook
+  // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
+  virtual bool WritesStopped() const = 0;
 };
 
 }  // namespace larderkv

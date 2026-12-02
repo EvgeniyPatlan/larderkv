@@ -118,6 +118,7 @@ void Queue(ExecContext& ctx, const CommandSpec& spec, const ArgList& argv, uint3
     ctx.session.multi.has_non_stale |= (flags & kCmdStale) == 0;
     ctx.session.multi.has_non_loading |= (flags & kCmdLoading) == 0;
     ctx.session.multi.has_may_replicate |= (flags & kCmdWrite) != 0 || IsMayReplicateScript(spec.name);
+    ctx.session.multi.has_stoppable |= (flags & kCmdWrite) != 0 && StopsWithFlushes(spec.name);
   }
   ctx.reply.SimpleString("QUEUED");
 }
@@ -192,18 +193,25 @@ uint32_t EffectiveFlags(ExecContext& ctx, const CommandSpec& spec, const ArgList
   return out;
 }
 
+bool StopsWithFlushes(std::string_view n) {
+  return n != "del" && n != "unlink" && n != "flushdb" && n != "flushall";
+}
+
 CallFlags DeriveCallFlags(const Session& session, const CommandSpec& spec, uint32_t flags) {
   const bool exec = spec.name == "exec";
   const MultiState& m = session.multi;
   return {(flags & kCmdWrite) != 0 || (exec && m.has_write),
           (flags & kCmdStale) == 0 || (exec && m.has_non_stale),
-          (flags & kCmdLoading) == 0 || (exec && m.has_non_loading)};
+          (flags & kCmdLoading) == 0 || (exec && m.has_non_loading),
+          ((flags & kCmdWrite) != 0 && StopsWithFlushes(spec.name)) || (exec && m.has_stoppable)};
 }
 
-// The first state-based refusal in Redis order (server.c:4057 NOREPLICAS, server.c:4060 READONLY, 4097
+// The first state-based refusal in Redis order (server.c:4030 MISCONF, 4057 NOREPLICAS, 4060 READONLY, 4097
 // MASTERDOWN, 4104 LOADING), or empty. MULTI -> dirty is Reject's job; BUSY after.
 std::string_view StateRefusal(ExecContext& ctx, const CallFlags& call) {
   const Replication& repl = ctx.server.replication();
+  // stop-writes-on-flush-error. Not on a replica (writeCommandsDeniedByDiskError), which says READONLY.
+  if (call.stoppable_write && ctx.server.WritesStopped() && !repl.IsReplica()) return kErrFlushMisconf;
   if (call.is_write && !repl.GoodReplicasOk()) return kErrNoReplicas;  // server.c:4057, before READONLY
   if (call.is_write && repl.IsReplica()) return kErrReadOnlyReplica;
   if (call.deny_stale && repl.StaleRefusing()) return kErrMasterDown;

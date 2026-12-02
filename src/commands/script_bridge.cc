@@ -5,6 +5,7 @@
 #include <exception>
 
 #include "commands/cluster_routing.h"
+#include "commands/registry.h"
 #include "commands/server_services.h"
 #include "common/crc16.h"
 #include "repl/replication.h"
@@ -57,6 +58,12 @@ std::optional<std::string> ScriptBridge::Call(const std::vector<std::string>& ar
   }
   if (is_write && caller_.server.replication().IsReplica()) {
     *error = "-" + std::string(kErrReadOnlyReplica);
+    return std::nullopt;
+  }
+  // scriptVerifyWriteCommandAllow: only before the script wrote anything, which a refusal would leave half
+  // done
+  if (is_write && !wrote_ && StopsWithFlushes(spec->name) && caller_.server.WritesStopped()) {
+    *error = "-" + std::string(kErrFlushMisconf);
     return std::nullopt;
   }
   if (std::string e =

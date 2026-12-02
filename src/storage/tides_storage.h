@@ -90,6 +90,16 @@ struct StorageStats {
   VlogStats vlog;
 };
 
+// Whether TidesDB's flushes install (tidesdb-flush-failing-stats.patch). A flush that fails keeps its
+// memtable and its log, and every newer one waits behind it, until a retry installs.
+struct FlushHealth {
+  bool failing = false;
+  uint64_t failing_us = 0;  // how long they have failed, 0 while they install
+  uint64_t failures = 0;    // failed flushes since the store opened, each retry counted
+  // The last failure as "<description> (<TidesDB code>)", kept after flushes install again; empty for none.
+  std::string last_error;
+};
+
 struct StorageOptions {
   std::string path;
   SyncMode sync_mode = SyncMode::kInterval;
@@ -146,6 +156,7 @@ class TidesStorage final : public Storage, public Compactor {
   // compaction already holds the CF.
   Status Compact(ColumnFamily cf) override;
   Result<StorageStats> Stats();
+  Result<FlushHealth> ReadFlushHealth();    // the db-level stats call alone, without Stats()'s per-family one
   size_t memtable_queue_max_bytes() const;  // the byte budget Open applied, after the clamp (0 = none)
 
  private:

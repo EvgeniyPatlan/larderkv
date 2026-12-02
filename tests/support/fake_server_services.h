@@ -147,10 +147,12 @@ class FakeServerServices final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_manager; }
   migrate::MigrationService* migration() override { return migration_service; }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  bool WritesStopped() const override { return writes_stopped; }
 
   CommandRegistry registry_;
   Config config_;
   ServerStats stats_;
+  bool writes_stopped = false;  // what WritesStopped() says (stop-writes-on-flush-error)
   int reset_calls_ = 0;
   bool shutdown_requested_ = false;
   CursorStore cursors_;

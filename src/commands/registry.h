@@ -99,7 +99,11 @@ struct CallFlags {
   bool is_write = false;
   bool deny_stale = false;
   bool deny_loading = false;
+  bool stoppable_write = false;  // a write stop-writes-on-flush-error refuses (StopsWithFlushes)
 };
+// Whether stop-writes-on-flush-error refuses this write command: all of them but those that only remove keys
+// (DEL, UNLINK, FLUSHDB, FLUSHALL), so space can still be given back while flushes fail.
+bool StopsWithFlushes(std::string_view command_name);
 CallFlags DeriveCallFlags(const Session& session, const CommandSpec& spec, uint32_t effective_flags);
 
 // Validates (unknown → arity → auth → busy script, Redis 7 order), queues inside MULTI (M5a G3), and runs one

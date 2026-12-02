@@ -22,6 +22,7 @@
 #include "server/client_pause.h"
 #include "server/compaction_scheduler.h"
 #include "server/config.h"
+#include "server/flush_error_guard.h"
 #include "server/special_key_service.h"
 #include "server/watch.h"
 #include "storage/tides_storage.h"
@@ -60,6 +61,7 @@ class App final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_.get(); }
   migrate::MigrationService* migration() override { return migration_.get(); }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
 
  private:
   App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage);
@@ -73,6 +75,7 @@ class App final : public ServerServices {
   Status CreateMigration();  // M7b D8: after the oid lease, before serving
   void FillStorageStats(ServerStats& s) const;
   void FillReplStats(ServerStats& s, const ConfigValues& v) const;
+  void ConfigureFlushGuard(const ConfigValues& v);
   Status StartRole();  // the reaper on a master, the replica client when replicaof (or the topology) says so
 
   std::unique_ptr<Config> config_;
@@ -99,6 +102,8 @@ class App final : public ServerServices {
   ScriptEngine scripts_;                            // before engine_: its busy guard refers to it
   WatchRegistry watches_;                           // before engine_ and the reaper: it must outlive them
   std::unique_ptr<CompactionScheduler> scheduler_;  // compacts storage_; the engine feeds it
+  // stop-writes-on-flush-error; reads storage_ from its thread, stopped in Stop() before storage_ goes.
+  std::unique_ptr<FlushErrorGuard> flush_guard_;
   std::unique_ptr<Engine> engine_;
   // B1: builds and rebuilds special_keys_ through engine_ and storage_; after engine_ (destroyed first) and
   // stopped in Stop() before engine_.reset(). Started in Start().

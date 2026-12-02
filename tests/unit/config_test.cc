@@ -200,7 +200,22 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 51u);
+  EXPECT_EQ(c.Get("*").size(), 53u);
+}
+
+TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {
+  Config c;
+  EXPECT_EQ(c.Get("stop-writes-on-flush-error*"),
+            (std::vector<std::pair<std::string, std::string>>{{"stop-writes-on-flush-error", "yes"},
+                                                              {"stop-writes-on-flush-error-after", "60"}}));
+  EXPECT_TRUE(c.Set("stop-writes-on-flush-error", "no", /*at_runtime=*/true).ok());
+  EXPECT_FALSE(c.Snapshot().stop_writes_on_flush_error);
+  EXPECT_TRUE(c.Set("stop-writes-on-flush-error-after", "0", true).ok());
+  EXPECT_TRUE(c.Set("stop-writes-on-flush-error-after", "86400", true).ok());
+  EXPECT_EQ(c.Snapshot().stop_writes_on_flush_error_after, 86400);
+  EXPECT_FALSE(c.Set("stop-writes-on-flush-error-after", "86401", true).ok());
+  EXPECT_FALSE(c.Set("stop-writes-on-flush-error-after", "-1", true).ok());
+  EXPECT_FALSE(c.Set("stop-writes-on-flush-error", "maybe", true).ok());
 }
 
 TEST(Config, RewritePersistsRuntimeChanges) {

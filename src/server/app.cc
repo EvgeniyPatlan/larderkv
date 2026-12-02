@@ -128,6 +128,14 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
     return st.ok() ? st->cf[CfIndex(ColumnFamily::kSubkey)].total_keys : 0;
   };
   scheduler_ = std::make_unique<CompactionScheduler>(*storage_, std::move(co));
+  FlushErrorGuard::Options fo;
+  fo.read = [this]() -> std::optional<FlushReading> {
+    const auto h = storage_->ReadFlushHealth();
+    if (!h.ok()) return std::nullopt;
+    return FlushReading{h->failing, std::chrono::microseconds(h->failing_us), h->failures, h->last_error};
+  };
+  flush_guard_ = std::make_unique<FlushErrorGuard>(std::move(fo));
+  ConfigureFlushGuard(config_->Snapshot());
   engine_ =
       std::make_unique<Engine>(*storage_, *locks_, clock_, scheduler_.get(), &watches_, repl_log_.get());
   special_key_service_ = std::make_unique<SpecialKeyService>(special_keys_, *storage_, *engine_);
@@ -243,6 +251,11 @@ void App::RefreshRedirect() {
   blocking_.SetRedirect([t, s](const BlockedClient& c) { return BlockedRedirect(*t, *s, c); });
 }
 
+void App::ConfigureFlushGuard(const ConfigValues& v) {
+  flush_guard_->Configure(v.stop_writes_on_flush_error,
+                          std::chrono::seconds(v.stop_writes_on_flush_error_after));
+}
+
 bool App::StartsAsReplica() const {
   if (cluster_) return cluster_->BootMaster().has_value();  // D19: the topology's role
   return !config_->Snapshot().replicaof.empty();
@@ -288,6 +301,7 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
+    ConfigureFlushGuard(v);
     replication_->RefreshConfig([this] { return config_->Snapshot(); });
   });
   return Status::Ok();
@@ -345,6 +359,7 @@ Status App::Start() {
   special_key_service_->Start();  // SETs read until its startup scan marks the filter ready
   if (Status st = server_->Start(); !st.ok()) return st;
   scheduler_->Start();
+  flush_guard_->Start();
   replication_->Start();
   trimmer_->Start();  // it does nothing while this node is a (fenced) replica
   return Status::Ok();
@@ -377,6 +392,7 @@ void App::Stop() {
   if (migration_) migration_->Shutdown();      // M7b: its threads write and talk to peers
   if (replication_) replication_->Shutdown();  // replica links first: senders read the replog (M6a)
   server_->Stop();                             // no command can touch storage after this
+  flush_guard_->Stop();                        // reads storage_
   reaper_.reset();                             // joins the reaper thread; it writes through engine_
   migration_.reset();                          // the connections' close hooks used it until server_->Stop()
   special_key_service_.reset();                // joins its thread; it quiesces engine_ and scans storage_
@@ -430,6 +446,13 @@ ServerStats App::Stats() const {
   s.blind_set_filter_bytes = special_keys_.Bytes();
   s.blind_set_filter_rebuilds = special_key_service_ ? special_key_service_->rebuilds() : 0;
   s.blind_set_skipped_reads = special_keys_.skipped_reads();
+  const FlushErrorGuard::State flushes = flush_guard_->state();
+  s.flush_failing = flushes.reading.failing;
+  s.flush_failing_seconds =
+      std::chrono::duration_cast<std::chrono::seconds>(flushes.reading.failing_for).count();
+  s.flush_failures = flushes.reading.failures;
+  s.flush_last_error = flushes.reading.last_error;
+  s.flush_writes_stopped = flushes.refusing;
   s.blocked_clients = blocking_.blocked_clients() + pause_.parked();  // Redis counts postponed clients
   s.blocking_keys = blocking_.blocking_keys();
   s.lua_memory = scripts_.lua_memory();

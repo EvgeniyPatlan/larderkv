@@ -627,6 +627,17 @@ Status TidesStorage::Compact(ColumnFamily cf) {
   return FromTdb(tidesdb_compact(impl_->db, impl_->cfs[CfIndex(cf)]), "compact");
 }
 
+Result<FlushHealth> TidesStorage::ReadFlushHealth() {
+  tidesdb_db_stats_t db{};
+  if (int rc = tidesdb_get_db_stats(impl_->db, &db); rc != TDB_SUCCESS) return FromTdb(rc, "get_db_stats");
+  FlushHealth out{db.flush_failing != 0, db.flush_failing_us, db.flush_failures, {}};
+  if (db.flush_last_error != TDB_SUCCESS) {
+    out.last_error =
+        std::string(tidesdb_strerror(db.flush_last_error)) + " (" + std::to_string(db.flush_last_error) + ")";
+  }
+  return out;
+}
+
 Result<StorageStats> TidesStorage::Stats() {
   StorageStats out;
   tidesdb_db_stats_t db{};

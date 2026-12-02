@@ -1,0 +1,291 @@
+diff --git a/doc/04-reference/statistics.md b/doc/04-reference/statistics.md
+index c03025e..d6501a6 100644
+--- a/doc/04-reference/statistics.md
++++ b/doc/04-reference/statistics.md
+@@ -198,6 +198,20 @@ staging ring. That is worth knowing when reading them, because the two look diff
+ `write_stall_us` with a flat `writes_blocked` is the ring band doing its job, applying many small
+ dwells rather than one long stop.
+ 
++**Flushes that fail.** A flush that fails keeps its memtable and its write-ahead log, and every newer
++memtable waits behind it so the read order holds, until a retry installs it. Nothing is lost, but
++memory and logs grow for as long as that lasts.
++
++| Field | Meaning |
++| --- | --- |
++| `flush_failing` | 1 while the last flush to finish, in install order, failed or waits for one that did |
++| `flush_failing_us` | How long `flush_failing` has been 1, 0 while it is 0 |
++| `flush_failures` | Flushes that failed since the database opened, each retry counted |
++| `flush_last_error` | The result code of the last flush that failed, kept after flushes install again; `TDB_SUCCESS` if none has |
++
++A caller that must bound the growth, by refusing its own writes say, reads `flush_failing_us` against
++a limit of its own; `flush_last_error` with `tidesdb_strerror` says what to fix.
++
+ **MVCC.** `global_seq` is the current sequence; `min_snapshot_seq` is the oldest frozen snapshot
+ any live transaction holds, at repeatable read and stronger, and it is what gates tombstone
+ reclamation — a long-running transaction holds it back and keeps garbage alive. A read-committed
+diff --git a/include/db.h b/include/db.h
+index 0a7d545..84dfb98 100644
+--- a/include/db.h
++++ b/include/db.h
+@@ -678,6 +678,14 @@ typedef struct
+  * any of these means flush did not keep up with ingestion
+  * @param immutable_memtable_bytes memory the immutables awaiting flush held when they were sealed,
+  * the figure memtable_l0_queue_max_bytes is compared against
++ * @param flush_failing 1 while flushes do not install: the last flush to finish, in the order they
++ * install, failed or waits for an older one that failed. its memtable and log are kept and so is
++ * every newer one's, so memory and logs grow until a flush installs again, which clears it
++ * @param flush_failing_us how long flush_failing has been 1, 0 while it is 0
++ * @param flush_failures flushes that failed since the database opened, each try counted; those that
++ * only waited for an older one are not
++ * @param flush_last_error the result code of the last flush that failed, kept after flushes install
++ * again, or TDB_SUCCESS if none has failed since the database opened
+  */
+ typedef struct tidesdb_db_stats_t
+ {
+@@ -741,6 +749,10 @@ typedef struct tidesdb_db_stats_t
+     uint64_t write_stall_us;
+     uint64_t write_stall_ceiling_hits;
+     size_t immutable_memtable_bytes;
++    int flush_failing;
++    uint64_t flush_failing_us;
++    uint64_t flush_failures;
++    int flush_last_error;
+ } tidesdb_db_stats_t;
+ 
+ /* ===== defaults ===== */
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index d9861d9..5616682 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -629,6 +629,9 @@ static int engine_open_threads(tidesdb_t *db)
+     atomic_init(&db->flush_claim_seq, 0);
+     db->flush_install_seq = 0;
+     atomic_init(&db->flush_stuck, 0);
++    atomic_init(&db->flush_failing_since_us, 0);
++    atomic_init(&db->flush_failures, 0);
++    atomic_init(&db->flush_last_error, TDB_SUCCESS);
+     db->flush_retry_after = 1;
+ 
+     db->flush_queue = queue_new();
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index a366663..57635ae 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -10,6 +10,7 @@
+ 
+ #include "base/errors.h"
+ #include "base/log.h"
++#include "base/waitstat.h" /* tdb_monotonic_us */
+ #include "engine_internal.h"
+ #include "flush/flush.h"
+ #include "io/block_manager.h"
+@@ -116,6 +117,22 @@ typedef enum
+     ENGINE_FLUSH_AGAIN
+ } engine_flush_news_t;
+ 
++/* what the stats say of flushes that fail: since when they have, how often, and with what. the
++ * caller holds install_lock */
++static void engine_note_flush_failing(tidesdb_t *db, const int rc, const int was_stuck)
++{
++    if (rc == TDB_SUCCESS)
++        atomic_store_explicit(&db->flush_failing_since_us, 0, memory_order_relaxed);
++    else if (!was_stuck)
++    {
++        const uint64_t now = tdb_monotonic_us();
++        atomic_store_explicit(&db->flush_failing_since_us, now ? now : 1, memory_order_relaxed);
++    }
++    if (rc == TDB_SUCCESS || rc == TDB_ERR_BUSY) return;
++    atomic_fetch_add_explicit(&db->flush_failures, 1, memory_order_relaxed);
++    atomic_store_explicit(&db->flush_last_error, rc, memory_order_relaxed);
++}
++
+ /* record an outcome in ticket order, so the last one is the one that stays; the caller holds
+  * install_lock. each state is news once, however often it is met while nothing installs */
+ static engine_flush_news_t engine_note_flush_outcome(tidesdb_t *db, const int rc)
+@@ -123,6 +140,7 @@ static engine_flush_news_t engine_note_flush_outcome(tidesdb_t *db, const int rc
+     const int was_stuck = atomic_load_explicit(&db->flush_stuck, memory_order_relaxed);
+     const int was_held = db->flush_held;
+     atomic_store_explicit(&db->flush_stuck, rc != TDB_SUCCESS, memory_order_relaxed);
++    engine_note_flush_failing(db, rc, was_stuck);
+     db->flush_held = rc != TDB_SUCCESS && (was_held || rc == TDB_ERR_BUSY);
+     if (rc == TDB_SUCCESS) return was_stuck ? ENGINE_FLUSH_AGAIN : ENGINE_FLUSH_NOTHING_NEW;
+     if (rc == TDB_ERR_BUSY) return was_held ? ENGINE_FLUSH_NOTHING_NEW : ENGINE_FLUSH_HELD;
+diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+index 47f77db..4c4e16e 100644
+--- a/src/engine/engine_stats.c
++++ b/src/engine/engine_stats.c
+@@ -463,6 +463,13 @@ int engine_get_db_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
+         tdb_monotonic_us());
+     out->vlog_gc_us_last = atomic_load_explicit(&db->vlog_gc_stats.us_last, memory_order_relaxed);
+     out->vlog_gc_us_max = atomic_load_explicit(&db->vlog_gc_stats.us_max, memory_order_relaxed);
++
++    const uint64_t failing_since =
++        atomic_load_explicit(&db->flush_failing_since_us, memory_order_relaxed);
++    out->flush_failing = failing_since != 0;
++    out->flush_failing_us = engine_age_us(failing_since, tdb_monotonic_us());
++    out->flush_failures = atomic_load_explicit(&db->flush_failures, memory_order_relaxed);
++    out->flush_last_error = atomic_load_explicit(&db->flush_last_error, memory_order_relaxed);
+     return TDB_SUCCESS;
+ }
+ 
+diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+index 0fd09ff..3488033 100644
+--- a/src/engine/engine_types.h
++++ b/src/engine/engine_types.h
+@@ -151,6 +151,10 @@ typedef struct
+  * @param flush_stuck whether the last flush in ticket order did not install, set under install_lock
+  * @param flush_held whether one was given up for an older one since the last that installed, under
+  * install_lock
++ * @param flush_failing_since_us when flush_stuck was last set while it was clear, on the monotonic
++ * clock, 0 while it is clear; written under install_lock, read by the stats
++ * @param flush_failures flushes that failed, each try counted, those given up for an older one not
++ * @param flush_last_error the result code of the last of them, TDB_SUCCESS before the first
+  * @param flush_retry_ticks upkeep ticks since the last wake for a queued memtable, the ticker's
+  * alone
+  * @param flush_retry_after how many of them the next retry waits for, the ticker's alone
+@@ -235,6 +239,9 @@ struct tidesdb_t
+     uint64_t flush_install_seq;
+     _Atomic(int) flush_stuck;
+     int flush_held;
++    _Atomic(uint64_t) flush_failing_since_us;
++    _Atomic(uint64_t) flush_failures;
++    _Atomic(int) flush_last_error;
+     int flush_retry_ticks;
+     int flush_retry_after;
+ 
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 9c9a260..f67346f 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -13095,6 +13095,123 @@ void test_engine_a_held_flush_is_logged_once(void)
+ #endif
+ }
+ 
++/* the db stats once flushes fail, read until what they say has settled */
++static tidesdb_db_stats_t engine_stats_once_failing(tidesdb_t *db, const int failing)
++{
++    tidesdb_db_stats_t st;
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT; i++)
++    {
++        ASSERT_EQ(tidesdb_get_db_stats(db, &st), TDB_SUCCESS);
++        if (st.flush_failing == failing) break;
++        usleep(1000);
++    }
++    ASSERT_EQ(st.flush_failing, failing);
++    return st;
++}
++
++/* the stats say that flushes fail, for how long, how often and with what, and stop saying that
++ * they fail once one installs again; the last error stays */
++void test_engine_stats_say_that_flushes_fail(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.num_flush_threads = 2;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_EQ(tidesdb_create_column_family(db, "other", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *other = tidesdb_get_column_family(db, "other");
++
++    /* a flush that installs says nothing */
++    engine_put_value(db, cf, "a", "first");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    tidesdb_db_stats_t st = engine_stats_once_failing(db, 0);
++    ASSERT_TRUE(st.flush_count >= 1);
++    ASSERT_EQ(st.flush_failing_us, 0);
++    ASSERT_EQ(st.flush_failures, 0);
++    ASSERT_EQ(st.flush_last_error, TDB_SUCCESS);
++
++    /* every key log creation of the first family fails, so its memtable is kept, and the newer one,
++     * of the other family, which the other worker has claimed meanwhile, is held behind it */
++    atomic_store(&engine_failing_first_family, 1);
++    atomic_store(&tdb_test_flush_hold, 1);
++    engine_put_value(db, cf, "k", "older");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    engine_put_value(db, other, "k", "newer");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    atomic_store(&engine_first_failed, 0);
++    atomic_store(&engine_passing_after, 0); /* the newer one's table is not of the failing family */
++    atomic_store(&engine_flush_failures, 0);
++    atomic_store(&engine_fail_claims, atomic_load(&db->flush_claim_seq) + 2);
++    atomic_store(&engine_fail_behind, db);
++    atomic_store(&engine_failing_creates, INT_MAX);
++    atomic_store(&tdb_test_flush_hold, 0);
++    engine_wait_failures(1);
++    st = engine_stats_once_failing(db, 1);
++    const uint64_t seen_failing = tdb_monotonic_us();
++    ASSERT_TRUE(st.flush_failures >= 1);
++    int held = 0;
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT && !held; i++)
++    {
++        usleep(1000);
++        pthread_mutex_lock(&db->install_lock);
++        held = db->flush_held;
++        pthread_mutex_unlock(&db->install_lock);
++    }
++    ASSERT_TRUE(held);
++    ASSERT_EQ(engine_stats_once_failing(db, 1).flush_last_error, TDB_ERR_IO); /* not the hold */
++
++    /* a retry that fails too does not start the clock again */
++    tidesdb_db_stats_t later = st;
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT && later.flush_failures <= st.flush_failures; i++)
++    {
++        usleep(1000);
++        ASSERT_EQ(tidesdb_get_db_stats(db, &later), TDB_SUCCESS);
++    }
++    ASSERT_TRUE(later.flush_failures > st.flush_failures);
++    const uint64_t retried = tdb_monotonic_us();
++    later = engine_stats_once_failing(db, 1);
++    ASSERT_TRUE(later.flush_failing_us >= retried - seen_failing);
++    ASSERT_TRUE(later.immutable_memtable_count >= 2);
++    ASSERT_EQ(later.flush_count, st.flush_count);
++
++    /* once one installs, it no longer fails, and since when is forgotten */
++    atomic_store(&engine_failing_first_family, 0);
++    engine_end_failures();
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    st = engine_stats_once_failing(db, 0);
++    ASSERT_EQ(st.flush_failing_us, 0);
++    ASSERT_TRUE(st.flush_failures >= later.flush_failures);
++    ASSERT_EQ(st.flush_last_error, TDB_ERR_IO);
++    engine_assert_committed(db, cf, "k", "older");
++    engine_assert_committed(db, other, "k", "newer");
++
++    /* failing again, here at the manifest commit, starts the clock again. the commit reports its
++     * ENOSPC as an io error, as it does every errno */
++    atomic_store(&engine_first_failed, 0);
++    atomic_store(&engine_failing_commits, INT_MAX);
++    const uint64_t began = tdb_monotonic_us();
++    engine_put_value(db, cf, "n", "nospace");
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    st = engine_stats_once_failing(db, 1);
++    ASSERT_EQ(st.flush_last_error, TDB_ERR_IO);
++    ASSERT_TRUE(st.flush_failures > later.flush_failures);
++    ASSERT_TRUE(st.flush_failing_us <= tdb_monotonic_us() - began);
++    engine_end_failures();
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    (void)engine_stats_once_failing(db, 0);
++    engine_assert_committed(db, cf, "n", "nospace");
++    atomic_store(&engine_fail_behind, NULL);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ /* value-log ids at open: a store whose segments lost values that tables or logs still name */
+ #define ENGINE_TEST_IDS_KEYS  120
+ #define ENGINE_TEST_IDS_BYTES 3000
+@@ -14466,6 +14583,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
+     RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
+     RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);
++    RUN_TEST(test_engine_stats_say_that_flushes_fail, tests_passed);
+     RUN_TEST(test_engine_a_cut_value_log_hands_out_no_id_again, tests_passed);
+     RUN_TEST(test_engine_a_replayed_log_hands_out_no_id_again, tests_passed);
+     RUN_TEST(test_engine_a_prepared_log_hands_out_no_id_again, tests_passed);

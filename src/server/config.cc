@@ -217,6 +217,14 @@ std::vector<Option> BaseOptions() {
          return Status::Ok();
        },
        [](const ConfigValues& c) { return c.requirepass; }},
+      {"stop-writes-on-flush-error", true,
+       [](ConfigValues& c, std::string_view v) { return YesNo(v, &c.stop_writes_on_flush_error); },
+       [](const ConfigValues& c) { return std::string(c.stop_writes_on_flush_error ? "yes" : "no"); }},
+      {"stop-writes-on-flush-error-after", true,
+       [](ConfigValues& c, std::string_view v) {
+         return SetInt(v, 0, 86400, &c.stop_writes_on_flush_error_after);
+       },
+       [](const ConfigValues& c) { return std::to_string(c.stop_writes_on_flush_error_after); }},
       {"sync-interval-us", false,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 1, 60'000'000, &c.sync_interval_us); },
        [](const ConfigValues& c) { return std::to_string(c.sync_interval_us); }},

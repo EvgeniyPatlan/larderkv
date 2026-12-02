@@ -173,7 +173,11 @@ set(TIDESDB_PATCHES
   # sequence it names, so a copy a failed flush left is never taken for a lost commit. under sync interval
   # a flush syncs its log before it builds tables, so a power loss leaves none unaccounted. a backup copies
   # only the tables its copied manifest names
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-cut-tail.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-cut-tail.patch"
+  # the db stats say whether flushes fail, for how long, how often and with what (flush_failing, _us, flush_failures,
+  # flush_last_error): a failed flush keeps its memtable and log and so does every newer one, and the server refuses
+  # writes once that has lasted too long (stop-writes-on-flush-error)
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-flush-failing-stats.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
