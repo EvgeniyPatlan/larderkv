@@ -193,6 +193,9 @@ set(TIDESDB_PATCHES
   # left of one before, opens as an empty one instead of refusing the start. a failed sync of the value log or
   # of a log sticks: the kernel reports a write-back error once, so every later barrier fails instead of
   # succeeding over data that never reached the disk, flushes fail and stop writes, and the interval tick logs it
+  # the manifest keeps the newest sequence a flush commit named apart from the clock a close, a checkpoint and a
+  # backup record, in a record older builds move nothing for, so an open still takes a table that a cut manifest
+  # lost the commit of for a lost commit after those, rather than sweeping its keys
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and

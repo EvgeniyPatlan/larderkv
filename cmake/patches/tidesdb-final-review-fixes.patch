@@ -1,3 +1,35 @@
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index 57635ae..afaff54 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -287,10 +287,17 @@ static int engine_flush_one(tidesdb_t *db, tidesdb_memtable_t *imm, uint64_t tic
+ /* the most upkeep ticks, of a second each, between two tries of a flush that keeps failing */
+ #define ENGINE_FLUSH_RETRY_MAX_TICKS 30
+ 
+-static void engine_test_hold_flush(void)
++/* a test holds the workers here. one it lets go once the database is closing takes nothing more,
++ * and leaves what is queued to the close's drain, which is the close a test of it needs */
++static int engine_test_hold_flush(const tidesdb_t *db)
+ {
++    int held = 0;
+     while (atomic_load_explicit(&tdb_test_flush_hold, memory_order_relaxed))
++    {
++        held = 1;
+         usleep(ENGINE_TEST_FLUSH_HOLD_POLL_US);
++    }
++    return held && atomic_load_explicit(&db->closing, memory_order_acquire);
+ }
+ 
+ void engine_flush_worker(void *item, void *ctx)
+@@ -302,7 +309,7 @@ void engine_flush_worker(void *item, void *ctx)
+      * that did, has used its own wake up */
+     for (;;)
+     {
+-        engine_test_hold_flush();
++        if (engine_test_hold_flush(db)) return;
+ 
+         /* the next rotation's log is prepared here, on a flush worker, rather than by the committer
+          * whose commit rotated, so creating the file is device work no commit waits on. a rotation
 diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
 index 0bfa24c..47bd3d0 100644
 --- a/src/engine/engine_reaper.c
@@ -51,6 +83,65 @@ index 0bfa24c..47bd3d0 100644
  }
  
  /* the transaction-clock tick: publish the current second for transactions to age against. it runs
+diff --git a/src/engine/engine_recovery.c b/src/engine/engine_recovery.c
+index 6c0e507..8f54310 100644
+--- a/src/engine/engine_recovery.c
++++ b/src/engine/engine_recovery.c
+@@ -591,7 +591,10 @@ static int engine_restate_replaced(tidesdb_t *db, engine_named_t *named, uint64_
+     const uint64_t min_seq = engine_sstable_min_seq(named->sst);
+     if (min_seq < *out_min_seq) *out_min_seq = min_seq;
+     if (named->sst->newest_seq > 0)
++    {
+         tidesdb_manifest_update_sequence(db->manifest, named->sst->newest_seq);
++        tidesdb_manifest_update_flushed_sequence(db->manifest, named->sst->newest_seq);
++    }
+     return tidesdb_manifest_add_sstable(db->manifest, e->column_family_id, e->level, e->id,
+                                         e->num_entries, e->size_bytes, e->partition);
+ }
+@@ -646,7 +649,11 @@ static int engine_readopt_unnamed(tidesdb_t *db, engine_klog_t *klogs, const int
+             return TDB_ERR_MEMORY;
+         /* the clock has to resume above every sequence the adopted files hold, range tombstones
+          * included, exactly as it does for a manifest that survived */
+-        if (newest_seq > 0) tidesdb_manifest_update_sequence(db->manifest, newest_seq);
++        if (newest_seq > 0)
++        {
++            tidesdb_manifest_update_sequence(db->manifest, newest_seq);
++            tidesdb_manifest_update_flushed_sequence(db->manifest, newest_seq);
++        }
+         adopted++;
+     }
+     return adopted;
+@@ -1290,8 +1297,9 @@ static int engine_unnamed_lost(tidesdb_t *db, tidesdb_manifest_t *manifest,
+         (db->config.memtable_sync_mode == TDB_SYNC_NONE && !tidesdb_manifest_tail_framed(manifest)))
+         return 0;
+     /* a flush's commit records the newest sequence it named, which a merge that later dropped that
+-     * record does not take back */
+-    if (newest->seq <= atomic_load_explicit(&manifest->sequence, memory_order_acquire)) return 0;
++     * record does not take back. not the sequence the manifest records, which a close, a checkpoint
++     * and a backup raise to the clock ahead of tables flushed after it */
++    if (newest->seq <= tidesdb_manifest_flushed_sequence(manifest)) return 0;
+     const int reach = engine_named_reach(db, manifest, UINT64_MAX, newest->seq, 0);
+     if (reach != 0) return reach < 0 ? reach : 0;
+     if (!quiet)
+@@ -1313,12 +1321,12 @@ static int engine_unnamed_lost(tidesdb_t *db, tidesdb_manifest_t *manifest,
+  * table the catalogue does not name is accounted for when a log still to be replayed holds a record
+  * at or below its newest sequence: a flush that a crash cut short left its log, which holds the
+  * oldest of what it wrote. one that is not shows a lost commit when
+- * - it is newer than every table the catalogue names that is there, and than the sequence the
+- *   catalogue last recorded, which every flush commit raises to the newest it names (a merge can
+- *   drop that record, and a copy a failed flush left is no newer): a merge a crash cut short has
+- *   its inputs, which are named and as new, and a clone copies tables that are named. under sync
+- *   none, whose log a kill leaves short of what was flushed from it, only when the last block is
+- *   framed whole and would not read, which no kill leaves
++ * - it is newer than every table the catalogue names that is there, and than the newest sequence
++ *   a flush commit recorded, kept apart from the clock a close, a checkpoint and a backup record
++ *   (a merge can drop that record, and a copy a failed flush left is no newer): a merge a crash
++ *   cut short has its inputs, which are named and as new, and a clone copies tables that are
++ *   named. under sync none, whose log a kill leaves short of what was flushed from it, only when
++ *   the last block is framed whole and would not read, which no kill leaves
+  * - a table the catalogue names of its family, with a smaller id, is gone, and none that is there
+  *   has the same newest sequence: what a merge wrote. one a crash cut short wrote the newest
+  *   record of one of its inputs, which are there
 diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
 index 3488033..41db64e 100644
 --- a/src/engine/engine_types.h
@@ -76,10 +167,18 @@ index 3488033..41db64e 100644
      queue_t *compaction_queue;
      bg_ticker_t *compaction_scheduler;
 diff --git a/src/flush/flush.c b/src/flush/flush.c
-index 9556758..8f4df5a 100644
+index 9556758..bd2e22b 100644
 --- a/src/flush/flush.c
 +++ b/src/flush/flush.c
-@@ -820,20 +820,76 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
+@@ -518,6 +518,7 @@ static int flush_commit_and_install(const flush_ctx_t *fx, const tidesdb_memtabl
+         if (outputs[i].sst && outputs[i].sst->newest_seq > newest)
+             newest = outputs[i].sst->newest_seq;
+     tidesdb_manifest_update_sequence(fx->manifest, newest);
++    tidesdb_manifest_update_flushed_sequence(fx->manifest, newest);
+ 
+     if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
+     {
+@@ -820,20 +821,76 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
      return TDB_SUCCESS;
  }
  
@@ -229,6 +328,206 @@ index 1423008..fd73753 100644
          return -1;
      }
      return 0;
+diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
+index bd23cff..c8e2997 100644
+--- a/src/manifest/manifest.h
++++ b/src/manifest/manifest.h
+@@ -44,6 +44,14 @@
+ #define MANIFEST_OP_CF_DROP 0x0A /* a column family leaves, and its sstables die with it */
+ #define MANIFEST_OP_CF_SEQ \
+     0x0B /* the db-global cf-id high-water, so a dropped family's id is never handed out again */
++/* the newest sequence a flush commit has named, carried in a MOVE record of a family that cannot
++ * exist (ids count up from 0) to a level no table has. a build that predates it moves nothing for
++ * it, so it reads and replays such a log as before; this one takes it apart from the SEQ record,
++ * which also records the clock at a close, a checkpoint and a backup. every batch with a SEQ record
++ * carries one, so a batch with SEQ and without it was written by such a build, which says the
++ * newest flushed sequence is not known past it */
++#define MANIFEST_FLUSHED_SEQ_CF    UINT64_MAX
++#define MANIFEST_FLUSHED_SEQ_LEVEL 0x7FFFFFFE
+ /* on-disk manifest version, written as the byte leading every batch block. v10 is a hard break with
+  * no legacy reader, so a block whose leading version is not this fails replay and the manifest
+  * self-heals from the on-disk sstables rather than misreading an older format */
+@@ -178,6 +186,9 @@ typedef struct
+  * one. what a drop before the last snapshot left is not in it
+  * @param num_dropped how many
+  * @param dropped_capacity how many dropped has room for
++ * @param flushed_sequence the newest sequence a flush commit named, see MANIFEST_FLUSHED_SEQ_CF
++ * @param flushed_known whether the replayed log says flushed_sequence; while it does not, it is
++ * taken from sequence once the log is replayed
+  * @param removed the tables the replayed log took out and did not name again, for a rebuild that
+  * meets one still on disk: an input is unlinked once its last reader lets go, which can be after
+  * the commit that removed it. what a removal before the last snapshot left is not in it
+@@ -204,6 +215,8 @@ typedef struct
+     int index_cap;
+     int index_tombs;
+     _Atomic(uint64_t) sequence;
++    _Atomic(uint64_t) flushed_sequence;
++    int flushed_known;
+     _Atomic(uint64_t) next_cf_id;
+     char path[MANIFEST_PATH_LEN];
+     block_manager_t *bm;
+@@ -509,6 +522,26 @@ int tidesdb_manifest_copy_entries(tidesdb_manifest_t *manifest, uint64_t cf_id,
+  */
+ void tidesdb_manifest_update_sequence(tidesdb_manifest_t *manifest, uint64_t sequence);
+ 
++/**
++ * tidesdb_manifest_update_flushed_sequence
++ * raise the newest sequence a flush commit has named, which never regresses; the next commit
++ * persists it. a close, a checkpoint and a backup record the clock as the sequence, which no table
++ * holds yet, so an open that weighs a table the manifest does not name against a lost commit asks
++ * this one
++ * @param manifest manifest to modify
++ * @param sequence the newest sequence a table the next commit names holds
++ */
++void tidesdb_manifest_update_flushed_sequence(tidesdb_manifest_t *manifest, uint64_t sequence);
++
++/**
++ * tidesdb_manifest_flushed_sequence
++ * the newest sequence a flush commit the replayed log holds has named. for a log written by a
++ * build that did not record it, the sequence the log recorded, which is no lower
++ * @param manifest the manifest
++ * @return the sequence
++ */
++uint64_t tidesdb_manifest_flushed_sequence(tidesdb_manifest_t *manifest);
++
+ /**
+  * tidesdb_manifest_update_next_cf_id
+  * raise the db-global cf-id high-water, which never regresses, so an id belonging to a dropped
+diff --git a/src/manifest/manifest_api.c b/src/manifest/manifest_api.c
+index c7586bb..ba210d9 100644
+--- a/src/manifest/manifest_api.c
++++ b/src/manifest/manifest_api.c
+@@ -388,6 +388,22 @@ void tidesdb_manifest_update_sequence(tidesdb_manifest_t *manifest, uint64_t seq
+     }
+ }
+ 
++void tidesdb_manifest_update_flushed_sequence(tidesdb_manifest_t *manifest, uint64_t sequence)
++{
++    if (!manifest) return;
++    uint64_t cur = atomic_load(&manifest->flushed_sequence);
++    while (sequence > cur &&
++           !atomic_compare_exchange_weak(&manifest->flushed_sequence, &cur, sequence))
++    {
++        /* cur reloaded with the live value on failure; loop re-checks sequence > cur */
++    }
++}
++
++uint64_t tidesdb_manifest_flushed_sequence(tidesdb_manifest_t *manifest)
++{
++    return manifest ? atomic_load(&manifest->flushed_sequence) : 0;
++}
++
+ void tidesdb_manifest_update_next_cf_id(tidesdb_manifest_t *manifest, const uint64_t next_cf_id)
+ {
+     if (!manifest) return;
+diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
+index 6b6f51a..c2c21f2 100644
+--- a/src/manifest/manifest_log.c
++++ b/src/manifest/manifest_log.c
+@@ -153,7 +153,7 @@ static size_t manifest_snapshot_size(const tidesdb_manifest_t *manifest)
+ {
+     size_t need = MANIFEST_BATCH_HDR_SIZE +
+                   (size_t)manifest->num_entries * MANIFEST_REC_ADD_P_SIZE + MANIFEST_REC_SEQ_SIZE +
+-                  MANIFEST_REC_CF_SEQ_SIZE;
++                  MANIFEST_REC_MOVE_SIZE + MANIFEST_REC_CF_SEQ_SIZE;
+     for (int i = 0; i < manifest->num_cfs; i++)
+         need += MANIFEST_REC_CF_ADD_HDR_SIZE +
+                 strnlen(manifest->cfs[i].name, MANIFEST_CF_NAME_MAX - 1) +
+@@ -205,6 +205,12 @@ static size_t manifest_encode_snapshot(const tidesdb_manifest_t *manifest, uint8
+     manifest_put_u64(buf + off + 1, atomic_load(&manifest->sequence));
+     off += MANIFEST_REC_SEQ_SIZE;
+ 
++    buf[off] = MANIFEST_OP_MOVE;
++    manifest_put_u64(buf + off + 1, MANIFEST_FLUSHED_SEQ_CF);
++    manifest_put_u64(buf + off + 9, atomic_load(&manifest->flushed_sequence));
++    manifest_put_u32(buf + off + 17, (uint32_t)MANIFEST_FLUSHED_SEQ_LEVEL);
++    off += MANIFEST_REC_MOVE_SIZE;
++
+     /* a snapshot emits only the live families, so without this record the high-water would fall
+      * back to the largest surviving id and a dropped family's id would become reusable again */
+     buf[off] = MANIFEST_OP_CF_SEQ;
+@@ -445,6 +451,8 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     manifest->num_cfs = 0;
+     manifest->cfs_capacity = 0;
+     atomic_init(&manifest->sequence, 0);
++    atomic_init(&manifest->flushed_sequence, 0);
++    manifest->flushed_known = 0;
+     atomic_init(&manifest->next_cf_id, 0);
+     manifest->bm = NULL;
+     manifest->pending = NULL;
+@@ -560,6 +568,12 @@ static manifest_replay_result_t manifest_read_log(tidesdb_manifest_t *manifest,
+     if (!manifest->bm) return MANIFEST_REPLAY_DAMAGED;
+     uint64_t end = 0;
+     const manifest_replay_result_t replay = manifest_replay_locked(manifest, &end);
++    /* a log that does not say the newest flushed sequence, or whose last say was followed by a
++     * batch of a build that does not record it, gets the sequence it recorded, which is no lower.
++     * from here on it is known, and the next commit records it */
++    if (!manifest->flushed_known)
++        tidesdb_manifest_update_flushed_sequence(manifest, atomic_load(&manifest->sequence));
++    manifest->flushed_known = 1;
+     if (replay != MANIFEST_REPLAY_CLEAN) return replay;
+     manifest->blank = end == BLOCK_MANAGER_HEADER_SIZE;
+     return manifest_note_torn_tail(manifest, end, quiet) == 0 ? replay : MANIFEST_REPLAY_UNREAD;
+@@ -753,6 +767,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+                                     atomic_load(&manifest->sequence), 0, 0,
+                                     MANIFEST_NO_PARTITION) != 0)
+         result = -1;
++    if (manifest_pending_add_record(
++            manifest, MANIFEST_OP_MOVE, MANIFEST_FLUSHED_SEQ_CF, MANIFEST_FLUSHED_SEQ_LEVEL,
++            atomic_load(&manifest->flushed_sequence), 0, 0, MANIFEST_NO_PARTITION) != 0)
++        result = -1;
+     if (manifest_pending_add_record(manifest, MANIFEST_OP_CF_SEQ, 0, 0,
+                                     atomic_load(&manifest->next_cf_id), 0, 0,
+                                     MANIFEST_NO_PARTITION) != 0)
+diff --git a/src/manifest/manifest_record.c b/src/manifest/manifest_record.c
+index 0e8a362..8f2850d 100644
+--- a/src/manifest/manifest_record.c
++++ b/src/manifest/manifest_record.c
+@@ -373,9 +373,21 @@ int manifest_apply_batch(tidesdb_manifest_t *manifest, const uint8_t *data, cons
+     if (data[0] != (uint8_t)MANIFEST_VERSION) return -1;
+ 
+     size_t off = MANIFEST_BATCH_HDR_SIZE;
++    int seen_seq = 0, seen_flushed = 0;
++    uint64_t flushed = 0;
+     while (off < size)
+     {
+         int rc;
++        /* the newest flushed sequence, in a move of a family that cannot exist */
++        if (data[off] == MANIFEST_OP_MOVE && off + MANIFEST_REC_MOVE_SIZE <= size &&
++            manifest_get_u64(data + off + 1) == MANIFEST_FLUSHED_SEQ_CF &&
++            manifest_get_u32(data + off + 17) == (uint32_t)MANIFEST_FLUSHED_SEQ_LEVEL)
++        {
++            flushed = manifest_get_u64(data + off + 9);
++            seen_flushed = 1;
++            off += MANIFEST_REC_MOVE_SIZE;
++            continue;
++        }
+         switch (data[off])
+         {
+             case MANIFEST_OP_CF_ADD:
+@@ -392,6 +404,7 @@ int manifest_apply_batch(tidesdb_manifest_t *manifest, const uint8_t *data, cons
+                 if (off + MANIFEST_REC_SEQ_SIZE > size) return -1;
+                 atomic_store(&manifest->sequence, manifest_get_u64(data + off + 1));
+                 off += MANIFEST_REC_SEQ_SIZE;
++                seen_seq = 1;
+                 rc = 0;
+                 break;
+             default:
+@@ -399,5 +412,14 @@ int manifest_apply_batch(tidesdb_manifest_t *manifest, const uint8_t *data, cons
+         }
+         if (rc != 0) return rc;
+     }
++    /* stored rather than raised, as the sequence is: the last batch says it. one that records the
++     * sequence and not this was written by a build that does not keep it */
++    if (seen_flushed)
++    {
++        atomic_store(&manifest->flushed_sequence, flushed);
++        manifest->flushed_known = 1;
++    }
++    else if (seen_seq)
++        manifest->flushed_known = 0;
+     return 0;
+ }
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
 index 0df59f1..6845e37 100644
 --- a/src/sstable/vlog.c
@@ -433,7 +732,7 @@ index 90b67fd..26d963e 100644
  
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 8e8a9f7..fbff439 100644
+index 8e8a9f7..dcab8de 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4788,6 +4788,56 @@ static void engine_mutation(void)
@@ -612,7 +911,7 @@ index 8e8a9f7..fbff439 100644
      return rc;
  }
  
-@@ -14886,6 +14998,311 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -14886,6 +14998,480 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -921,10 +1220,179 @@ index 8e8a9f7..fbff439 100644
 +#endif
 +}
 +
++/* the keys of the rule-A tests below: one in a table every cut keeps, and the ones whose tables
++ * are committed after the clock was recorded */
++static const char *const engine_rule_a_keys[] = {"base", "q1", "q2", "act", "late"};
++#define ENGINE_TEST_RULE_A_KEYS (sizeof(engine_rule_a_keys) / sizeof(engine_rule_a_keys[0]))
++
++/* how many of the named keys the open of the test directory does not read back as their own name */
++static int engine_rule_a_lost(char *db_path, const int sync_mode, const int first, const int n)
++{
++    tidesdb_t *db = NULL;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = sync_mode;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++    int lost = 0;
++    for (int i = first; i < first + n; i++)
++    {
++        const char *key = engine_rule_a_keys[i];
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *value = NULL;
++        size_t size = 0;
++        const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
++        const int ok = rc == TDB_SUCCESS && size == strlen(key) && memcmp(value, key, size) == 0;
++        if (!ok) printf("  %s is lost (rc %d)\n", key, rc);
++        lost += !ok;
++        free(value);
++        tidesdb_txn_free(t);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    return lost;
++}
++
++/* the flush workers are held until the close has begun, and then leave what is queued to the
++ * close's drain */
++static void *engine_release_hold_at_close(void *arg)
++{
++    tidesdb_t *db = arg;
++    while (!atomic_load_explicit(&db->closing, memory_order_acquire)) usleep(1000);
++    atomic_store(&tdb_test_flush_hold, 0);
++    return NULL;
++}
++
++/* a clean close records the clock in the MANIFEST and then flushes the memtables still queued, so
++ * the tables it writes are no newer than the sequence recorded ahead of them. that sequence is what
++ * an open weighs a table the MANIFEST does not name against, to tell a lost commit from what a
++ * failed flush left: when a cut takes the commits of those tables, whose logs are gone, the open
++ * must still take them for lost commits and keep their keys, not sweep them */
++void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL};
++    int lost = 0;
++    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = modes[m];
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        cc.l1_file_count_trigger = 0;
++        cc.tombstone_density_trigger = 0;
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_put_flushed(db, cf, "base", "base");
++
++        atomic_store(&tdb_test_flush_hold, 1);
++        engine_put_value(db, cf, "q1", "q1");
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        engine_put_value(db, cf, "q2", "q2");
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        engine_put_value(db, cf, "act", "act");
++        ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), (size_t)2);
++        engine_manifest_image_t before, after;
++        engine_manifest_read(&before);
++        pthread_t th;
++        ASSERT_EQ(pthread_create(&th, NULL, engine_release_hold_at_close, db), 0);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(pthread_join(th, NULL), 0);
++        engine_manifest_read(&after);
++        /* the close's own commit, then one for each memtable it flushed */
++        ASSERT_TRUE(after.blocks >= before.blocks + 3);
++        engine_manifest_write(after.bytes, after.at[before.blocks + 1]);
++        const int n = engine_rule_a_lost(db_path, modes[m], 0, 4);
++        printf("  mode %d: %d of 4 keys lost after a cut past the close's commit\n", modes[m], n);
++        fflush(stdout);
++        lost += n;
++    }
++    ASSERT_EQ(lost, 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++typedef struct
++{
++    tidesdb_t *db;
++    int backup;
++    int rc;
++} engine_clock_op_t;
++
++static void *engine_run_clock_op(void *arg)
++{
++    engine_clock_op_t *op = arg;
++    op->rc =
++        op->backup ? tidesdb_backup(op->db, ENGINE_TEST_BACKUP_DIR) : tidesdb_checkpoint(op->db);
++    return NULL;
++}
++
++/* a checkpoint and a backup record the clock too, after their flush: a write that commits in
++ * between is flushed later into a table no newer than that record. a cut that takes that table's
++ * commit, whose log is gone, must not cost its key */
++void test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    int lost = 0;
++    for (int backup = 0; backup < 2; backup++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++        tidesdb_config_t cfg = engine_test_config(db_path);
++        cfg.memtable_sync_mode = TDB_SYNC_FULL;
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        cc.l1_file_count_trigger = 0;
++        cc.tombstone_density_trigger = 0;
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_put_flushed(db, cf, "base", "base");
++
++        /* the write lands while the operation is in its value-log sync, past its flush and ahead
++         * of its record of the clock */
++        atomic_store(&engine_vlog_sync_held, 0);
++        atomic_store(&engine_vlog_sync_done, 0);
++        atomic_store(&engine_hold_vlog_sync, 1);
++        engine_clock_op_t op = {.db = db, .backup = backup};
++        pthread_t th;
++        ASSERT_EQ(pthread_create(&th, NULL, engine_run_clock_op, &op), 0);
++        for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && !atomic_load(&engine_vlog_sync_held); i++)
++            usleep(1000);
++        ASSERT_EQ(atomic_load(&engine_vlog_sync_held), 1);
++        engine_put_value(db, cf, "late", "late");
++        atomic_store(&engine_hold_vlog_sync, 0);
++        ASSERT_EQ(pthread_join(th, NULL), 0);
++        ASSERT_EQ(op.rc, TDB_SUCCESS);
++
++        engine_manifest_image_t before, after;
++        engine_manifest_read(&before);
++        ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        engine_manifest_read(&after);
++        ASSERT_TRUE(after.blocks > before.blocks);
++        engine_manifest_write(after.bytes, before.len);
++        const int n = engine_rule_a_lost(db_path, TDB_SYNC_FULL, 4, 1) +
++                      engine_rule_a_lost(db_path, TDB_SYNC_FULL, 0, 1);
++        printf("  %s: %d of 2 keys lost after a cut past its commit\n",
++               backup ? "backup" : "checkpoint", n);
++        fflush(stdout);
++        lost += n;
++    }
++    ASSERT_EQ(lost, 0);
++    (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15107,6 +15524,11 @@ int main(int argc, char **argv)
+@@ -15107,6 +15693,13 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
@@ -933,6 +1401,133 @@ index 8e8a9f7..fbff439 100644
 +    RUN_TEST(test_engine_a_failed_sync_fails_every_later_barrier, tests_passed);
 +    RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
 +    RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
++    RUN_TEST(test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut, tests_passed);
++    RUN_TEST(test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
+diff --git a/test/manifest__tests.c b/test/manifest__tests.c
+index 35b9f30..a99cfd4 100644
+--- a/test/manifest__tests.c
++++ b/test/manifest__tests.c
+@@ -7,6 +7,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+  */
+ #include "../src/manifest/manifest.h"
++#include "../src/manifest/manifest_internal.h" /* manifest_put_u64, for a batch of an older build */
+ #include "test_utils.h"
+ 
+ #ifdef __linux__
+@@ -2687,6 +2688,104 @@ void test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot(void)
+ #endif
+ }
+ 
++/* a batch of a SEQ record, with the newest flushed sequence beside it or, as a build that does not
++ * record that one writes it, without */
++static void test_append_seq_batch(block_manager_t *bm, const uint64_t seq, const int with_flushed,
++                                  const uint64_t flushed)
++{
++    uint8_t buf[MANIFEST_BATCH_HDR_SIZE + MANIFEST_REC_SEQ_SIZE + MANIFEST_REC_MOVE_SIZE +
++                MANIFEST_REC_CF_SEQ_SIZE];
++    size_t off = 0;
++    buf[off++] = (uint8_t)MANIFEST_VERSION;
++    buf[off] = MANIFEST_OP_SEQ;
++    manifest_put_u64(buf + off + 1, seq);
++    off += MANIFEST_REC_SEQ_SIZE;
++    if (with_flushed)
++    {
++        buf[off] = MANIFEST_OP_MOVE;
++        manifest_put_u64(buf + off + 1, MANIFEST_FLUSHED_SEQ_CF);
++        manifest_put_u64(buf + off + 9, flushed);
++        manifest_put_u32(buf + off + 17, (uint32_t)MANIFEST_FLUSHED_SEQ_LEVEL);
++        off += MANIFEST_REC_MOVE_SIZE;
++    }
++    buf[off] = MANIFEST_OP_CF_SEQ;
++    manifest_put_u64(buf + off + 1, 1);
++    off += MANIFEST_REC_CF_SEQ_SIZE;
++    block_manager_block_t *block = block_manager_block_create(off, buf);
++    ASSERT_TRUE(block != NULL);
++    ASSERT_TRUE(block_manager_block_write(bm, block) >= 0);
++    block_manager_block_free(block);
++}
++
++/* a log of raw batches: each is a SEQ and, when its flushed value is not 0, the newest flushed
++ * sequence beside it */
++static tidesdb_manifest_t *test_open_seq_batches(const uint64_t *seqs, const uint64_t *flushed,
++                                                 const int n)
++{
++    remove(TEST_MANIFEST_PATH);
++    block_manager_t *bm = NULL;
++    ASSERT_EQ(block_manager_open(&bm, TEST_MANIFEST_PATH, 0), 0);
++    for (int i = 0; i < n; i++) test_append_seq_batch(bm, seqs[i], flushed[i] != 0, flushed[i]);
++    ASSERT_EQ(block_manager_close(bm), 0);
++    tidesdb_manifest_t *m = tidesdb_manifest_open(TEST_MANIFEST_PATH);
++    ASSERT_TRUE(m != NULL);
++    return m;
++}
++
++/* the newest sequence a flush commit named is kept apart from the sequence a close, a checkpoint or
++ * a backup records, which is the clock: across a reopen and across the snapshot of a rollover.
++ * a log of a build that does not record it gives its sequence instead, which is no lower, and a
++ * build that does not read the record moves no table for it */
++void test_manifest_keeps_the_newest_flushed_sequence_apart_from_the_clock(void)
++{
++    remove(TEST_MANIFEST_PATH);
++    tidesdb_manifest_t *m = tidesdb_manifest_open(TEST_MANIFEST_PATH);
++    ASSERT_TRUE(m != NULL);
++    ASSERT_EQ(tidesdb_manifest_add_cf(m, 0, "kv", NULL, 0), 0);
++    ASSERT_EQ(tidesdb_manifest_add_sstable(m, 0, 1, 7, 1, 1, MANIFEST_NO_PARTITION), 0);
++    tidesdb_manifest_update_sequence(m, 40);
++    tidesdb_manifest_update_flushed_sequence(m, 40);
++    ASSERT_EQ(tidesdb_manifest_commit(m, TEST_MANIFEST_PATH, 0), 0);
++    tidesdb_manifest_update_sequence(m, 100); /* the clock, at a close */
++    ASSERT_EQ(tidesdb_manifest_commit(m, TEST_MANIFEST_PATH, 0), 0);
++    tidesdb_manifest_close(m);
++
++    for (int rolled = 0; rolled < 2; rolled++)
++    {
++        m = tidesdb_manifest_open(TEST_MANIFEST_PATH);
++        ASSERT_TRUE(m != NULL);
++        ASSERT_EQ(atomic_load(&m->sequence), 100);
++        ASSERT_EQ(tidesdb_manifest_flushed_sequence(m), 40);
++        ASSERT_EQ(m->num_entries, 1);
++        if (rolled == 0)
++            for (int i = 0; i < MANIFEST_ROLLOVER_MIN_RECORDS + 16; i++)
++                ASSERT_EQ(tidesdb_manifest_commit(m, TEST_MANIFEST_PATH, 0), 0);
++        tidesdb_manifest_close(m);
++    }
++
++    /* a build that does not record it, after one that did and before one that does again */
++    const uint64_t seqs[] = {70, 90, 95};
++    const uint64_t flushed[] = {30, 0, 50};
++    m = test_open_seq_batches(seqs, flushed, 1);
++    ASSERT_EQ(tidesdb_manifest_flushed_sequence(m), 30);
++    tidesdb_manifest_close(m);
++    m = test_open_seq_batches(seqs, flushed, 2);
++    ASSERT_EQ(tidesdb_manifest_flushed_sequence(m), 90);
++    ASSERT_EQ(m->num_entries, 0);
++    /* from then on it is known, and the next commit records it */
++    ASSERT_EQ(tidesdb_manifest_commit(m, TEST_MANIFEST_PATH, 0), 0);
++    tidesdb_manifest_close(m);
++    m = tidesdb_manifest_open(TEST_MANIFEST_PATH);
++    ASSERT_TRUE(m != NULL);
++    ASSERT_EQ(tidesdb_manifest_flushed_sequence(m), 90);
++    tidesdb_manifest_close(m);
++    m = test_open_seq_batches(seqs, flushed, 3);
++    ASSERT_EQ(tidesdb_manifest_flushed_sequence(m), 50);
++    ASSERT_EQ(atomic_load(&m->sequence), 95);
++    tidesdb_manifest_close(m);
++    remove(TEST_MANIFEST_PATH);
++}
++
+ int main(int argc, char **argv)
+ {
+     INIT_TEST_FILTER(argc, argv);
+@@ -2752,6 +2851,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_a_non_durable_unsynced_rename_fails_the_next_durable_commit,
+              tests_passed);
+     RUN_TEST(test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot, tests_passed);
++    RUN_TEST(test_manifest_keeps_the_newest_flushed_sequence_apart_from_the_clock, tests_passed);
+ 
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+ 
