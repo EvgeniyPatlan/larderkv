@@ -372,7 +372,7 @@ What follows from this layout:
 | `interval` (default) | Every `sync-interval-us` (1 s) | Nothing that was acknowledged | Up to that interval of writes |
 | `none` | When the OS decides | The last acknowledged writes, whose log records were still in process memory | Those, and whatever the OS had not flushed |
 
-Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup.
+Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup. Under `interval` a clean stop (`SHUTDOWN` or `SIGTERM`) syncs the value log and the log before the server exits, so a power loss after it loses nothing that was acknowledged.
 
 **When a sync fails.** If the disk reports an error when the log or the value log is synced, that sync is not tried again over the same data: the kernel reports such an error once and may already have dropped what it could not write, so a second sync could succeed without it. Every later sync of that log, or of the value log, fails too, and so do the flushes that need one. `INFO persistence` shows it (`flush_status:err`, `flush_failures`, `flush_last_error`), the server log says so (for the `interval` sync at once, then at most once a minute), and once `stop-writes-on-flush-error-after` has passed, commands that add data answer `-MISCONF`. Restart the server when the disk is dealt with: the start replays the logs.
 

@@ -1,3 +1,29 @@
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index b619dad..b5e27d1 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -709,6 +709,21 @@ void engine_close(tidesdb_t *db)
+     if (db->threads)
+         threadmanager_stop_all(db->threads); /* stops every process and frees the registry */
+ 
++    /* under interval what the last interval wrote is only in the page cache, the values and the
++     * log records naming them, so an orderly stop followed by a power loss would lose it. the same
++     * barrier the tick takes, the value log first. the threads are stopped, so nothing appends
++     * meanwhile; a failure is said and the close goes on, since the records are in the log either
++     * way and nothing else holds them */
++    if (db->opened && db->l0 && db->config.memtable_sync_mode == TDB_SYNC_INTERVAL)
++    {
++        const int synced = engine_sync_wal(db);
++        if (synced != TDB_SUCCESS)
++            TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                          "could not sync the value log and the log on close (rc=%d): writes of "
++                          "the last interval may not be on the disk",
++                          synced);
++    }
++
+     /* persist the clock high-water so a clean reopen resumes the sequence past every committed
+      * write */
+     if (db->opened && db->clock && db->manifest)
 diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
 index 57635ae..afaff54 100644
 --- a/src/engine/engine_l0.c
@@ -732,7 +758,7 @@ index 90b67fd..26d963e 100644
  
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 8e8a9f7..dcab8de 100644
+index 8e8a9f7..1e92556 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4788,6 +4788,56 @@ static void engine_mutation(void)
@@ -911,7 +937,7 @@ index 8e8a9f7..dcab8de 100644
      return rc;
  }
  
-@@ -14886,6 +14998,480 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -14886,6 +14998,508 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -1389,10 +1415,38 @@ index 8e8a9f7..dcab8de 100644
 +#endif
 +}
 +
++/* a clean close under interval makes durable what the last interval wrote, the value log first and
++ * then the log: an orderly stop followed by a power loss loses nothing that was acknowledged */
++void test_engine_a_clean_close_under_interval_syncs_the_value_log_then_the_log(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    engine_vsync_put_all(db, tidesdb_get_column_family(db, "kv"), 'a');
++    engine_reset_io_counts();
++    atomic_store(&engine_counting_io, 1);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    atomic_store(&engine_counting_io, 0);
++    engine_vsync_report("close");
++    ASSERT_TRUE(atomic_load(&engine_vlog_syncs) > 0);
++    ASSERT_TRUE(atomic_load(&engine_log_syncs) > 0);
++    ASSERT_EQ(atomic_load(&engine_log_syncs_ahead), 0);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    engine_vsync_check(db, tidesdb_get_column_family(db, "kv"), 'a', ENGINE_TEST_VSYNC_KEYS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15107,6 +15693,13 @@ int main(int argc, char **argv)
+@@ -15107,6 +15721,15 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
@@ -1403,6 +1457,8 @@ index 8e8a9f7..dcab8de 100644
 +    RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
 +    RUN_TEST(test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut, tests_passed);
 +    RUN_TEST(test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut, tests_passed);
++    RUN_TEST(test_engine_a_clean_close_under_interval_syncs_the_value_log_then_the_log,
++             tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
