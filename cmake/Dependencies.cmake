@@ -177,7 +177,11 @@ set(TIDESDB_PATCHES
   # the db stats say whether flushes fail, for how long, how often and with what (flush_failing, _us, flush_failures,
   # flush_last_error): a failed flush keeps its memtable and log and so does every newer one, and the server refuses
   # writes once that has lasted too long (stop-writes-on-flush-error)
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-flush-failing-stats.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-flush-failing-stats.patch"
+  # the value log's id index grows a 4096th at a time: it doubled in one step with the lock every read of a
+  # separated value takes held, 3.4 s at 67M buckets with the old and new arrays alive together (a 6-12 GB jump).
+  # it is now 4096 shards that each double on their own, in 24-byte entries instead of 48
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-shards.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

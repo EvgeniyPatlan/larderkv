@@ -1,0 +1,937 @@
+diff --git a/include/db.h b/include/db.h
+index 84dfb98..eb0b546 100644
+--- a/include/db.h
++++ b/include/db.h
+@@ -657,11 +657,14 @@ typedef struct
+  * @param vlog_respill_us time spent rewriting them, lifetime
+  * @param vlog_respill_read_us, vlog_respill_append_us, vlog_respill_lock_us that time's parts:
+  * reading the stored block, appending the copy, and waiting for the index lock to index it
+- * @param vlog_index_capacity buckets in the value log's in-memory id index, each 48 bytes. it holds
++ * @param vlog_index_capacity buckets in the value log's in-memory id index, each 24 bytes. it holds
+  * vlog_value_count entries, dead values in a segment not yet retired included
+- * @param vlog_index_tombstones index buckets a retired segment's entries left deleted
+- * @param vlog_index_resizes resizes of the id index since this handle opened
+- * @param vlog_index_resize_us_max longest resize, which holds the index locked for writing
++ * @param vlog_index_tombstones index buckets a retired segment's entries left deleted, always 0: a
++ * removal shifts entries back instead
++ * @param vlog_index_resizes resizes of the id index since this handle opened. the index is split
++ * into 4096 shards that each double on their own, so this counts shard resizes
++ * @param vlog_index_resize_us_max longest resize, which holds the index locked for writing; one
++ * shard's, a 4096th of the index
+  * @param vlog_purge_passes index purges, one per reclaim that retired a segment
+  * @param vlog_purge_us_max longest purge from start to finish
+  * @param vlog_purge_hold_us_max longest single hold of the index lock by a purge
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index a47742c..6c77394 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -29,94 +29,112 @@ static inline uint64_t vlog_hash_id(uint64_t id)
+     return id;
+ }
+ 
++/* the shard an id's entry lives in, from the top bits of its hash; the bucket within the shard
++ * comes from the low bits, so the two choices do not correlate */
++static inline size_t vlog_shard_of(const uint64_t hash)
++{
++    return (size_t)(hash >> (64 - VLOG_INDEX_SHARD_BITS));
++}
++
+ /* deletion shifts entries back rather than leaving tombstones, so the index only ever holds what it
+  * maps: a tombstone cleared nothing until the next resize, and on a store that retires segments
+  * steadily the tombstones alone pushed the map past its load factor and doubled it -- 57M of them
+  * beside 43M entries took a 134M-bucket map to 268M, 6.4 GB more, in a 6.5 s resize under the lock */
+-void vlog_index_remove_at(vlog_t *v, size_t slot)
++void vlog_index_remove_at(vlog_index_shard_t *s, size_t slot)
+ {
+-    const size_t mask = v->bucket_cap - 1;
++    const size_t mask = (size_t)s->cap - 1;
+     size_t hole = slot;
+     size_t j = slot;
+     for (;;)
+     {
+         j = (j + 1) & mask;
+-        const vlog_index_entry_t *e = &v->buckets[j];
+-        if (e->state == VLOG_BUCKET_EMPTY) break;
+-        /* a tombstone from before this change moves like an entry: it keeps the run unbroken */
++        const vlog_index_entry_t *e = &s->buckets[j];
++        if (e->id == VLOG_ID_INVALID) break;
+         const size_t home = (size_t)vlog_hash_id(e->id) & mask;
+         /* the entry at j may fill the hole only if its home is not cyclically inside (hole, j] --
+          * otherwise a lookup starting at its home would reach the empty hole first and stop */
+         const int home_after_hole =
+             hole <= j ? (home > hole && home <= j) : (home > hole || home <= j);
+-        if (e->state != VLOG_BUCKET_DELETED && home_after_hole) continue;
+-        v->buckets[hole] = *e;
++        if (home_after_hole) continue;
++        s->buckets[hole] = *e;
+         hole = j;
+     }
+-    memset(&v->buckets[hole], 0, sizeof(v->buckets[hole]));
+-    v->buckets[hole].state = VLOG_BUCKET_EMPTY;
++    memset(&s->buckets[hole], 0, sizeof(s->buckets[hole]));
+ }
+ 
+-size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
++/**
++ * vlog_shard_locate
++ * finds the bucket holding id in its shard, or the empty bucket where it would be inserted
++ * @param s the shard id hashes to
++ * @param hash the id's hash
++ * @param id id to locate, non-zero
++ * @param out_free receives the empty bucket ending the probe, SIZE_MAX when the shard has no array
++ *        yet; may be NULL
++ * @return index of the bucket holding id, or SIZE_MAX if absent
++ */
++static size_t vlog_shard_locate(const vlog_index_shard_t *s, const uint64_t hash, const uint64_t id,
++                                size_t *out_free)
+ {
+-    const size_t mask = v->bucket_cap - 1;
+-    size_t i = (size_t)vlog_hash_id(id) & mask;
+-    size_t first_free = SIZE_MAX;
+-    for (size_t probes = 0; probes < v->bucket_cap; probes++)
++    if (out_free) *out_free = SIZE_MAX;
++    if (s->cap == 0) return SIZE_MAX;
++    const size_t mask = (size_t)s->cap - 1;
++    size_t i = (size_t)hash & mask;
++    /* the load factor keeps a quarter of every shard empty, so a probe always ends */
++    for (size_t probes = 0; probes < s->cap; probes++)
+     {
+-        const vlog_index_entry_t *e = &v->buckets[i];
+-        if (e->state == VLOG_BUCKET_EMPTY)
++        const vlog_index_entry_t *e = &s->buckets[i];
++        if (e->id == id) return i;
++        if (e->id == VLOG_ID_INVALID)
+         {
+-            if (first_free == SIZE_MAX) first_free = i;
+-            if (out_free) *out_free = first_free;
++            if (out_free) *out_free = i;
+             return SIZE_MAX;
+         }
+-        if (e->state == VLOG_BUCKET_DELETED)
+-        {
+-            if (first_free == SIZE_MAX) first_free = i;
+-        }
+-        else if (e->id == id)
+-        {
+-            if (out_free) *out_free = first_free;
+-            return i;
+-        }
+         i = (i + 1) & mask;
+     }
+-    if (out_free) *out_free = first_free;
+     return SIZE_MAX;
+ }
+ 
++const vlog_index_entry_t *vlog_index_find(const vlog_t *v, const uint64_t id)
++{
++    if (id == VLOG_ID_INVALID) return NULL;
++    const uint64_t hash = vlog_hash_id(id);
++    const vlog_index_shard_t *s = &v->shards[vlog_shard_of(hash)];
++    const size_t at = vlog_shard_locate(s, hash, id, NULL);
++    return at == SIZE_MAX ? NULL : &s->buckets[at];
++}
++
+ /**
+- * vlog_index_resize
+- * grows the bucket array and reinserts live entries, dropping tombstones
++ * vlog_index_grow
++ * doubles one shard, or gives it its first array, and reinserts its entries. the lock is held for
++ * writing throughout, so this is the time every reader of a value waits: one shard's worth, never
++ * the whole map's
+  * @param v vlog handle, index_rw held for writing
+- * @param new_cap new power-of-two capacity
++ * @param s the shard
+  * @return VLOG_OK or VLOG_ERR_MEMORY
+  */
+-static int vlog_index_resize(vlog_t *v, size_t new_cap)
++static int vlog_index_grow(vlog_t *v, vlog_index_shard_t *s)
+ {
++    if (s->cap >= VLOG_INDEX_SHARD_MAX_CAP) return VLOG_ERR_MEMORY;
+     const uint64_t started = tdb_monotonic_us();
+-    vlog_index_entry_t *old = v->buckets;
+-    const size_t old_cap = v->bucket_cap;
++    const uint32_t old_cap = s->cap;
++    const uint32_t new_cap = old_cap ? old_cap * 2 : VLOG_INDEX_SHARD_INITIAL_CAP;
+     vlog_index_entry_t *fresh = calloc(new_cap, sizeof(*fresh));
+     if (!fresh) return VLOG_ERR_MEMORY;
+ 
+-    v->buckets = fresh;
+-    v->bucket_cap = new_cap;
+-    v->bucket_count = 0;
+-    v->bucket_tomb = 0;
+-    v->bucket_epoch++;
+-
+-    for (size_t i = 0; i < old_cap; i++)
++    const size_t mask = (size_t)new_cap - 1;
++    for (uint32_t i = 0; i < old_cap; i++)
+     {
+-        if (old[i].state != VLOG_BUCKET_OCCUPIED) continue;
+-        size_t slot;
+-        (void)vlog_index_locate(v, old[i].id, &slot);
+-        v->buckets[slot] = old[i];
+-        v->buckets[slot].state = VLOG_BUCKET_OCCUPIED;
+-        v->bucket_count++;
++        const vlog_index_entry_t *e = &s->buckets[i];
++        if (e->id == VLOG_ID_INVALID) continue;
++        size_t at = (size_t)vlog_hash_id(e->id) & mask;
++        while (fresh[at].id != VLOG_ID_INVALID) at = (at + 1) & mask;
++        fresh[at] = *e;
+     }
+-    free(old);
++    free(s->buckets);
++    s->buckets = fresh;
++    s->cap = new_cap;
++    v->bucket_cap += new_cap - old_cap;
++    if (old_cap == 0) return VLOG_OK; /* a first array moves nothing, and is not a resize */
+     const uint64_t took = tdb_monotonic_us() - started;
+     v->index_resizes++;
+     if (took > v->index_resize_us_max) v->index_resize_us_max = took;
+@@ -161,14 +179,24 @@ static int vlog_chain_bucket(vlog_t *v, uint64_t key)
+     return VLOG_MAX_CHAINS - 1;
+ }
+ 
+-void vlog_chain_account(vlog_t *v, uint64_t key, int64_t used, int64_t stored, int64_t values)
++static void vlog_chain_account_slot(vlog_t *v, const int slot, const int64_t used,
++                                    const int64_t stored, const int64_t values)
+ {
+-    const int slot = vlog_chain_bucket(v, key);
+     v->chain_used[slot] = (uint64_t)((int64_t)v->chain_used[slot] + used);
+     v->chain_stored[slot] = (uint64_t)((int64_t)v->chain_stored[slot] + stored);
+     v->chain_values[slot] = (uint64_t)((int64_t)v->chain_values[slot] + values);
+ }
+ 
++void vlog_entry_account(vlog_t *v, const vlog_index_entry_t *e, const int64_t sign)
++{
++    const uint64_t value_len = vlog_entry_value_len(e);
++    const uint64_t disk_len = vlog_entry_disk_len(e);
++    v->used_bytes = (uint64_t)((int64_t)v->used_bytes + sign * (int64_t)value_len);
++    v->stored_bytes = (uint64_t)((int64_t)v->stored_bytes + sign * (int64_t)disk_len);
++    vlog_chain_account_slot(v, vlog_entry_chain_slot(e), sign * (int64_t)value_len,
++                            sign * (int64_t)disk_len, sign);
++}
++
+ /**
+  * vlog_index_put
+  * inserts or replaces an entry, keeping the one in the higher-numbered segment when the id already
+@@ -183,51 +211,47 @@ void vlog_chain_account(vlog_t *v, uint64_t key, int64_t used, int64_t stored, i
+  * @param value_len uncompressed value length
+  * @param disk_len framed bytes the value's block occupies
+  * @param chain the packed encoding chain the value was written through
+- * @return VLOG_OK or VLOG_ERR_MEMORY
++ * @return VLOG_OK, VLOG_ERR_MEMORY, or VLOG_ERR_INVALID when the location does not fit an entry
+  */
+ static int vlog_index_put(vlog_t *v, uint64_t id, uint32_t segment, uint64_t offset,
+                           uint64_t value_len, uint64_t disk_len, uint64_t chain)
+ {
+-    if ((v->bucket_count + v->bucket_tomb) * VLOG_INDEX_LOAD_DEN >=
+-        v->bucket_cap * VLOG_INDEX_LOAD_NUM)
++    const uint64_t framing = block_manager_framed_size(0);
++    if (id == VLOG_ID_INVALID || segment >= VLOG_MAX_SEGMENTS || offset > VLOG_INDEX_OFFSET_MAX ||
++        value_len > VLOG_INDEX_VALUE_LEN_MAX || disk_len < framing ||
++        disk_len - framing > UINT32_MAX)
++        return VLOG_ERR_INVALID;
++
++    const uint64_t hash = vlog_hash_id(id);
++    vlog_index_shard_t *s = &v->shards[vlog_shard_of(hash)];
++    if (((uint64_t)s->count + 1) * VLOG_INDEX_LOAD_DEN > (uint64_t)s->cap * VLOG_INDEX_LOAD_NUM)
+     {
+-        if (vlog_index_resize(v, v->bucket_cap * 2) != VLOG_OK) return VLOG_ERR_MEMORY;
++        if (vlog_index_grow(v, s) != VLOG_OK) return VLOG_ERR_MEMORY;
+     }
+ 
+     size_t slot;
+-    const size_t found = vlog_index_locate(v, id, &slot);
++    const size_t found = vlog_shard_locate(s, hash, id, &slot);
++    vlog_index_entry_t *e;
+     if (found != SIZE_MAX)
+     {
+-        vlog_index_entry_t *e = &v->buckets[found];
+-        if (v->segments[segment].number > v->segments[e->segment].number)
+-        {
+-            v->used_bytes -= e->value_len;
+-            v->stored_bytes -= e->disk_len;
+-            vlog_chain_account(v, e->chain, -(int64_t)e->value_len, -(int64_t)e->disk_len, -1);
+-            e->segment = segment;
+-            e->offset = offset;
+-            e->value_len = value_len;
+-            e->disk_len = disk_len;
+-            e->chain = chain;
+-            v->used_bytes += value_len;
+-            v->stored_bytes += disk_len;
+-            vlog_chain_account(v, chain, (int64_t)value_len, (int64_t)disk_len, 1);
+-        }
+-        return VLOG_OK;
++        e = &s->buckets[found];
++        if (v->segments[segment].number <= v->segments[vlog_entry_segment(e)].number)
++            return VLOG_OK;
++        vlog_entry_account(v, e, -1);
+     }
+-
+-    if (v->buckets[slot].state == VLOG_BUCKET_DELETED) v->bucket_tomb--;
+-    v->buckets[slot].id = id;
+-    v->buckets[slot].segment = segment;
+-    v->buckets[slot].offset = offset;
+-    v->buckets[slot].value_len = value_len;
+-    v->buckets[slot].disk_len = disk_len;
+-    v->buckets[slot].chain = chain;
+-    v->buckets[slot].state = VLOG_BUCKET_OCCUPIED;
+-    v->bucket_count++;
+-    v->used_bytes += value_len;
+-    v->stored_bytes += disk_len;
+-    vlog_chain_account(v, chain, (int64_t)value_len, (int64_t)disk_len, 1);
++    else
++    {
++        e = &s->buckets[slot];
++        s->count++;
++        v->bucket_count++;
++    }
++    e->id = id;
++    e->loc = offset | ((uint64_t)segment << VLOG_INDEX_SEGMENT_SHIFT) |
++             ((uint64_t)vlog_chain_bucket(v, chain) << VLOG_INDEX_CHAIN_SHIFT) |
++             ((value_len >> 32) << VLOG_INDEX_LEN_HI_SHIFT);
++    e->len_lo = (uint32_t)value_len;
++    e->payload = (uint32_t)(disk_len - framing);
++    vlog_entry_account(v, e, 1);
+     return VLOG_OK;
+ }
+ 
+@@ -315,10 +339,20 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
+                 vlog_chain_key((const uint8_t *)block->data + VLOG_BLK_HDR_SIZE, chain_count);
+ 
+             if (id > *out_max_id) *out_max_id = id;
+-            if (id != VLOG_ID_INVALID &&
+-                vlog_index_put(v, id, slot, offset, vlen,
+-                               block_manager_framed_size((uint32_t)block->size), chain) != VLOG_OK)
+-                rc = VLOG_ERR_MEMORY;
++            if (id != VLOG_ID_INVALID)
++                rc = vlog_index_put(v, id, slot, offset, vlen,
++                                    block_manager_framed_size((uint32_t)block->size), chain);
++            /* a block whose location or length does not fit an entry failed its write when the
++             * index refused it, so no table holds its id; it is passed over rather than failing
++             * the open */
++            if (rc == VLOG_ERR_INVALID)
++            {
++                TDB_DEBUG_LOG(TDB_LOG_WARN,
++                              "vlog segment %s: value %llu at %llu does not fit the "
++                              "index, skipped",
++                              bm->file_path, (unsigned long long)id, (unsigned long long)offset);
++                rc = VLOG_OK;
++            }
+         }
+         block_manager_block_free(block);
+         if (rc != VLOG_OK) break;
+@@ -416,21 +450,16 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+     v->encodings = config->encodings;
+     v->segment_target_bytes = config->segment_target_bytes > 0 ? config->segment_target_bytes
+                                                                : VLOG_DEFAULT_SEGMENT_TARGET_BYTES;
++    /* an index entry holds an offset below a terabyte; a target of half that leaves the blocks
++     * appended past it while it rolls far more room than they can take */
++    if (v->segment_target_bytes > VLOG_SEGMENT_TARGET_MAX)
++        v->segment_target_bytes = VLOG_SEGMENT_TARGET_MAX;
+     atomic_init(&v->next_id, 1);
+     atomic_init(&v->next_number, 0);
+     atomic_init(&v->active_slot, 0);
+     atomic_init(&v->seg_high, 0);
+     pthread_mutex_init(&v->roll_mu, NULL);
+     pthread_rwlock_init(&v->index_rw, NULL);
+-    v->bucket_cap = VLOG_INDEX_INITIAL_CAP;
+-    v->buckets = calloc(v->bucket_cap, sizeof(*v->buckets));
+-    if (!v->buckets)
+-    {
+-        pthread_mutex_destroy(&v->roll_mu);
+-        pthread_rwlock_destroy(&v->index_rw);
+-        free(v);
+-        return VLOG_ERR_MEMORY;
+-    }
+ 
+     uint32_t unused[VLOG_MAX_SEGMENTS];
+     size_t n_unused = 0;
+@@ -478,7 +507,7 @@ void vlog_close(vlog_t *v)
+     }
+     pthread_mutex_destroy(&v->roll_mu);
+     pthread_rwlock_destroy(&v->index_rw);
+-    free(v->buckets);
++    for (uint32_t i = 0; i < VLOG_INDEX_SHARDS; i++) free(v->shards[i].buckets);
+     free(v);
+ }
+ 
+@@ -697,20 +726,19 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
+     if (!v || id == VLOG_ID_INVALID || !out_value || !out_len) return VLOG_ERR_INVALID;
+ 
+     pthread_rwlock_rdlock(&v->index_rw);
+-    size_t bucket;
+-    const size_t found = vlog_index_locate(v, id, &bucket);
++    const vlog_index_entry_t *e = vlog_index_find(v, id);
+     uint64_t offset = 0, value_len = 0, disk_len = 0;
+     uint32_t slot = 0;
+-    if (found != SIZE_MAX)
++    if (e)
+     {
+-        slot = v->buckets[found].segment;
+-        offset = v->buckets[found].offset;
+-        value_len = v->buckets[found].value_len;
+-        disk_len = v->buckets[found].disk_len;
++        slot = vlog_entry_segment(e);
++        offset = vlog_entry_offset(e);
++        value_len = vlog_entry_value_len(e);
++        disk_len = vlog_entry_disk_len(e);
+     }
+     pthread_rwlock_unlock(&v->index_rw);
+ 
+-    if (found == SIZE_MAX) return VLOG_ERR_NOT_FOUND;
++    if (!e) return VLOG_ERR_NOT_FOUND;
+ 
+     /* the reference is what keeps the segment's file open across the read; a reclaim draining it
+      * concurrently waits for this to drop before it unlinks anything */
+@@ -826,18 +854,18 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
+         return VLOG_ERR_INVALID;
+ 
+     pthread_rwlock_rdlock(&v->index_rw);
+-    const size_t found = vlog_index_locate(v, id, NULL);
++    const vlog_index_entry_t *e = vlog_index_find(v, id);
+     uint64_t offset = 0, value_len = 0, disk_len = 0;
+     uint32_t slot = 0;
+-    if (found != SIZE_MAX)
++    if (e)
+     {
+-        slot = v->buckets[found].segment;
+-        offset = v->buckets[found].offset;
+-        value_len = v->buckets[found].value_len;
+-        disk_len = v->buckets[found].disk_len;
++        slot = vlog_entry_segment(e);
++        offset = vlog_entry_offset(e);
++        value_len = vlog_entry_value_len(e);
++        disk_len = vlog_entry_disk_len(e);
+     }
+     pthread_rwlock_unlock(&v->index_rw);
+-    if (found == SIZE_MAX) return VLOG_ERR_NOT_FOUND;
++    if (!e) return VLOG_ERR_NOT_FOUND;
+     if (!vlog_segment_acquire(v, slot)) return VLOG_ERR_NOT_FOUND;
+ 
+     /* read as vlog_read does, but keep the stored bytes: the block is copied, not decoded */
+@@ -1027,7 +1055,7 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
+     out->stored_bytes = v->stored_bytes;
+     out->value_count = v->bucket_count;
+     out->index_capacity = v->bucket_cap;
+-    out->index_tombstones = v->bucket_tomb;
++    out->index_tombstones = 0; /* removal shifts entries back and leaves none */
+     out->index_resizes = v->index_resizes;
+     out->index_resize_us_max = v->index_resize_us_max;
+     out->purge_passes = v->purge_passes;
+@@ -1116,14 +1144,14 @@ int vlog_segment_of(vlog_t *v, vlog_id_t id, uint64_t *out_number, uint64_t *out
+     if (!v || id == VLOG_ID_INVALID || !out_number) return VLOG_ERR_INVALID;
+ 
+     pthread_rwlock_rdlock(&v->index_rw);
+-    const size_t bucket = vlog_index_locate(v, id, NULL);
++    const vlog_index_entry_t *e = vlog_index_find(v, id);
+     int rc = VLOG_ERR_NOT_FOUND;
+-    if (bucket != SIZE_MAX)
++    if (e)
+     {
+         /* the number rather than the slot: a slot is reused as segments retire, so it would name a
+          * different file by the time an sstable written now is read back */
+-        *out_number = v->segments[v->buckets[bucket].segment].number;
+-        if (out_disk_bytes) *out_disk_bytes = v->buckets[bucket].disk_len;
++        *out_number = v->segments[vlog_entry_segment(e)].number;
++        if (out_disk_bytes) *out_disk_bytes = vlog_entry_disk_len(e);
+         rc = VLOG_OK;
+     }
+     pthread_rwlock_unlock(&v->index_rw);
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index 3f81b8e..7ed4c95 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -154,9 +154,11 @@ typedef struct
+  * @param index_capacity buckets in the id index, each sizeof(vlog_index_entry_t) bytes of memory.
+  *        value_count of them hold an entry, live or not: an entry stays until its whole segment is
+  *        retired, so a dead value in a segment that still holds a live one keeps its bucket
+- * @param index_tombstones buckets a retired segment's entries left deleted, cleared by a resize
+- * @param index_resizes resizes of the id index, lifetime
+- * @param index_resize_us_max longest resize, which runs with the index locked for writing
++ * @param index_tombstones buckets a retired segment's entries left deleted, always 0 since a
++ * removal shifts entries back instead
++ * @param index_resizes resizes of the id index's shards, lifetime
++ * @param index_resize_us_max longest resize of one shard, which runs with the index locked for
++ * writing
+  * @param purge_passes index purges, one per reclaim that retired a segment, lifetime
+  * @param purge_us_max longest purge from start to finish, the gaps it yields the lock in included
+  * @param purge_hold_us_max longest single hold of the index lock by a purge
+diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+index ff7a5ec..6402622 100644
+--- a/src/sstable/vlog_internal.h
++++ b/src/sstable/vlog_internal.h
+@@ -59,15 +59,42 @@
+  * below this, and a builder that cannot claim a slot is refused rather than left unprotected */
+ #define VLOG_MAX_BUILDERS 256
+ 
+-/* index bucket occupancy states for the open-addressed id map */
+-#define VLOG_BUCKET_EMPTY    0
+-#define VLOG_BUCKET_OCCUPIED 1
+-#define VLOG_BUCKET_DELETED  2
+-
+-/* map starts small and doubles past a 3/4 load factor */
+-#define VLOG_INDEX_INITIAL_CAP 64
+-#define VLOG_INDEX_LOAD_NUM    3
+-#define VLOG_INDEX_LOAD_DEN    4
++/* the id map is split into shards by the top bits of an id's hash, each an open-addressed table
++ * that grows on its own. one table doubled in a single step with the lock held for writing: at 67M
++ * buckets that rehashed 50M entries in 3.4 s, every read of a value waiting behind it, with the old
++ * array and the new one alive together -- a 6-12 GB jump on a store of 30M values. a shard is a
++ * 4096th of the map, so its doubling holds the lock for a 4096th of the time and needs a 4096th of
++ * the memory beside it */
++#define VLOG_INDEX_SHARD_BITS 12
++#define VLOG_INDEX_SHARDS     (1u << VLOG_INDEX_SHARD_BITS)
++
++/* a shard takes its first array on its first entry, so an empty or small store pays for the shards
++ * it uses; it doubles once an insert would take it past a 3/4 load factor */
++#define VLOG_INDEX_SHARD_INITIAL_CAP 4
++#define VLOG_INDEX_SHARD_MAX_CAP     (1u << 31)
++#define VLOG_INDEX_LOAD_NUM          3
++#define VLOG_INDEX_LOAD_DEN          4
++
++/* an entry's location word: the offset in its segment, the segment's table slot, the accounting
++ * slot of its encoding chain, and the bits of its value length above the low 32 */
++#define VLOG_INDEX_OFFSET_BITS   40
++#define VLOG_INDEX_SEGMENT_BITS  12
++#define VLOG_INDEX_CHAIN_BITS    4
++#define VLOG_INDEX_LEN_HI_BITS   8
++#define VLOG_INDEX_SEGMENT_SHIFT VLOG_INDEX_OFFSET_BITS
++#define VLOG_INDEX_CHAIN_SHIFT   (VLOG_INDEX_SEGMENT_SHIFT + VLOG_INDEX_SEGMENT_BITS)
++#define VLOG_INDEX_LEN_HI_SHIFT  (VLOG_INDEX_CHAIN_SHIFT + VLOG_INDEX_CHAIN_BITS)
++
++/* the largest offset and value length an entry holds, a terabyte each. a block starts below its
++ * segment's target size plus the blocks appended beside it, and a segment's target is capped well
++ * below this at open; a value's length is checked before it is written */
++#define VLOG_INDEX_OFFSET_MAX    ((1ULL << VLOG_INDEX_OFFSET_BITS) - 1)
++#define VLOG_INDEX_VALUE_LEN_MAX ((1ULL << (32 + VLOG_INDEX_LEN_HI_BITS)) - 1)
++#define VLOG_SEGMENT_TARGET_MAX  (1ULL << (VLOG_INDEX_OFFSET_BITS - 1))
++
++_Static_assert(VLOG_INDEX_LEN_HI_SHIFT + VLOG_INDEX_LEN_HI_BITS == 64, "location word is 64 bits");
++_Static_assert(VLOG_MAX_SEGMENTS <= (1u << VLOG_INDEX_SEGMENT_BITS), "segment slot fits its field");
++_Static_assert(VLOG_MAX_CHAINS <= (1u << VLOG_INDEX_CHAIN_BITS), "chain slot fits its field");
+ /* buckets a purge visits per hold of index_rw. the whole map is several GB on a store of tens of
+  * millions of values, and one pass over it under the write lock held every reader out for half a second
+  * or more per retired segment; a chunk this size is held for well under a millisecond */
+@@ -106,31 +133,69 @@ typedef struct
+ 
+ /**
+  * vlog_index_entry_t
+- * one live value's location, as a segment slot and an offset within that segment's file
+- * @param id the logical value id, non-zero when the bucket is occupied
+- * @param offset block offset within the segment
+- * @param value_len uncompressed value length
+- * @param disk_len framed bytes the value's block occupies in its segment, which is what per-segment
+- *        space accounting has to be stated in -- a logical length would not say how much of a file
+- *        a table actually holds once framing and compression are counted
+- * @param chain the encoding chain the value was written through, packed one codec id per byte.
+- *        carried per value rather than taken from the store or the family, because a family can
+- *        change its codec and compaction rewrites values under whichever pipeline is merging them,
+- *        so the only thing that knows what encoded a value is the value
+- * @param segment slot index into the store's segment table
+- * @param state bucket occupancy, one of the VLOG_BUCKET_* values
++ * one live value's location, as a segment slot and an offset within that segment's file, in 24
++ * bytes. the map holds an entry for every value in the store, so its size is the index's memory:
++ * five words and a state byte made it 48, twice what the fields need. read through the vlog_entry_*
++ * accessors
++ * @param id the logical value id; 0, which no value carries, marks an empty bucket
++ * @param loc the block offset within the segment, the segment's slot in the store's table, the
++ *        accounting slot of the encoding chain the value was written through, and the high bits of
++ *        the value's uncompressed length, at the VLOG_INDEX_*_SHIFT positions. the chain is used
++ * only to account the value's bytes to it -- a read takes the chain from the block itself -- so the
++ *        slot its bytes are counted under is all an entry needs to carry
++ * @param len_lo the low 32 bits of the uncompressed value length
++ * @param payload the block's payload length; the framed bytes it occupies in its segment, which is
++ *        what per-segment space accounting is stated in, are this plus the fixed framing
+  */
+ typedef struct
+ {
+     uint64_t id;
+-    uint64_t offset;
+-    uint64_t value_len;
+-    uint64_t disk_len;
+-    uint64_t chain;
+-    uint32_t segment;
+-    uint8_t state;
++    uint64_t loc;
++    uint32_t len_lo;
++    uint32_t payload;
+ } vlog_index_entry_t;
+ 
++_Static_assert(sizeof(vlog_index_entry_t) == 24, "an index entry is 24 bytes");
++
++static inline uint64_t vlog_entry_offset(const vlog_index_entry_t *e)
++{
++    return e->loc & VLOG_INDEX_OFFSET_MAX;
++}
++
++static inline uint32_t vlog_entry_segment(const vlog_index_entry_t *e)
++{
++    return (uint32_t)(e->loc >> VLOG_INDEX_SEGMENT_SHIFT) & ((1u << VLOG_INDEX_SEGMENT_BITS) - 1);
++}
++
++static inline int vlog_entry_chain_slot(const vlog_index_entry_t *e)
++{
++    return (int)(e->loc >> VLOG_INDEX_CHAIN_SHIFT) & ((1 << VLOG_INDEX_CHAIN_BITS) - 1);
++}
++
++static inline uint64_t vlog_entry_value_len(const vlog_index_entry_t *e)
++{
++    return ((e->loc >> VLOG_INDEX_LEN_HI_SHIFT) << 32) | e->len_lo;
++}
++
++static inline uint64_t vlog_entry_disk_len(const vlog_index_entry_t *e)
++{
++    return block_manager_framed_size(e->payload);
++}
++
++/**
++ * vlog_index_shard_t
++ * one shard of the id map
++ * @param buckets the open-addressed table, NULL until the shard's first entry
++ * @param cap capacity of buckets, a power of two, 0 before the first entry
++ * @param count occupied buckets
++ */
++typedef struct
++{
++    vlog_index_entry_t *buckets;
++    uint32_t cap;
++    uint32_t count;
++} vlog_index_shard_t;
++
+ /**
+  * vlog
+  * the value store: a fixed table of segment files, one of them taking appends, over an id index
+@@ -155,14 +220,11 @@ typedef struct
+  *        lock rather than a mutex because resolving an id is a read and nothing else: every value a
+  *        scan dereferences goes through here, so a mutex made the store's own index the thing
+  *        concurrent readers waited on rather than the device
+- * @param buckets the open-addressed id map
+- * @param bucket_cap capacity of buckets, a power of two
+- * @param bucket_count occupied buckets
+- * @param bucket_tomb deleted buckets awaiting a resize
++ * @param shards the id map, split by the top bits of an id's hash
++ * @param bucket_cap buckets across every shard
++ * @param bucket_count occupied buckets across every shard
+  * @param index_resizes, index_resize_us_max, purge_passes, purge_us_max, purge_hold_us_max what
+  *        vlog_get_stats reports under the same names, written with index_rw held for writing
+- * @param bucket_epoch bumped each time buckets is replaced, under index_rw held for writing, so a
+- *        purge that drops the lock between chunks can tell its position no longer names the same array
+  * @param used_bytes uncompressed length the indexed values represent
+  * @param stored_bytes framed length those same values occupy on disk. read against used_bytes it is
+  *        what the encoding pipeline actually bought, measured on the values the store still holds
+@@ -206,11 +268,9 @@ struct vlog
+     vlog_segment_t segments[VLOG_MAX_SEGMENTS];
+ 
+     pthread_rwlock_t index_rw;
+-    vlog_index_entry_t *buckets;
++    vlog_index_shard_t shards[VLOG_INDEX_SHARDS];
+     size_t bucket_cap;
+     size_t bucket_count;
+-    size_t bucket_tomb;
+-    uint64_t bucket_epoch;
+     uint64_t index_resizes;
+     uint64_t index_resize_us_max;
+     uint64_t purge_passes;
+@@ -350,34 +410,31 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+                         uint64_t *out_offset);
+ 
+ /**
+- * vlog_index_locate
+- * finds the bucket holding id, or the bucket where it would be inserted
+- * @param v vlog handle
+- * @param id id to locate, must be non-zero
+- * @param out_free receives the first reusable (empty or deleted) bucket seen, may be NULL
+- * @return index of the occupied bucket holding id, or SIZE_MAX if absent
++ * vlog_index_find
++ * the entry holding id
++ * @param v vlog handle, index_rw held for reading or writing; the entry is valid only while it is
++ * @param id id to find
++ * @return the entry, or NULL if id is not indexed
+  */
+-size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free);
++const vlog_index_entry_t *vlog_index_find(const vlog_t *v, uint64_t id);
+ 
+ /**
+  * vlog_index_remove_at
+- * empties an occupied bucket without leaving a tombstone, shifting the entries after it in its probe
+- * run back so every one stays reachable from its home bucket. the bucket may then hold an entry that
+- * sat later in the run, so a caller walking the map visits it again
+- * @param v vlog handle, index_rw held for writing
++ * empties an occupied bucket without leaving a tombstone, shifting the entries after it in its
++ * probe run back so every one stays reachable from its home bucket. the bucket may then hold an
++ * entry that sat later in the run, so a caller walking the shard visits it again
++ * @param s the shard, index_rw held for writing
+  * @param slot the occupied bucket to empty
+  */
+-void vlog_index_remove_at(vlog_t *v, size_t slot);
++void vlog_index_remove_at(vlog_index_shard_t *s, size_t slot);
+ 
+ /**
+- * vlog_chain_account
+- * moves a value's bytes into or out of its chain's totals
++ * vlog_entry_account
++ * moves an entry's bytes into or out of the store's totals and its chain's
+  * @param v vlog handle, index_rw held for writing
+- * @param key the packed chain
+- * @param used uncompressed bytes, negated to remove
+- * @param stored on-disk bytes, negated to remove
+- * @param values value count delta
++ * @param e the entry
++ * @param sign 1 to add the entry, -1 to remove it
+  */
+-void vlog_chain_account(vlog_t *v, uint64_t key, int64_t used, int64_t stored, int64_t values);
++void vlog_entry_account(vlog_t *v, const vlog_index_entry_t *e, int64_t sign);
+ 
+ #endif /* __VLOG_INTERNAL_H__ */
+diff --git a/src/sstable/vlog_reclaim.c b/src/sstable/vlog_reclaim.c
+index 2704c66..f1ecffc 100644
+--- a/src/sstable/vlog_reclaim.c
++++ b/src/sstable/vlog_reclaim.c
+@@ -56,9 +56,9 @@ int vlog_id_segment(vlog_t *v, const vlog_id_t id, uint64_t *out_segment)
+     if (!v || !out_segment) return VLOG_ERR_INVALID;
+ 
+     pthread_rwlock_rdlock(&v->index_rw);
+-    const size_t at = vlog_index_locate(v, id, NULL);
+-    const int found = at != SIZE_MAX;
+-    const uint32_t slot = found ? v->buckets[at].segment : 0;
++    const vlog_index_entry_t *e = vlog_index_find(v, id);
++    const int found = e != NULL;
++    const uint32_t slot = found ? vlog_entry_segment(e) : 0;
+     pthread_rwlock_unlock(&v->index_rw);
+     if (!found) return VLOG_ERR_NOT_FOUND;
+ 
+@@ -100,56 +100,59 @@ static uint64_t vlog_build_floor(vlog_t *v)
+  * drops every index entry resolving into one of the marked segments, called before they are
+  * unlinked. the entries name values nothing references, so removing them frees the map of a store's
+  * entire history of dead values -- which is what kept the index growing without bound.
+- * one pass serves every segment a reclaim retires, and the write lock is held for a chunk of buckets
+- * at a time. the map is several GB on a store of tens of millions of values: a pass per segment under
+- * one hold kept every reader of a value out for half a second or more per segment, and a compaction
+- * that emptied dozens of segments stopped the store for tens of seconds. between chunks the lock is
+- * released, so a resize may replace the array; the epoch says so and the pass starts over, since a
+- * resize keeps every entry still marked live and the marked segments take no new entries
++ * one pass serves every segment a reclaim retires, and the write lock is held for a chunk of
++ * buckets at a time. the map is several GB on a store of tens of millions of values: a pass per
++ * segment under one hold kept every reader of a value out for half a second or more per segment,
++ * and a compaction that emptied dozens of segments stopped the store for tens of seconds. between
++ * chunks the lock is released, so a shard may grow; its capacity says so and the pass walks that
++ * shard again from its start. the shards already walked stay clean, since a resize keeps every
++ * entry still marked live and the marked segments take no new entries
+  * @param v vlog handle
+  * @param doomed per slot, nonzero for a segment whose entries go
+  */
+ static void vlog_index_purge_segments(vlog_t *v, const uint8_t *doomed)
+ {
+-    size_t i = 0;
+     const uint64_t started = tdb_monotonic_us();
+     uint64_t hold_max = 0;
+     pthread_rwlock_wrlock(&v->index_rw);
+     uint64_t held = tdb_monotonic_us();
+-    uint64_t epoch = v->bucket_epoch;
+-    for (;;)
++    size_t budget = VLOG_PURGE_CHUNK_BUCKETS;
++    for (uint32_t sh = 0; sh < VLOG_INDEX_SHARDS; sh++)
+     {
+-        const size_t end =
+-            v->bucket_cap - i > VLOG_PURGE_CHUNK_BUCKETS ? i + VLOG_PURGE_CHUNK_BUCKETS : v->bucket_cap;
+-        for (; i < end; i++)
++        vlog_index_shard_t *s = &v->shards[sh];
++        uint32_t i = 0;
++        while (i < s->cap)
+         {
++            if (budget == 0)
++            {
++                const uint32_t cap = s->cap;
++                const uint64_t hold = tdb_monotonic_us() - held;
++                if (hold > hold_max) hold_max = hold;
++                pthread_rwlock_unlock(&v->index_rw);
++                /* the waiting readers and writers get the lock before this pass takes it back */
++                cpu_yield();
++                pthread_rwlock_wrlock(&v->index_rw);
++                held = tdb_monotonic_us();
++                budget = VLOG_PURGE_CHUNK_BUCKETS;
++                if (s->cap != cap) i = 0;
++                continue;
++            }
+             /* a removal shifts later entries of the run back into bucket i, so i is checked again
+-             * until it holds one this pass keeps. entries only ever move into the hole, which starts
+-             * at i, so nothing not yet visited lands behind the walk; one that wraps from the start
+-             * of the map to its end was visited already and is visited again, harmlessly */
++             * until it holds one this pass keeps. entries only ever move into the hole, which
++             * starts at i, so nothing not yet visited lands behind the walk; one that wraps from
++             * the start of the shard to its end was visited already and is visited again,
++             * harmlessly */
+             for (;;)
+             {
+-                vlog_index_entry_t *e = &v->buckets[i];
+-                if (e->state != VLOG_BUCKET_OCCUPIED || !doomed[e->segment]) break;
+-                v->used_bytes -= e->value_len;
+-                v->stored_bytes -= e->disk_len;
+-                vlog_chain_account(v, e->chain, -(int64_t)e->value_len, -(int64_t)e->disk_len, -1);
++                const vlog_index_entry_t *e = &s->buckets[i];
++                if (e->id == VLOG_ID_INVALID || !doomed[vlog_entry_segment(e)]) break;
++                vlog_entry_account(v, e, -1);
++                s->count--;
+                 v->bucket_count--;
+-                vlog_index_remove_at(v, i);
++                vlog_index_remove_at(s, i);
+             }
+-        }
+-        if (i >= v->bucket_cap) break;
+-        const uint64_t hold = tdb_monotonic_us() - held;
+-        if (hold > hold_max) hold_max = hold;
+-        pthread_rwlock_unlock(&v->index_rw);
+-        /* the waiting readers and writers get the lock before this pass takes it back */
+-        cpu_yield();
+-        pthread_rwlock_wrlock(&v->index_rw);
+-        held = tdb_monotonic_us();
+-        if (v->bucket_epoch != epoch)
+-        {
+-            epoch = v->bucket_epoch;
+-            i = 0;
++            i++;
++            budget--;
+         }
+     }
+     const uint64_t now = tdb_monotonic_us();
+@@ -286,10 +289,9 @@ int vlog_should_respill(vlog_t *v, vlog_id_t id)
+     if (!v || id == VLOG_ID_INVALID) return 0;
+ 
+     pthread_rwlock_rdlock(&v->index_rw);
+-    const size_t bucket = vlog_index_locate(v, id, NULL);
+-    const int draining = bucket != SIZE_MAX &&
+-                         atomic_load_explicit(&v->segments[v->buckets[bucket].segment].draining,
+-                                              memory_order_relaxed);
++    const vlog_index_entry_t *e = vlog_index_find(v, id);
++    const int draining = e && atomic_load_explicit(&v->segments[vlog_entry_segment(e)].draining,
++                                                   memory_order_relaxed);
+     pthread_rwlock_unlock(&v->index_rw);
+     return draining;
+ }
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index 1962bac..aab4a9c 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -11,6 +11,7 @@
+ #include <sys/resource.h> /* the descriptor limit a store with many segments meets */
+ #endif
+ #include "../src/base/errors.h"
++#include "../src/base/waitstat.h" /* tdb_monotonic_us, for the growth test */
+ #include "../src/io/block_manager.h"
+ #include "../src/sstable/vlog.h"
+ #include "../src/sstable/vlog_internal.h" /* the segment table, for the retire guard test */
+@@ -1238,7 +1239,7 @@ void test_stats_report_the_index_and_its_purges(void)
+     ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
+     ASSERT_EQ(st.index_capacity, v->bucket_cap);
+     ASSERT_EQ(st.value_count, (uint64_t)V_INDEX_VALUES);
+-    ASSERT_TRUE(st.index_resizes > 0); /* 5,000 entries outgrow the 64-bucket start */
++    ASSERT_TRUE(st.index_resizes > 0); /* 5,000 entries outgrow many shards' first arrays */
+     ASSERT_EQ(st.purge_passes, 0);
+ 
+     reclaim_keeping(v, ids + V_INDEX_VALUES - 10, 10);
+@@ -1344,6 +1345,97 @@ void test_reclaim_purges_many_segments_across_chunks(void)
+     vlog_close(v);
+ }
+ 
++/* the index grows as values are written, and every read of a value takes its lock. growing it in
++ * one step rehashed the whole map with the lock held for writing -- 3.4 s at 67M buckets, with the
++ * old and the new array both alive, 6-12 GB at once -- and no read or write of a separated value
++ * got through until it finished: 2M values grew in 16 such steps, the last rehashing 1.5M entries.
++ * growth must come in steps of a small part of the map each, so many more of them, and the map must
++ * not cost more than 64 bytes a value (24 a bucket at the 3/8 load a doubled table falls to). the
++ * step count is asserted, not a step's time: on a loaded host that includes being preempted and
++ * says nothing certain about the step's size. the times are printed */
++#define V_GROW_VALUES    (2u * 1024 * 1024)
++#define V_GROW_STEPS_MIN (V_GROW_VALUES / 256)
++#define V_GROW_BYTES_MAX 64
++
++typedef struct
++{
++    vlog_t *v;
++    vlog_id_t id;
++    _Atomic(int) stop;
++    uint64_t wait_max_us;
++} grow_reader_t;
++
++/* resolves one id over and over, recording the longest it waited -- what a GET saw during growth */
++static void *grow_reader(void *arg)
++{
++    grow_reader_t *r = arg;
++    while (!atomic_load_explicit(&r->stop, memory_order_acquire))
++    {
++        uint64_t segment = 0, bytes = 0;
++        const uint64_t t0 = tdb_monotonic_us();
++        (void)vlog_segment_of(r->v, r->id, &segment, &bytes);
++        const uint64_t took = tdb_monotonic_us() - t0;
++        if (took > r->wait_max_us) r->wait_max_us = took;
++    }
++    return NULL;
++}
++
++void test_index_grows_without_holding_readers_out(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
++    uint8_t *val = pattern(V_SMALL, 25);
++    grow_reader_t r = {.v = v, .id = put(v, val, V_SMALL)};
++    free(val);
++    const uint32_t slot = atomic_load(&v->active_slot);
++    pthread_t t;
++    ASSERT_EQ(pthread_create(&t, NULL, grow_reader, &r), 0);
++
++    /* entries published straight into the index, as a compaction's batch does, so the index and not
++     * the device is what this measures */
++    vlog_put_batch_t *batch = calloc(1, sizeof(*batch));
++    ASSERT_TRUE(batch != NULL);
++    const uint64_t first = vlog_next_id(v) + 1;
++    for (uint64_t i = 0; i < V_GROW_VALUES; i++)
++    {
++        batch->puts[batch->count++] = (vlog_pending_put_t){.id = first + i,
++                                                           .offset = 4096 + i * 64,
++                                                           .value_len = 1024,
++                                                           .disk_len = 64,
++                                                           .slot = slot};
++        if (batch->count == VLOG_PUT_BATCH_MAX)
++            ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK);
++    }
++    ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK);
++    atomic_store_explicit(&r.stop, 1, memory_order_release);
++    pthread_join(t, NULL);
++
++    vlog_stats_t st;
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    const uint64_t bytes = st.index_capacity * sizeof(vlog_index_entry_t);
++    printf(
++        "(%llu values: longest resize %llu us, longest reader wait %llu us, %llu resizes, %.1f B "
++        "a value) ",
++        (unsigned long long)st.value_count, (unsigned long long)st.index_resize_us_max,
++        (unsigned long long)r.wait_max_us, (unsigned long long)st.index_resizes,
++        (double)bytes / (double)st.value_count);
++    fflush(stdout);
++    ASSERT_EQ(st.value_count, (uint64_t)V_GROW_VALUES + 1);
++    ASSERT_TRUE(st.index_resizes >= V_GROW_STEPS_MIN);
++    ASSERT_TRUE(bytes <= st.value_count * V_GROW_BYTES_MAX);
++
++    /* every entry is still where growth left it */
++    for (uint64_t i = 0; i < V_GROW_VALUES; i += 4099)
++    {
++        uint64_t number = 0, disk = 0;
++        ASSERT_TRUE(vlog_segment_of(v, first + i, &number, &disk) == VLOG_OK);
++        ASSERT_EQ(number, v->segments[slot].number);
++        ASSERT_EQ(disk, 64u);
++    }
++    free(batch);
++    vlog_close(v);
++}
++
+ void test_reclaim_of_an_all_dead_segment_moves_nothing(void)
+ {
+     fresh_dir();
+@@ -1785,6 +1877,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_stats_report_the_index_and_its_purges, tests_passed);
+     RUN_TEST(test_reclaim_purges_many_segments_across_chunks, tests_passed);
+     RUN_TEST(test_purge_without_tombstones_keeps_every_kept_value_reachable, tests_passed);
++    RUN_TEST(test_index_grows_without_holding_readers_out, tests_passed);
+     RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
+     RUN_TEST(test_list_segments_reports_each, tests_passed);
+     RUN_TEST(test_sync_succeeds, tests_passed);
