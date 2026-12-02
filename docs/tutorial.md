@@ -374,6 +374,8 @@ What follows from this layout:
 
 Use `full` for data you cannot lose, `interval` for most workloads, and `none` for caches and bulk loads. The mode is set at startup.
 
+**When a sync fails.** If the disk reports an error when the log or the value log is synced, that sync is not tried again over the same data: the kernel reports such an error once and may already have dropped what it could not write, so a second sync could succeed without it. Every later sync of that log, or of the value log, fails too, and so do the flushes that need one. `INFO persistence` shows it (`flush_status:err`, `flush_failures`, `flush_last_error`), the server log says so (for the `interval` sync at once, then at most once a minute), and once `stop-writes-on-flush-error-after` has passed, commands that add data answer `-MISCONF`. Restart the server when the disk is dealt with: the start replays the logs.
+
 **LarderKV refuses to start rather than serve a part of the data.** It then exits with code 2 and says why in its log (`logfile`, or standard error). TidesDB's own lines, which name the file or the family, always go to standard error. No such start removes or cuts a data file that the `MANIFEST` names, so the data is still there once the cause is dealt with. There are two causes: a file that cannot be read, and a `MANIFEST` that lost a name.
 
 Whatever the cause:

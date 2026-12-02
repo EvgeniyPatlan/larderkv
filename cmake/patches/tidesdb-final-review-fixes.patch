@@ -1,5 +1,236 @@
+diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
+index 0bfa24c..47bd3d0 100644
+--- a/src/engine/engine_reaper.c
++++ b/src/engine/engine_reaper.c
+@@ -11,7 +11,8 @@
+ #include <time.h>
+ 
+ #include "base/errors.h"
+-#include "base/log.h" /* TDB_DEBUG_LOG for the idle-rotation notice */
++#include "base/log.h"      /* TDB_DEBUG_LOG for the idle-rotation notice */
++#include "base/waitstat.h" /* tdb_monotonic_us, for spacing out the sync failure lines */
+ #include "column_family/level/level_set.h"
+ #include "engine/engine_internal.h"
+ #include "fdmanager/reaper.h"
+@@ -26,6 +27,7 @@
+  * compaction scheduler (engine_compaction.c). */
+ 
+ /* the threadmanager labels and intervals for the ticker family */
++#define ENGINE_WAL_SYNC_FAILURE_SAY_US (60ull * 1000 * 1000) /* one line a minute at most */
+ #define ENGINE_FD_REAPER_LABEL       "reaper.fd_evict"
+ #define ENGINE_FD_REAPER_INTERVAL_US 1000000 /* sweep idle klog descriptors every second */
+ 
+@@ -132,11 +134,29 @@ static void engine_deferred_free_tick(void *ctx)
+  * that lock is what every committer takes to rotate a full memtable, so fsyncing under it stalled
+  * the whole database once per interval, which is the one thing a background ticker must never do
+  */
++/* the interval tick: the value log, then the active log. one that fails is said at once, and then
++ * at most once a minute with how many failed since, since a disk that keeps failing fails every
++ * tick. a failure sticks (block_manager_escalate_fsync, vlog_sync_segments), so the flushes that
++ * follow fail too and are counted where an operator looks for them */
+ static void engine_wal_sync_tick(void *ctx)
+ {
+     tidesdb_t *db = (tidesdb_t *)ctx;
+     if (atomic_load_explicit(&db->closing, memory_order_acquire)) return;
+-    (void)engine_sync_wal(db);
++    const int rc = engine_sync_wal(db);
++    if (rc == TDB_SUCCESS || rc == TDB_ERR_BUSY) return;
++    db->wal_sync_failures_unsaid++;
++    const uint64_t now = tdb_monotonic_us();
++    if (db->wal_sync_failure_said_us != 0 &&
++        now - db->wal_sync_failure_said_us < ENGINE_WAL_SYNC_FAILURE_SAY_US)
++        return;
++    TDB_DEBUG_LOG(
++        TDB_LOG_ERROR,
++        "the interval sync of the value log and the log failed (rc=%d, %llu time(s) since "
++        "the last such line): writes since the last sync that held may not be on the "
++        "disk, and flushes fail from now on",
++        rc, (unsigned long long)db->wal_sync_failures_unsaid);
++    db->wal_sync_failures_unsaid = 0;
++    db->wal_sync_failure_said_us = now;
+ }
+ 
+ /* the transaction-clock tick: publish the current second for transactions to age against. it runs
+diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+index 3488033..41db64e 100644
+--- a/src/engine/engine_types.h
++++ b/src/engine/engine_types.h
+@@ -158,6 +158,10 @@ typedef struct
+  * @param flush_retry_ticks upkeep ticks since the last wake for a queued memtable, the ticker's
+  * alone
+  * @param flush_retry_after how many of them the next retry waits for, the ticker's alone
++ * @param wal_sync_failures_unsaid interval syncs that failed since the last line that said so, the
++ *        sync ticker's alone
++ * @param wal_sync_failure_said_us when that line was written, 0 before the first, the sync
++ *        ticker's alone
+  * @param next_sstable_id the db-level monotonic sstable id sequence flush and compaction draw from
+  * @param commit_hook_count the number of column families with a live commit hook, so the commit
+  * path skips the post-commit hook pass entirely when it is zero
+@@ -244,6 +248,8 @@ struct tidesdb_t
+     _Atomic(int) flush_last_error;
+     int flush_retry_ticks;
+     int flush_retry_after;
++    uint64_t wal_sync_failures_unsaid;
++    uint64_t wal_sync_failure_said_us;
+ 
+     queue_t *compaction_queue;
+     bg_ticker_t *compaction_scheduler;
+diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 9556758..8f4df5a 100644
+--- a/src/flush/flush.c
++++ b/src/flush/flush.c
+@@ -820,20 +820,76 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
+     return TDB_SUCCESS;
+ }
+ 
+-/* cut a log down to its header, so that a replay of it finds nothing */
++/* the logs whose cut down to a header was made and not synced, by path, for this process. the
++ * kernel reports a write-back error to one sync and marks the pages clean, so a later cut, which
++ * finds the log already short and has nothing to write, could sync without an error while the
++ * device still holds the records, which a power loss then brings back. such a log is taken for
++ * gone once it is removed, and never for empty */
++static pthread_mutex_t flush_cuts_lock = PTHREAD_MUTEX_INITIALIZER;
++static char **flush_unsynced_cuts = NULL;
++static int flush_n_unsynced_cuts = 0;
++
++/* whether the cut of this log failed its sync; with forget, also drop it from the list */
++static int flush_cut_unsynced(const char *path, const int forget)
++{
++    int found = 0;
++    pthread_mutex_lock(&flush_cuts_lock);
++    for (int i = 0; i < flush_n_unsynced_cuts && !found; i++)
++    {
++        if (strcmp(flush_unsynced_cuts[i], path) != 0) continue;
++        found = 1;
++        if (!forget) break;
++        free(flush_unsynced_cuts[i]);
++        flush_unsynced_cuts[i] = flush_unsynced_cuts[--flush_n_unsynced_cuts];
++        if (flush_n_unsynced_cuts == 0)
++        {
++            free(flush_unsynced_cuts);
++            flush_unsynced_cuts = NULL;
++        }
++    }
++    pthread_mutex_unlock(&flush_cuts_lock);
++    return found;
++}
++
++/* remember a log whose cut did not sync. with no memory to remember it the log is still not taken
++ * for empty this time, and a later try may sync falsely; that is said */
++static void flush_note_cut_unsynced(const char *path)
++{
++    pthread_mutex_lock(&flush_cuts_lock);
++    char **grown =
++        realloc(flush_unsynced_cuts, (size_t)(flush_n_unsynced_cuts + 1) * sizeof(*grown));
++    char *copy = grown ? strdup(path) : NULL;
++    if (grown) flush_unsynced_cuts = grown;
++    if (copy) flush_unsynced_cuts[flush_n_unsynced_cuts++] = copy;
++    pthread_mutex_unlock(&flush_cuts_lock);
++    if (!copy)
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "no memory to remember that the cut of the log %s did not sync", path);
++}
++
++/* cut a log down to its header, so that a replay of it finds nothing. one whose cut was made and
++ * not synced is remembered, and fails every later try */
+ static int flush_empty_log(const char *path)
+ {
++    if (flush_cut_unsynced(path, 0)) return -1;
+     block_manager_t *log = NULL;
+     if (block_manager_open_existing(&log, path, BLOCK_MANAGER_SYNC_FULL) != BLOCK_MANAGER_READ_OK)
+         return -1;
+     const int rc = block_manager_truncate_to(log, BLOCK_MANAGER_HEADER_SIZE);
+     (void)block_manager_close(log);
++    struct STAT_STRUCT st;
++    if (rc != 0 && STAT_FUNC(path, &st) == 0 && (uint64_t)st.st_size <= BLOCK_MANAGER_HEADER_SIZE)
++        flush_note_cut_unsynced(path);
+     return rc;
+ }
+ 
+ int flush_remove_log(const char *path, const uint64_t generation)
+ {
+-    if (remove(path) == 0 || errno == ENOENT) return TDB_SUCCESS;
++    if (remove(path) == 0 || errno == ENOENT)
++    {
++        (void)flush_cut_unsynced(path, 1);
++        return TDB_SUCCESS;
++    }
+     const int cause = errno;
+     if (flush_empty_log(path) != 0)
+     {
+diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index 557f836..c06dcd4 100644
+--- a/src/io/block_manager.h
++++ b/src/io/block_manager.h
+@@ -140,6 +140,9 @@ typedef enum
+  * @param buf_mtx guards the buffered condition variables
+  * @param buf_work_cv the flush thread parks here when the ring has no released work
+  * @param buf_durable_cv appenders park here waiting for buf_flushed to advance
++ * @param sync_failed the errno of the first barrier that failed on this handle, 0 while none has.
++ *        it sticks: the kernel reports a write-back error to one fsync and marks the pages clean,
++ * so a later one could succeed over data that never reached the device
+  */
+ typedef struct
+ {
+@@ -178,6 +181,7 @@ typedef struct
+     pthread_mutex_t buf_mtx;
+     pthread_cond_t buf_work_cv;
+     pthread_cond_t buf_durable_cv;
++    _Atomic int sync_failed;
+ } block_manager_t;
+ 
+ /**
+@@ -688,9 +692,11 @@ int block_manager_buffered_lag(block_manager_t *bm, uint64_t *out_lag, uint64_t
+ 
+ /**
+  * block_manager_escalate_fsync
+- * escalates an fsync syscall to the underlying block manager file
++ * escalates an fsync syscall to the underlying block manager file. once one has failed on this
++ * handle every later one fails too, without asking the kernel, which reports a write-back error to
++ * a single fsync and would let the next one succeed over data that never reached the device
+  * @param bm the block manager to fsync
+- * @return 0 if successful, -1 if not
++ * @return 0 if successful, -1 with errno set if not
+  */
+ int block_manager_escalate_fsync(block_manager_t *bm);
+ 
+diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
+index 1423008..fd73753 100644
+--- a/src/io/block_manager_core.c
++++ b/src/io/block_manager_core.c
+@@ -303,6 +303,7 @@ static void bm_init_fields(block_manager_t *m, const block_manager_sync_mode_t s
+     m->sync_mode = sync_mode;
+     atomic_init(&m->sync_full_cached, sync_mode == BLOCK_MANAGER_SYNC_FULL);
+     m->opened_with_odsync = 0;
++    atomic_init(&m->sync_failed, 0);
+ }
+ 
+ /**
+@@ -663,9 +664,22 @@ int block_manager_escalate_fsync(block_manager_t *bm)
+                                                                  memory_order_acquire)) != 0)
+         return -1;
+ 
++    /* a failed barrier stays failed. what it covered may be gone from the page cache by now, marked
++     * clean by the kernel, which reports the error once: a retry that succeeds would report as
++     * durable data that is not, and a caller would go on to name it */
++    const int failed = atomic_load_explicit(&bm->sync_failed, memory_order_acquire);
++    if (failed != 0)
++    {
++        errno = failed;
++        return -1;
++    }
++
+     if (fdatasync(bm->fd) != 0)
+     {
++        const int err = errno ? errno : EIO;
+         bm_note_write_failure(bm);
++        atomic_store_explicit(&bm->sync_failed, err, memory_order_release);
++        errno = err;
+         return -1;
+     }
+     return 0;
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index 0df59f1..15916cf 100644
+index 0df59f1..6845e37 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -415,6 +415,22 @@ static int vlog_adopt_segments(vlog_t *v, uint32_t *unused, size_t *out_unused,
@@ -25,14 +256,79 @@ index 0df59f1..15916cf 100644
      for (size_t i = 0; rc == VLOG_OK && i < count; i++)
      {
          uint32_t slot = 0;
+@@ -956,6 +972,15 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
+     return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
+ }
+ 
++void vlog_note_sync_failed(vlog_t *v, const char *path)
++{
++    if (!v || atomic_exchange_explicit(&v->sync_failed, 1, memory_order_acq_rel)) return;
++    TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                  "a sync of the value log segment %s failed: every later sync of the value log "
++                  "fails too, and so does every flush, until the database is opened again",
++                  path ? path : "(unknown)");
++}
++
+ /**
+  * vlog_sync_segments
+  * fsync the segments a barrier covers: every one, or only those written since they were last
+@@ -972,8 +997,11 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+ {
+     pthread_mutex_lock(&v->sync_mu);
+     const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
+-    int rc = VLOG_OK;
+-    for (uint32_t i = 0; i < high && i < VLOG_MAX_SEGMENTS; i++)
++    /* a value-log sync that failed once fails every barrier after it: the values it covered may be
++     * gone from the page cache by now, and a log record or a table naming them must not become
++     * durable. flushes then fail, which stops writes, and an open replays from the logs */
++    int rc = atomic_load_explicit(&v->sync_failed, memory_order_acquire) ? VLOG_ERR_IO : VLOG_OK;
++    for (uint32_t i = 0; rc == VLOG_OK && i < high && i < VLOG_MAX_SEGMENTS; i++)
+     {
+         if (!all && !atomic_load_explicit(&v->segments[i].unsynced, memory_order_acquire)) continue;
+         if (!vlog_segment_acquire(v, i)) continue;
+@@ -987,6 +1015,7 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+                 if (marked)
+                     atomic_store_explicit(&v->segments[i].unsynced, 1, memory_order_release);
+                 rc = VLOG_ERR_IO;
++                if (bm) vlog_note_sync_failed(v, bm->file_path);
+             }
+         }
+         vlog_segment_release(v, i);
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index c5206cc..1466fca 100644
+index c5206cc..033f918 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
-@@ -333,6 +333,21 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
+@@ -218,6 +218,10 @@ typedef struct
+  *        the whole table
+  * @param roll_mu serializes sealing the active segment and opening its successor, so exactly one
+  *        thread creates each segment file
++ * @param sync_failed set by the first segment fsync that fails, after which every barrier fails
++ *        until the store is opened again. the kernel reports a write-back error to one fsync, and a
++ *        segment's descriptor may be closed and opened again in between, so the handle's own record
++ *        of it is not enough
+  * @param sync_mu held across a barrier's whole pass, its fsyncs included. a barrier takes a
+  *        segment's unsynced mark before its fsync, so without it a second barrier arriving during
+  *        that fsync would find the mark gone and return while the bytes were still on their way --
+@@ -274,6 +278,7 @@ struct vlog
+     _Atomic(uint32_t) seg_high;
+     pthread_mutex_t roll_mu;
+     pthread_mutex_t sync_mu;
++    _Atomic(int) sync_failed;
+     vlog_segment_t segments[VLOG_MAX_SEGMENTS];
+ 
+     pthread_rwlock_t index_rw;
+@@ -333,6 +338,29 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
   */
  int vlog_segment_scan_dir(const char *dir, uint64_t *numbers, size_t max, size_t *out_count);
  
++/**
++ * vlog_note_sync_failed
++ * make every later barrier of the store fail, and say so once
++ * @param v the store
++ * @param path the segment whose sync failed
++ */
++void vlog_note_sync_failed(vlog_t *v, const char *path);
++
 +/**
 + * vlog_segment_empty_if_zeroed
 + * whether a segment reads as zeros from its first byte to its last, its header too, and unless only
@@ -52,7 +348,7 @@ index c5206cc..1466fca 100644
   * vlog_segment_open
   * opens the segment file with this number into the next free table slot
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 90b67fd..ec55435 100644
+index 90b67fd..26d963e 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
 @@ -148,6 +148,43 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
@@ -111,7 +407,7 @@ index 90b67fd..ec55435 100644
      /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
       * retries rather than failing the store outright */
      block_manager_t *bm = NULL;
-@@ -166,6 +208,23 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -166,6 +208,24 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
          v->fdm ? fd_manager_bm_open(v->fdm, &bm, path, v->sync_mode, FD_LABEL_VLOG_SEGMENT)
                 : block_manager_open(&bm, path, v->sync_mode);
      if (opened != 0) return VLOG_ERR_IO;
@@ -128,6 +424,7 @@ index 90b67fd..ec55435 100644
 +    {
 +        TDB_DEBUG_LOG(TDB_LOG_ERROR, "the new value log segment %s could not be made durable: %s",
 +                      path, strerror(errno ? errno : EIO));
++        vlog_note_sync_failed(v, path);
 +        (void)block_manager_close(bm);
 +        (void)remove(path);
 +        return VLOG_ERR_IO;
@@ -136,7 +433,7 @@ index 90b67fd..ec55435 100644
  
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 8e8a9f7..7c2c829 100644
+index 8e8a9f7..fbff439 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4788,6 +4788,56 @@ static void engine_mutation(void)
@@ -209,7 +506,70 @@ index 8e8a9f7..7c2c829 100644
  }
  
  /* directory fsyncs that are to fail, counted down; negative fails every one */
-@@ -4923,6 +4977,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -4893,6 +4947,48 @@ static int engine_is_log(const char *path)
+ /* the key log whose removal fails, by the end of its name; empty for none */
+ static char engine_failing_klog[ENGINE_TEST_PATH_MAX] = "";
+ 
++/* removals of a log to refuse whatever it holds, counted down, and counted in
++ * engine_removes_refused
++ */
++static _Atomic(int) engine_failing_any_removes = 0;
++
++/* fdatasyncs that fail with EIO without reaching the kernel, counted down: of a value-log segment,
++ * of a log that holds records, or of a log already cut down to its header. the kernel reports a
++ * write-back error to one sync and marks the pages clean, so a sync after it can succeed over data
++ * that never reached the device: a failure here is one the kernel would not repeat */
++enum
++{
++    ENGINE_TEST_FAIL_NO_SYNC,
++    ENGINE_TEST_FAIL_VLOG_SYNC,
++    ENGINE_TEST_FAIL_LOG_SYNC,
++    ENGINE_TEST_FAIL_CUT_SYNC
++};
++static _Atomic(int) engine_failing_sync_kind = ENGINE_TEST_FAIL_NO_SYNC;
++static _Atomic(int) engine_failing_syncs = 0;
++static _Atomic(int) engine_syncs_failed = 0;
++
++static int engine_sync_fails(const int fd)
++{
++    const int kind = atomic_load(&engine_failing_sync_kind);
++    if (kind == ENGINE_TEST_FAIL_NO_SYNC || atomic_load(&engine_failing_syncs) <= 0) return 0;
++    char path[ENGINE_TEST_PATH_MAX];
++    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
++    char target[ENGINE_TEST_PATH_MAX];
++    const ssize_t n = readlink(path, target, sizeof(target) - 1);
++    target[n > 0 ? n : 0] = '\0';
++    const char *ext = strrchr(target, '.');
++    struct stat st;
++    if (!ext || fstat(fd, &st) != 0) return 0;
++    const int is_log = strcmp(ext, TDB_WAL_EXT) == 0;
++    const int match = kind == ENGINE_TEST_FAIL_VLOG_SYNC ? strcmp(ext, VLOG_SEGMENT_EXT) == 0
++                      : kind == ENGINE_TEST_FAIL_LOG_SYNC
++                          ? is_log && st.st_size > BLOCK_MANAGER_HEADER_SIZE
++                          : is_log && st.st_size <= BLOCK_MANAGER_HEADER_SIZE;
++    if (!match || !engine_takes_one(&engine_failing_syncs)) return 0;
++    atomic_fetch_add(&engine_syncs_failed, 1);
++    return 1;
++}
++
+ int remove(const char *path)
+ {
+     engine_mutation();
+@@ -4903,6 +4999,13 @@ int remove(const char *path)
+         errno = EIO;
+         return -1;
+     }
++    if (atomic_load(&engine_failing_any_removes) > 0 && engine_is_log(path) &&
++        engine_takes_one(&engine_failing_any_removes))
++    {
++        atomic_fetch_add(&engine_removes_refused, 1);
++        errno = EIO;
++        return -1;
++    }
+     if (atomic_load(&engine_failing_removes) > 0 && engine_is_log(path) && stat(path, &st) == 0 &&
+         st.st_size > BLOCK_MANAGER_HEADER_SIZE && engine_takes_one(&engine_failing_removes))
+     {
+@@ -4923,6 +5026,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          (void)kill(getpid(), SIGKILL);
      }
      engine_count_io(fd, 0);
@@ -217,7 +577,7 @@ index 8e8a9f7..7c2c829 100644
      struct stat st;
      if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
          (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
-@@ -4939,6 +4994,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -4939,6 +5043,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
  ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  {
      engine_count_io(fd, 0);
@@ -225,7 +585,18 @@ index 8e8a9f7..7c2c829 100644
      engine_kill_at_manifest(fd);
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
-@@ -4971,6 +5027,7 @@ int fdatasync(int fd)
+@@ -4965,12 +5070,18 @@ int ftruncate(int fd, off_t len)
+ int fdatasync(int fd)
+ {
+     engine_mutation();
++    if (engine_sync_fails(fd))
++    {
++        errno = EIO;
++        return -1;
++    }
+     engine_note_sync(fd);
+     engine_count_io(fd, 1);
+     const int held = engine_sync_starts(fd);
      const int rc = (int)syscall(SYS_fdatasync, fd);
      engine_sync_returns(fd, held);
      if (rc == 0) engine_note_log_sync(fd);
@@ -233,7 +604,7 @@ index 8e8a9f7..7c2c829 100644
      return rc;
  }
  
-@@ -9068,6 +9125,7 @@ int fsync(int fd)
+@@ -9068,6 +9179,7 @@ int fsync(int fd)
      const int held = engine_sync_starts(fd);
      const int rc = (int)syscall(SYS_fsync, fd);
      engine_sync_returns(fd, held);
@@ -241,7 +612,7 @@ index 8e8a9f7..7c2c829 100644
      return rc;
  }
  
-@@ -14886,6 +14944,136 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -14886,6 +14998,311 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -375,15 +746,193 @@ index 8e8a9f7..7c2c829 100644
 +#endif
 +}
 +
++/* polls of 1 ms in which a held log, its cut not synced, must not be taken for empty */
++#define ENGINE_TEST_STICKY_WAIT 2000
++
++/* the flush stats once a flush has failed since before, or the last reading */
++static tidesdb_db_stats_t engine_wait_flush_failure(tidesdb_t *db, const uint64_t before)
++{
++    tidesdb_db_stats_t st;
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT; i++)
++    {
++        ASSERT_EQ(tidesdb_get_db_stats(db, &st), TDB_SUCCESS);
++        if (st.flush_failures > before) break;
++        usleep(1000);
++    }
++    return st;
++}
++
++/* one value-log or log fdatasync fails under interval, and the kernel, which reports a write-back
++ * error once and marks the pages clean, would let the next one succeed over values or records that
++ * never reached the device. the failure sticks instead: every later barrier fails, and so does a
++ * flush, which the flush stats show, so writes are refused once the operator's bound is up. nothing
++ * is lost meanwhile, and a later open has every key */
++void test_engine_a_failed_sync_fails_every_later_barrier(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int kind = ENGINE_TEST_FAIL_VLOG_SYNC; kind <= ENGINE_TEST_FAIL_LOG_SYNC; kind++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        engine_vsync_put_all(db, cf, 'a');
++
++        atomic_store(&engine_syncs_failed, 0);
++        atomic_store(&engine_failing_syncs, 1);
++        atomic_store(&engine_failing_sync_kind, kind);
++        const int first = tidesdb_sync_wal(db);
++        const int second = tidesdb_sync_wal(db);
++        tidesdb_db_stats_t st;
++        ASSERT_EQ(tidesdb_get_db_stats(db, &st), TDB_SUCCESS);
++        const uint64_t before = st.flush_failures;
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++        st = engine_wait_flush_failure(db, before);
++        printf(
++            "  %s: failed %d, first barrier rc %d, second rc %d, flush failures %llu, last "
++            "error %d\n",
++            kind == ENGINE_TEST_FAIL_VLOG_SYNC ? "value log" : "log",
++            atomic_load(&engine_syncs_failed), first, second,
++            (unsigned long long)(st.flush_failures - before), st.flush_last_error);
++        fflush(stdout);
++        atomic_store(&engine_failing_sync_kind, ENGINE_TEST_FAIL_NO_SYNC);
++        ASSERT_EQ(atomic_load(&engine_syncs_failed), 1);
++        ASSERT_TRUE(first != TDB_SUCCESS);
++        ASSERT_TRUE(second != TDB_SUCCESS);
++        ASSERT_TRUE(st.flush_failures > before);
++        ASSERT_EQ(st.flush_last_error, TDB_ERR_IO);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        cf = tidesdb_get_column_family(db, "kv");
++        engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++        ASSERT_EQ(tidesdb_sync_wal(db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++/* a flushed log that cannot be removed is cut down to its header, and when the sync of that cut
++ * fails the log stays and is tried again. a later cut finds it already short, has nothing to write,
++ * and its sync can succeed over a truncation that never reached the device, which a power loss then
++ * undoes, bringing back records a merge may have since dropped. once its sync failed the log is
++ * never taken for empty by this process, only for gone */
++void test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    cfg.memtable_sync_mode = TDB_SYNC_FULL;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    engine_put_value(db, cf, "k", "v");
++
++    atomic_store(&engine_removes_refused, 0);
++    atomic_store(&engine_syncs_failed, 0);
++    atomic_store(&engine_failing_any_removes, INT_MAX);
++    atomic_store(&engine_failing_syncs, 1);
++    atomic_store(&engine_failing_sync_kind, ENGINE_TEST_FAIL_CUT_SYNC);
++    ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    for (int i = 0; i < ENGINE_TEST_FLUSH_WAIT && atomic_load(&engine_removes_refused) < 2; i++)
++        usleep(1000);
++    int released = 0;
++    for (int i = 0; i < ENGINE_TEST_STICKY_WAIT && !released; i++)
++    {
++        released = tidesdb_l0_queue_depth(db->l0) == 0;
++        if (!released) usleep(1000);
++    }
++    printf("  removals refused %d, cut syncs failed %d, the log %s\n",
++           atomic_load(&engine_removes_refused), atomic_load(&engine_syncs_failed),
++           released ? "was taken for empty" : "stays");
++    fflush(stdout);
++    atomic_store(&engine_failing_sync_kind, ENGINE_TEST_FAIL_NO_SYNC);
++    ASSERT_EQ(atomic_load(&engine_syncs_failed), 1);
++    ASSERT_TRUE(atomic_load(&engine_removes_refused) >= 2);
++    ASSERT_EQ(released, 0);
++
++    /* once it can be removed it goes, and the flushes after it with it */
++    atomic_store(&engine_failing_any_removes, 0);
++    ASSERT_TRUE(engine_wait_queued(db, 0));
++    ASSERT_EQ(engine_filled_logs(), 0);
++    engine_assert_committed(db, cf, "k", "v");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    engine_assert_committed(db, tidesdb_get_column_family(db, "kv"), "k", "v");
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
++#define ENGINE_TEST_TICK_FAILING_US 500000 /* about 25 ticks of 20 ms */
++
++/* lines of the test directory's LOG that hold a phrase */
++static int engine_log_lines_with(const char *phrase)
++{
++    char path[ENGINE_TEST_PATH_MAX];
++    snprintf(path, sizeof(path), "%s%sLOG", ENGINE_TEST_DB_DIR, PATH_SEPARATOR);
++    FILE *f = fopen(path, "r");
++    ASSERT_TRUE(f != NULL);
++    char line[4096];
++    int n = 0;
++    while (fgets(line, sizeof(line), f)) n += strstr(line, phrase) != NULL;
++    ASSERT_EQ(fclose(f), 0);
++    return n;
++}
++
++/* the interval tick says that its sync failed, rather than dropping the result: once at once, and
++ * not again at every tick of a disk that keeps failing */
++void test_engine_the_interval_tick_says_that_its_sync_failed(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_TICK_US);
++    cfg.log_to_file = 1;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    atomic_store(&engine_syncs_failed, 0);
++    atomic_store(&engine_failing_syncs, 1);
++    atomic_store(&engine_failing_sync_kind, ENGINE_TEST_FAIL_VLOG_SYNC);
++    engine_vsync_put_all(db, cf, 'a');
++    for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && atomic_load(&engine_syncs_failed) == 0; i++)
++        usleep(1000);
++    usleep(ENGINE_TEST_TICK_FAILING_US);
++    atomic_store(&engine_failing_sync_kind, ENGINE_TEST_FAIL_NO_SYNC);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    const int said = engine_log_lines_with("the interval sync of the value log and the log failed");
++    printf("  syncs failed %d, lines that say the tick failed %d\n",
++           atomic_load(&engine_syncs_failed), said);
++    fflush(stdout);
++    ASSERT_EQ(atomic_load(&engine_syncs_failed), 1);
++    ASSERT_EQ(said, 1);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15107,6 +15295,8 @@ int main(int argc, char **argv)
+@@ -15107,6 +15524,11 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
 +    RUN_TEST(test_engine_a_new_value_log_segment_is_durable_before_it_grows, tests_passed);
 +    RUN_TEST(test_engine_a_value_log_segment_of_zeros_opens_as_empty, tests_passed);
++    RUN_TEST(test_engine_a_failed_sync_fails_every_later_barrier, tests_passed);
++    RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
++    RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }

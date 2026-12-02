@@ -190,7 +190,9 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-interval-vlog-sync.patch"
   # the fixes of the final review of the branch. a new value log segment's header (and its directory entry) is
   # synced before the segment grows when the value log is not O_DSYNC, and a segment of zeros, which a power loss
-  # left of one before, opens as an empty one instead of refusing the start
+  # left of one before, opens as an empty one instead of refusing the start. a failed sync of the value log or
+  # of a log sticks: the kernel reports a write-back error once, so every later barrier fails instead of
+  # succeeding over data that never reached the disk, flushes fail and stop writes, and the interval tick logs it
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
