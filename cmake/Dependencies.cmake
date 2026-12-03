@@ -205,7 +205,12 @@ set(TIDESDB_PATCHES
   # release build, past the test client's timeout under TSan. a source now answers lost when nothing moved
   # while it read (the level-set generation for a table, the memtable's value-log floor for L0), and a get
   # fails with TDB_ERR_IO after 3 walks; a read that failed across a publish is still retried as busy
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-lost-value-fails-fast.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-lost-value-fails-fast.patch"
+  # the segment made ahead, followed up: a segment file shorter than a header, which a crash leaves of one being
+  # made, has the header an open writes into it synced, with its directory, before it takes appends; no segment is
+  # made ahead beside an active one a roll has just made and is still empty; and a tick that cannot make one says
+  # so, once and then at most once a minute
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-spare-followups.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

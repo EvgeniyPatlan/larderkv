@@ -1,0 +1,418 @@
+diff --git a/src/engine/engine_reaper.c b/src/engine/engine_reaper.c
+index 3d0415a..889d32b 100644
+--- a/src/engine/engine_reaper.c
++++ b/src/engine/engine_reaper.c
+@@ -163,12 +163,28 @@ static void engine_wal_sync_tick(void *ctx)
+     db->wal_sync_failure_said_us = now;
+ }
+ 
+-/* the value log's next segment, made ahead of its roll */
++/* the value log's next segment, made ahead of its roll. one that cannot be made is said at once,
++ * and then at most once a minute with how many failed since, as the interval tick's sync failure
++ * is: a cause that lasts, a descriptor limit or a full disk, fails every tick. the roll then makes
++ * its own segment, and the number the failed one took stays unused */
+ static void engine_vlog_next_tick(void *ctx)
+ {
+     tidesdb_t *db = (tidesdb_t *)ctx;
+     if (atomic_load_explicit(&db->closing, memory_order_acquire)) return;
+-    (void)vlog_prepare_next(db->vlog);
++    const int rc = vlog_prepare_next(db->vlog);
++    if (rc == VLOG_OK) return;
++    db->vlog_next_failures_unsaid++;
++    const uint64_t now = tdb_monotonic_us();
++    if (db->vlog_next_failure_said_us != 0 &&
++        now - db->vlog_next_failure_said_us < ENGINE_WAL_SYNC_FAILURE_SAY_US)
++        return;
++    TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                  "the next value log segment could not be made ahead of its roll (rc=%d, %llu "
++                  "time(s) since the last such line): the roll makes its own, with the "
++                  "commits that wait on it waiting for its sync",
++                  rc, (unsigned long long)db->vlog_next_failures_unsaid);
++    db->vlog_next_failures_unsaid = 0;
++    db->vlog_next_failure_said_us = now;
+ }
+ 
+ /* the transaction-clock tick: publish the current second for transactions to age against. it runs
+diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+index 41db64e..3609e6d 100644
+--- a/src/engine/engine_types.h
++++ b/src/engine/engine_types.h
+@@ -162,6 +162,10 @@ typedef struct
+  *        sync ticker's alone
+  * @param wal_sync_failure_said_us when that line was written, 0 before the first, the sync
+  *        ticker's alone
++ * @param vlog_next_failures_unsaid value-log segments the tick could not make ahead since the last
++ *        line that said so, that ticker's alone
++ * @param vlog_next_failure_said_us when that line was written, 0 before the first, that ticker's
++ *        alone
+  * @param next_sstable_id the db-level monotonic sstable id sequence flush and compaction draw from
+  * @param commit_hook_count the number of column families with a live commit hook, so the commit
+  * path skips the post-commit hook pass entirely when it is zero
+@@ -250,6 +254,8 @@ struct tidesdb_t
+     int flush_retry_after;
+     uint64_t wal_sync_failures_unsaid;
+     uint64_t wal_sync_failure_said_us;
++    uint64_t vlog_next_failures_unsaid;
++    uint64_t vlog_next_failure_said_us;
+ 
+     queue_t *compaction_queue;
+     bg_ticker_t *compaction_scheduler;
+diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
+index a766e9c..5b32eca 100644
+--- a/src/sstable/vlog_segment.c
++++ b/src/sstable/vlog_segment.c
+@@ -10,6 +10,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h> /* the size of a segment file left shorter than a header */
+ 
+ #include "base/encoding/serialization.h" /* TDB_ID_MAX_DIGITS */
+ #include "base/log.h"
+@@ -193,8 +194,13 @@ static int vlog_segment_create(vlog_t *v, const uint64_t number, block_manager_t
+ 
+     /* a segment this call creates, rather than one a store already holds. the number is past every
+      * segment the store holds, and the roll lock or the open serialises creation, so the file is
+-     * there only if a failed creation left it, which then holds no value either */
+-    const int fresh = access(path, F_OK) != 0 && errno == ENOENT;
++     * there only if a failed creation left it, which then holds no value either. a file shorter
++     * than a header is such a leftover too, a crash's after its directory entry and before its
++     * header reached the device: the open below writes its header, and it is made durable as a
++     * created one is, since the open may take it as the segment for appends */
++    struct stat st;
++    const int fresh =
++        stat(path, &st) != 0 ? errno == ENOENT : (uint64_t)st.st_size < BLOCK_MANAGER_HEADER_SIZE;
+ 
+     /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
+      * retries rather than failing the store outright */
+@@ -269,6 +275,20 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+     return VLOG_OK;
+ }
+ 
++/* whether the segment taking appends holds a quarter of its target, the point at which the next
++ * one is made ahead, and its number */
++static int vlog_segment_active_quarter_full(vlog_t *v, uint64_t *number)
++{
++    const uint32_t active = atomic_load_explicit(&v->active_slot, memory_order_acquire);
++    if (!vlog_segment_acquire(v, active)) return 0;
++    *number = v->segments[active].number;
++    block_manager_t *active_bm = vlog_segment_ensure_open(v, active);
++    uint64_t size = 0;
++    const int sized = active_bm ? block_manager_get_size(active_bm, &size) : -1;
++    vlog_segment_release(v, active);
++    return sized == 0 && size >= v->segment_target_bytes / VLOG_SPARE_AT_FRACTION;
++}
++
+ int vlog_segment_prepare_spare(vlog_t *v)
+ {
+     if (!v) return VLOG_ERR_INVALID;
+@@ -283,18 +303,20 @@ int vlog_segment_prepare_spare(vlog_t *v)
+      * a store that takes no values then makes none, and a crash never leaves one beside an active
+      * segment that is still empty: the next open would take the made one and remove the other, a
+      * change an open that is then refused must not make */
+-    const uint32_t active = atomic_load_explicit(&v->active_slot, memory_order_acquire);
+-    if (!vlog_segment_acquire(v, active)) return VLOG_OK;
+-    block_manager_t *active_bm = vlog_segment_ensure_open(v, active);
+-    uint64_t size = 0;
+-    const int sized = active_bm ? block_manager_get_size(active_bm, &size) : -1;
+-    vlog_segment_release(v, active);
+-    if (sized != 0 || size < v->segment_target_bytes / VLOG_SPARE_AT_FRACTION) return VLOG_OK;
++    uint64_t full_number = 0;
++    if (!vlog_segment_active_quarter_full(v, &full_number)) return VLOG_OK;
+ 
+     /* the number is taken now, under the roll lock, so that no segment numbered past it takes
+-     * appends first: a roll that comes while this one is made waits for it */
++     * appends first: a roll that comes while this one is made waits for it. a roll that made its
++     * own segment since the look above has left an active segment that may be empty, and none is
++     * made then. the active segment is the one looked at if its number is: only a roll changes
++     * either, under this lock, and a segment only grows. the number is compared rather than the
++     * size read again, since a reference taken here waits out a retire's eviction window, and the
++     * retire waits for this lock */
+     pthread_mutex_lock(&v->roll_mu);
+-    if (atomic_load_explicit(&v->spare_state, memory_order_relaxed) != VLOG_SPARE_NONE)
++    const uint32_t active = atomic_load_explicit(&v->active_slot, memory_order_acquire);
++    if (atomic_load_explicit(&v->spare_state, memory_order_relaxed) != VLOG_SPARE_NONE ||
++        v->segments[active].number != full_number)
+     {
+         pthread_mutex_unlock(&v->roll_mu);
+         return VLOG_OK;
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index fce47f7..469b065 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -4563,6 +4563,11 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+ static char engine_failing_open[ENGINE_TEST_PATH_MAX];
+ static _Atomic(int) engine_failing_opens = 0;
+ 
++/* the value-log segments numbered from this one whose next opens fail with EIO, the segments not
++ * there yet that the store makes next, and how many more do */
++static _Atomic(uint64_t) engine_failing_segments_from = 0;
++static _Atomic(int) engine_failing_segments = 0;
++
+ /* flushes to fail, counted down: the key logs whose creation fails, and the writes to the manifest
+  * that do. the failing call first waits until engine_fail_behind, a database, has claimed as many
+  * memtables as engine_fail_claims says, so a newer flush is under way when the older one fails */
+@@ -4890,6 +4895,16 @@ int open(const char *path, int flags, ...)
+         errno = EIO;
+         return -1;
+     }
++    const char *base = strrchr(path, PATH_SEPARATOR[0]);
++    unsigned long long segment = 0;
++    if (atomic_load(&engine_failing_segments) > 0 && engine_is_vlog_path(path) &&
++        sscanf(base ? base + 1 : path, "%llu", &segment) == 1 &&
++        segment >= atomic_load(&engine_failing_segments_from) &&
++        engine_takes_one(&engine_failing_segments))
++    {
++        errno = EIO;
++        return -1;
++    }
+     if (atomic_load(&engine_creates_let) >= 0 && (flags & O_CREAT) && len > 5 &&
+         strcmp(path + len - 5, ".klog") == 0 && access(path, F_OK) != 0)
+     {
+@@ -15241,6 +15256,72 @@ void test_engine_a_value_log_segment_of_zeros_opens_as_empty(void)
+ #endif
+ }
+ 
++/* a segment file shorter than a header is what a crash leaves of one whose making it cut short,
++ * after the directory entry and before the header reached the device: an open writes its header,
++ * and, the newest segment and holding nothing, it takes appends. that header, and the directory
++ * naming the file, must be on the device before it does, as for a segment the open created */
++void test_engine_a_stub_value_log_segment_is_durable_before_it_grows(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    for (int stub = 0; stub < BLOCK_MANAGER_HEADER_SIZE; stub++)
++    {
++        (void)remove_directory(ENGINE_TEST_DB_DIR);
++        tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++        tidesdb_t *db = NULL;
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++        ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++        engine_vsync_put_all(db, tidesdb_get_column_family(db, "kv"), 'a');
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++        /* the stub holds the first bytes of a header, as a header write cut short leaves them */
++        const uint64_t last = engine_last_segment_number();
++        char path[ENGINE_TEST_PATH_MAX];
++        unsigned char header[BLOCK_MANAGER_HEADER_SIZE];
++        snprintf(path, sizeof(path), "%s%s%012llu%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                 (unsigned long long)last, VLOG_SEGMENT_EXT);
++        int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
++        ASSERT_TRUE(fd >= 0);
++        ASSERT_EQ(syscall(SYS_pread64, fd, header, sizeof(header), 0), (long)sizeof(header));
++        (void)syscall(SYS_close, fd);
++        snprintf(path, sizeof(path), "%s%s%012llu%s", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
++                 (unsigned long long)last + 1, VLOG_SEGMENT_EXT);
++        fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDWR | O_CREAT | O_TRUNC, 0644);
++        ASSERT_TRUE(fd >= 0);
++        if (stub > 0) ASSERT_EQ(syscall(SYS_pwrite64, fd, header, (size_t)stub, 0), (long)stub);
++        const uint64_t inode = engine_fd_inode(fd);
++        (void)syscall(SYS_close, fd);
++
++        atomic_store(&engine_appends_ahead_of_header, 0);
++        atomic_store(&engine_fresh_header_synced, 0);
++        atomic_store(&engine_fresh_dir_synced, 0);
++        atomic_store(&engine_fresh_segment, inode);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++        ASSERT_TRUE(cf != NULL);
++        engine_vsync_put_all(db, cf, 'b');
++        /* the watch ends at the first append past the header, so the stub took one */
++        const uint64_t unwritten = atomic_load(&engine_fresh_segment);
++        atomic_store(&engine_fresh_segment, 0);
++        printf("  a stub of %d bytes: appended to before its header was durable %d\n", stub,
++               atomic_load(&engine_appends_ahead_of_header));
++        fflush(stdout);
++        ASSERT_EQ(unwritten, 0);
++        ASSERT_EQ(atomic_load(&engine_appends_ahead_of_header), 0);
++        engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++        engine_vsync_check(db, cf, 'b', ENGINE_TEST_VSYNC_KEYS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++        cf = tidesdb_get_column_family(db, "kv");
++        engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++        engine_vsync_check(db, cf, 'b', ENGINE_TEST_VSYNC_KEYS);
++        ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    }
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ /* polls of 1 ms in which a held log, its cut not synced, must not be taken for empty */
+ #define ENGINE_TEST_STICKY_WAIT 2000
+ 
+@@ -15416,6 +15497,64 @@ void test_engine_the_interval_tick_says_that_its_sync_failed(void)
+ #endif
+ }
+ 
++/* a segment small enough that the values of one put_all make the active one a quarter full, and
++ * large enough that they do not roll it, so only the tick makes a segment */
++#define ENGINE_TEST_PREPARE_SEGMENT  (256 * 1024)
++#define ENGINE_TEST_PREPARE_FAILURES 5
++
++/* the value-log segment files in the test directory */
++static int engine_segment_files(void)
++{
++    DIR *d = opendir(ENGINE_TEST_DB_DIR);
++    ASSERT_TRUE(d != NULL);
++    const struct dirent *e;
++    int n = 0;
++    while ((e = readdir(d)) != NULL)
++    {
++        const size_t len = strlen(e->d_name), ext = strlen(VLOG_SEGMENT_EXT);
++        n += len > ext && strcmp(e->d_name + len - ext, VLOG_SEGMENT_EXT) == 0;
++    }
++    closedir(d);
++    return n;
++}
++
++/* the tick that makes the next value-log segment ahead says that it could not, rather than dropping
++ * the result: once at once, and not again at every tick while the cause lasts */
++void test_engine_a_segment_the_tick_cannot_make_is_said_once(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++    cfg.vlog_segment_size = ENGINE_TEST_PREPARE_SEGMENT;
++    cfg.log_to_file = 1;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    const int before = engine_segment_files();
++    /* only the segments the tick makes fail, not a reopen of the active one by its check */
++    atomic_store(&engine_failing_segments_from, engine_last_segment_number() + 1);
++    atomic_store(&engine_failing_segments, ENGINE_TEST_PREPARE_FAILURES);
++    engine_vsync_put_all(db, cf, 'a');
++    /* the ticks fail in turn, and the one after the last failure makes the segment */
++    for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && engine_segment_files() == before; i++)
++        usleep(1000);
++    const int failed = ENGINE_TEST_PREPARE_FAILURES - atomic_load(&engine_failing_segments);
++    atomic_store(&engine_failing_segments, 0);
++    ASSERT_EQ(engine_segment_files(), before + 1);
++    engine_vsync_check(db, cf, 'a', ENGINE_TEST_VSYNC_KEYS);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    const int said = engine_log_lines_with("the next value log segment could not be made ahead");
++    printf("  ticks that failed %d, lines that say so %d\n", failed, said);
++    fflush(stdout);
++    ASSERT_EQ(failed, ENGINE_TEST_PREPARE_FAILURES);
++    ASSERT_EQ(said, 1);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ /* the keys of the rule-A tests below: one in a table every cut keeps, and the ones whose tables
+  * are committed after the clock was recorded */
+ static const char *const engine_rule_a_keys[] = {"base", "q1", "q2", "act", "late"};
+@@ -15838,10 +15977,12 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
+     RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
+     RUN_TEST(test_engine_a_new_value_log_segment_is_durable_before_it_grows, tests_passed);
++    RUN_TEST(test_engine_a_stub_value_log_segment_is_durable_before_it_grows, tests_passed);
+     RUN_TEST(test_engine_a_value_log_segment_of_zeros_opens_as_empty, tests_passed);
+     RUN_TEST(test_engine_a_failed_sync_fails_every_later_barrier, tests_passed);
+     RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
+     RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
++    RUN_TEST(test_engine_a_segment_the_tick_cannot_make_is_said_once, tests_passed);
+     RUN_TEST(test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut, tests_passed);
+     RUN_TEST(test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut, tests_passed);
+     RUN_TEST(test_engine_a_clean_close_under_interval_syncs_the_value_log_then_the_log,
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index a24fc71..11ea0ed 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -11,6 +11,11 @@
+ #include <dirent.h>
+ #include <sys/resource.h> /* the descriptor limit a store with many segments meets */
+ #endif
++#ifdef __linux__
++#include <fcntl.h>
++#include <stdarg.h>
++#include <sys/syscall.h> /* the open this file defines in place of the library's */
++#endif
+ #include "../src/base/errors.h"
+ #include "../src/base/waitstat.h" /* tdb_monotonic_us, for the growth test */
+ #include "../src/io/block_manager.h"
+@@ -1635,6 +1640,71 @@ void test_a_segment_made_ahead_is_the_one_the_roll_takes(void)
+     vlog_close(v);
+ }
+ 
++#ifdef __linux__
++/* the store whose roll the next open of v_roll_at_open_path runs first, NULL for none */
++static vlog_t *_Atomic v_roll_at_open = NULL;
++static char v_roll_at_open_path[VLOG_PATH_MAX];
++
++/* this definition takes the library's opens, and they go on to the kernel */
++int open(const char *path, int flags, ...)
++{
++    va_list args;
++    va_start(args, flags);
++    const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
++    va_end(args);
++    if (atomic_load(&v_roll_at_open) != NULL && strcmp(path, v_roll_at_open_path) == 0)
++    {
++        vlog_t *v = atomic_exchange(&v_roll_at_open, NULL);
++        if (v) (void)vlog_segment_roll(v, atomic_load(&v->active_slot));
++    }
++    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
++}
++#endif
++
++/* a roll that makes its own segment while a segment is being made ahead, after the check that the
++ * active one is a quarter full and before the number is taken, leaves an empty active segment. the
++ * one made ahead must not be made beside it: a crash would then leave an empty segment the next
++ * open removes, a change an open that is then refused must not make. the roll runs here inside
++ * the reopen of the active segment's file, which the check makes */
++void test_no_segment_is_made_ahead_beside_an_empty_active_one(void)
++{
++#ifdef __linux__
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_SEG_TARGET);
++    uint8_t *val = pattern(V_MEDIUM, 29);
++    const vlog_id_t id = put(v, val, V_MEDIUM);
++    const uint32_t full = atomic_load(&v->active_slot);
++    uint64_t size = 0;
++    ASSERT_TRUE(block_manager_get_size(atomic_load(&v->segments[full].bm), &size) == 0);
++    ASSERT_TRUE(size >= V_SEG_TARGET / VLOG_SPARE_AT_FRACTION);
++    ASSERT_TRUE(size < V_SEG_TARGET);
++
++    /* the check reopens the active segment, and the roll runs in that open */
++    block_manager_t *closing = atomic_exchange(&v->segments[full].bm, NULL);
++    ASSERT_TRUE(closing != NULL);
++    (void)block_manager_close(closing);
++    char name[64];
++    ASSERT_TRUE(vlog_segment_name(v->segments[full].number, name, sizeof(name)) == VLOG_OK);
++    snprintf(v_roll_at_open_path, sizeof(v_roll_at_open_path), "%s%s%s", VDIR, PATH_SEPARATOR,
++             name);
++    atomic_store(&v_roll_at_open, v);
++    ASSERT_TRUE(vlog_prepare_next(v) == VLOG_OK);
++    ASSERT_TRUE(atomic_load(&v_roll_at_open) == NULL);
++    ASSERT_TRUE(atomic_load(&v->active_slot) != full);
++
++    printf("  segments %d, files %d\n", (int)segment_count(v), vlog_files_on_disk());
++    fflush(stdout);
++    ASSERT_EQ(atomic_load(&v->spare_state), VLOG_SPARE_NONE);
++    ASSERT_EQ(vlog_files_on_disk(), (int)segment_count(v));
++
++    const vlog_id_t after = put(v, val, V_MEDIUM);
++    assert_reads(v, id, val, V_MEDIUM);
++    assert_reads(v, after, val, V_MEDIUM);
++    free(val);
++    vlog_close(v);
++#endif
++}
++
+ void test_sync_succeeds(void)
+ {
+     fresh_dir();
+@@ -1943,6 +2013,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
+     RUN_TEST(test_list_segments_reports_each, tests_passed);
+     RUN_TEST(test_a_segment_made_ahead_is_the_one_the_roll_takes, tests_passed);
++    RUN_TEST(test_no_segment_is_made_ahead_beside_an_empty_active_one, tests_passed);
+     RUN_TEST(test_sync_succeeds, tests_passed);
+     RUN_TEST(test_invalid_args, tests_passed);
+     RUN_TEST(test_many_values_stress, tests_passed);
