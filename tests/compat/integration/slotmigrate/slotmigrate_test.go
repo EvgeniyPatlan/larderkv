@@ -116,8 +116,9 @@ func TestSlotMigrateDestServerKilled(t *testing.T) {
 		srv1.Close()
 		srv1Alive = false
 		require.NoError(t, rdb0.Do(ctx, "clusterx", "migrate", slot, id1).Err())
-		time.Sleep(50 * time.Millisecond)
-		requireMigrateState(t, rdb0, slot, SlotMigrationStateFailed)
+		// larderkv: the fail record is checkpointed (TidesDB flush + fsync, ~25 ms idle, >100 ms under CPU load)
+		// before the state turns from start to fail, so a fixed 50 ms sleep races it; wait for the state instead
+		waitForMigrateState(t, rdb0, slot, SlotMigrationStateFailed)
 	})
 }
 
