@@ -210,7 +210,12 @@ set(TIDESDB_PATCHES
   # made, has the header an open writes into it synced, with its directory, before it takes appends; no segment is
   # made ahead beside an active one a roll has just made and is still empty; and a tick that cannot make one says
   # so, once and then at most once a minute
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-spare-followups.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-spare-followups.patch"
+  # a clean close leaves the memtables still queued in their logs, synced unless the mode is none (on up to 8
+  # threads at once), for the next open to replay, instead of flushing each (a table build and three barriers);
+  # a flush worker claims nothing once the database is closing, and a queued log that holds no record goes. a
+  # stop after a start that replayed a backlog waited on all of those flushes
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-close-leaves-queued-logs.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

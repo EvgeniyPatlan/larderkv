@@ -1,0 +1,377 @@
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index b5e27d1..984c81c 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -742,11 +742,15 @@ void engine_close(tidesdb_t *db)
+ 
+     if (db->l0_ctx_inited)
+     {
+-        /* drain the immutable queue the l0 requires empty: flush each to L1 on a clean close, or
+-         * reclaim them on a failed open where the data stays durable in their WALs. done before
+-         * cf_registry_destroy since a flush reads the cfs, and after the workers are stopped, which
+-         * is what lets the drain hand out install tickets without synchronising */
+-        engine_drain_immutables(db, db->opened);
++        /* drain the immutable queue the l0 requires empty, after the workers are stopped so none
++         * races it. each stays in its log, as the active memtable does, for the next open to
++         * replay. a clean close syncs those logs unless the mode is none, which promises nothing:
++         * interval may not have synced the last of them, and under full they may be logs an
++         * earlier run wrote under interval that this open replayed. the values are synced above
++         * under interval and written through under full, so each record's value is on the disk
++         * before the record. a failed open leaves them as it found them */
++        engine_drain_immutables(db, db->opened,
++                                db->opened && db->config.memtable_sync_mode != TDB_SYNC_NONE);
+     }
+ 
+     /* free any compaction jobs still queued (the workers are stopped); frees the queue */
+diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
+index eb46cbf..9d00f3f 100644
+--- a/src/engine/engine_internal.h
++++ b/src/engine/engine_internal.h
+@@ -146,13 +146,16 @@ void engine_flush_retry_tick(tidesdb_t *db);
+ 
+ /**
+  * engine_drain_immutables
+- * drain every queued immutable at close. the flush pool is already stopped, so no worker races this
++ * drain every queued immutable at close, leaving each in its WAL for the next open to replay rather
++ * than flushing it. the flush pool is already stopped, so no worker races this
+  * @param db the database
+- * @param do_flush nonzero to flush each immutable to L1, as a cleanly opened database wants; zero
+- *                 to only reclaim them, for a failed open where their data stays durable in their
+- *                 still-present WALs
++ * @param clean nonzero for the close of a database that opened, which also unlinks a WAL holding
++ *              no record; zero for a failed open, which changes no file it found
++ * @param sync_logs nonzero to fdatasync each immutable's WAL first, as a clean close under a
++ *                  syncing mode wants; zero to only reclaim them, as under none or for a failed
++ *                  open
+  */
+-void engine_drain_immutables(tidesdb_t *db, int do_flush);
++void engine_drain_immutables(tidesdb_t *db, int clean, int sync_logs);
+ 
+ /**
+  * engine_collect_sstables
+diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
+index afaff54..92dc824 100644
+--- a/src/engine/engine_l0.c
++++ b/src/engine/engine_l0.c
+@@ -10,6 +10,7 @@
+ 
+ #include "base/errors.h"
+ #include "base/log.h"
++#include "base/thread.h"
+ #include "base/waitstat.h" /* tdb_monotonic_us */
+ #include "engine_internal.h"
+ #include "flush/flush.h"
+@@ -30,6 +31,10 @@
+  * caller paid for and cannot see the cause of otherwise */
+ #define ENGINE_SLOW_ROTATE_WARN_US 20000ull
+ 
++/* the most threads a close syncs the queued logs on. each sync waits mostly on the device, so
++ * several at once share its barriers rather than paying for each log one after another */
++#define ENGINE_CLOSE_SYNC_THREADS 8
++
+ /* fired after a flush installs a cf's L1 segment; wake the compaction scheduler to reconsider the
+  * cf */
+ static void engine_on_flush(void *ctx, uint64_t cf_id)
+@@ -311,6 +316,11 @@ void engine_flush_worker(void *item, void *ctx)
+     {
+         if (engine_test_hold_flush(db)) return;
+ 
++        /* a closing database claims nothing more. the close leaves what is still queued in its
++         * logs, which hold it durably, so a flush begun now would only make the stop wait for a
++         * table build and its commits that the next open can do as well */
++        if (atomic_load_explicit(&db->closing, memory_order_acquire)) return;
++
+         /* the next rotation's log is prepared here, on a flush worker, rather than by the committer
+          * whose commit rotated, so creating the file is device work no commit waits on. a rotation
+          * that arrives first opens its own log. ahead of every claim and not only of the first, as
+@@ -583,24 +593,108 @@ int engine_force_rotate(tidesdb_t *db)
+     return rc;
+ }
+ 
+-void engine_drain_immutables(tidesdb_t *db, int do_flush)
++/* a failure is said and the close goes on, since the records are in the log either way and
++ * nothing else holds them */
++static void engine_close_sync_log(block_manager_t *wal)
++{
++    if (block_manager_escalate_fsync(wal) != 0)
++        TDB_DEBUG_LOG(TDB_LOG_ERROR,
++                      "could not sync the log %s on close: writes in it may not be on the disk",
++                      wal->file_path);
++}
++
++/**
++ * engine_close_sync_t
++ * the logs a close syncs, shared by the threads that sync them
++ * @param wals the logs
++ * @param n how many
++ * @param next the index the next thread to look takes
++ */
++typedef struct
++{
++    block_manager_t **wals;
++    size_t n;
++    _Atomic(size_t) next;
++} engine_close_sync_t;
++
++static void *engine_close_sync_logs(void *arg)
++{
++    engine_close_sync_t *set = arg;
++    size_t i;
++    while ((i = atomic_fetch_add_explicit(&set->next, 1, memory_order_relaxed)) < set->n)
++        engine_close_sync_log(set->wals[i]);
++    return NULL;
++}
++
++/* sync every log of the set on up to ENGINE_CLOSE_SYNC_THREADS threads, this one among them. a
++ * thread that will not start leaves its share to the ones that did */
++static void engine_close_sync_all(engine_close_sync_t *set)
++{
++    tdb_thread_t helpers[ENGINE_CLOSE_SYNC_THREADS - 1];
++    int started = 0;
++    const size_t want = set->n < ENGINE_CLOSE_SYNC_THREADS ? set->n : ENGINE_CLOSE_SYNC_THREADS;
++    for (size_t t = 1; t < want; t++)
++    {
++        if (tdb_thread_start(&helpers[started], engine_close_sync_logs, set) != 0) break;
++        started++;
++    }
++    (void)engine_close_sync_logs(set);
++    for (int t = 0; t < started; t++) tdb_thread_finish(&helpers[t]);
++}
++
++void engine_drain_immutables(tidesdb_t *db, int clean, int sync_logs)
+ {
+     if (!db->l0) return;
++
++    /* not flushed: the log holds everything the memtable does, and the next open replays it as it
++     * replays the active one's, so a table built here would cost the stop a build and three
++     * barriers (the log, the table, the commit) for nothing the log does not already keep. one
++     * barrier on each log is all its durability needs, and the logs are listed first so those
++     * barriers are taken at once rather than one after another */
++    const size_t depth = tidesdb_l0_queue_depth(db->l0);
++    tidesdb_memtable_t **imms = depth ? calloc(depth, sizeof(*imms)) : NULL;
++    block_manager_t **wals = imms ? calloc(depth, sizeof(*wals)) : NULL;
++    engine_close_sync_t set = {.wals = wals, .n = 0};
++    atomic_init(&set.next, 0);
++    size_t held = 0;
+     tidesdb_memtable_t *imm;
+-    int flush = do_flush;
+     while ((imm = tidesdb_l0_dequeue_immutable(db->l0)) != NULL)
+     {
+-        /* the pool is stopped, so pass the current install sequence as the ticket and this flush
+-         * installs immediately with nothing to order against. the ones after one that failed are
+-         * newer and stay in their logs with it */
+-        if (flush) flush = engine_flush_one(db, imm, db->flush_install_seq) == TDB_SUCCESS;
+-        if (flush) continue;
+-
+-        /* not in a table, and no longer in the queue either, so nothing else will free it. reclaim
+-         * does not close the WAL, so close it here without unlinking -- the data must survive to be
+-         * recovered on the next open */
+         block_manager_t *wal = atomic_load_explicit(&imm->wal, memory_order_acquire);
++
++        /* a log with no record in it, as the active one of a start that took no write leaves,
++         * holds nothing to replay, prepared batches included. kept, every start and stop would
++         * leave one more, since the next open replays it into a memtable this drain would keep
++         * again; so a clean close takes it with the memtable, as the flush it is no longer given
++         * took it. a failed open changes no file it found */
++        if (clean && wal && atomic_load(&wal->current_file_size) <= BLOCK_MANAGER_HEADER_SIZE)
++        {
++            tidesdb_l0_reclaim(db->l0, imm);
++            engine_unlink_wal(db, wal);
++            continue;
++        }
++        if (wals && held < depth)
++        {
++            imms[held++] = imm;
++            if (wal) wals[set.n++] = wal;
++            continue;
++        }
++
++        /* no room to list it, as without the memory: synced and let go on its own */
++        if (sync_logs && wal) engine_close_sync_log(wal);
+         tidesdb_l0_reclaim(db->l0, imm);
+         engine_close_wal(db, wal);
+     }
++    if (sync_logs && set.n > 0) engine_close_sync_all(&set);
++
++    /* no longer in the queue, so nothing else will free them. reclaim does not close the WAL, so
++     * close it here without unlinking -- the data must survive to be recovered on the next open */
++    for (size_t i = 0; i < held; i++)
++    {
++        block_manager_t *wal = atomic_load_explicit(&imms[i]->wal, memory_order_acquire);
++        tidesdb_l0_reclaim(db->l0, imms[i]);
++        engine_close_wal(db, wal);
++    }
++    free(wals);
++    free(imms);
+ }
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 469b065..0e00e5e 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -15598,16 +15598,16 @@ static void *engine_release_hold_at_close(void *arg)
+     return NULL;
+ }
+ 
+-/* a clean close records the clock in the MANIFEST and then flushes the memtables still queued, so
+- * the tables it writes are no newer than the sequence recorded ahead of them. that sequence is what
+- * an open weighs a table the MANIFEST does not name against, to tell a lost commit from what a
+- * failed flush left: when a cut takes the commits of those tables, whose logs are gone, the open
+- * must still take them for lost commits and keep their keys, not sweep them */
+-void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
++/* a clean close leaves the memtables still queued in their logs, as it leaves the active one, and
++ * builds no table: the logs hold them durably (synced by the close unless the mode is none), and a
++ * flush would only make the stop wait on a table build and three barriers each. so the close adds
++ * one MANIFEST commit, its record of the clock, and no table. the next open replays the logs, and
++ * it must keep every key even when that one commit is cut away */
++void test_engine_a_close_leaves_queued_memtables_in_their_logs(void)
+ {
+ #ifdef __linux__
+     char db_path[] = ENGINE_TEST_DB_DIR;
+-    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL};
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL, TDB_SYNC_NONE};
+     int lost = 0;
+     for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
+     {
+@@ -15632,16 +15632,24 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+         ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), (size_t)2);
+         engine_manifest_image_t before, after;
+         engine_manifest_read(&before);
++        const int klogs_before = engine_count_klogs_on_disk(ENGINE_TEST_CF0_DIR);
+         pthread_t th;
+         ASSERT_EQ(pthread_create(&th, NULL, engine_release_hold_at_close, db), 0);
+         ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
+         ASSERT_EQ(pthread_join(th, NULL), 0);
+         engine_manifest_read(&after);
+-        /* the close's own commit, then one for each memtable it flushed */
+-        ASSERT_TRUE(after.blocks >= before.blocks + 3);
+-        engine_manifest_write(after.bytes, after.at[before.blocks + 1]);
++        const int klogs_after = engine_count_klogs_on_disk(ENGINE_TEST_CF0_DIR);
++        printf("  mode %d: the close added %d MANIFEST commits and %d tables, left %d logs\n",
++               modes[m], after.blocks - before.blocks, klogs_after - klogs_before,
++               engine_count_wal_logs_on_disk(ENGINE_TEST_DB_DIR));
++        fflush(stdout);
++        ASSERT_EQ(after.blocks, before.blocks + 1);
++        ASSERT_EQ(klogs_after, klogs_before);
++        /* the two queued generations' logs and the active one's */
++        ASSERT_TRUE(engine_count_wal_logs_on_disk(ENGINE_TEST_DB_DIR) >= 3);
++        engine_manifest_write(after.bytes, after.at[before.blocks]);
+         const int n = engine_rule_a_lost(db_path, modes[m], 0, 4);
+-        printf("  mode %d: %d of 4 keys lost after a cut past the close's commit\n", modes[m], n);
++        printf("  mode %d: %d of 4 keys lost after a cut of the close's commit\n", modes[m], n);
+         fflush(stdout);
+         lost += n;
+     }
+@@ -15650,6 +15658,103 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+ #endif
+ }
+ 
++/* more queued memtables than the close syncs logs on threads at once: every log is synced and
++ * left, each thread takes its share, and every key reads back after the next open. the close
++ * syncs each queued log unless the mode is none (which promises nothing and syncs none), and under
++ * interval it syncs the value log first, so no log sync lands while a value it names is unsynced.
++ * the values are separated, so that order is tested rather than met by a value log never written */
++#define ENGINE_TEST_CLOSE_QUEUED 20
++static int engine_close_queued_lost(char *db_path, const int sync_mode)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    tidesdb_config_t cfg = engine_vsync_config(db_path, ENGINE_TEST_VSYNC_NEVER_US);
++    cfg.memtable_sync_mode = sync_mode;
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    cc.l1_file_count_trigger = 0;
++    cc.tombstone_density_trigger = 0;
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++
++    /* counted from the first value on, so a value the close finds unsynced is known as one */
++    engine_reset_io_counts();
++    atomic_store(&engine_counting_io, 1);
++    atomic_store(&tdb_test_flush_hold, 1);
++    char key[32];
++    char value[ENGINE_TEST_VSYNC_BYTES + 1];
++    for (int i = 0; i < ENGINE_TEST_CLOSE_QUEUED; i++)
++    {
++        snprintf(key, sizeof(key), "queued%02d", i);
++        engine_vsync_value(value, key);
++        engine_put_value(db, cf, key, value);
++        ASSERT_EQ(engine_force_rotate(db), TDB_SUCCESS);
++    }
++    ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), (size_t)ENGINE_TEST_CLOSE_QUEUED);
++    /* only the close's log syncs; under full each commit synced its own log already */
++    const int unsynced = atomic_load(&engine_vlog_unsynced);
++    atomic_store(&engine_log_syncs, 0);
++    atomic_store(&engine_log_syncs_ahead, 0);
++    pthread_t th;
++    ASSERT_EQ(pthread_create(&th, NULL, engine_release_hold_at_close, db), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    ASSERT_EQ(pthread_join(th, NULL), 0);
++    atomic_store(&engine_counting_io, 0);
++    const int syncs = atomic_load(&engine_log_syncs);
++    const int ahead = atomic_load(&engine_log_syncs_ahead);
++    printf("  mode %d: values unsynced at the close %d; it synced %d logs (%d ahead of a value) "
++           "and left %d\n",
++           sync_mode, unsynced, syncs, ahead, engine_count_wal_logs_on_disk(ENGINE_TEST_DB_DIR));
++    fflush(stdout);
++    /* under interval the order is only tested while a value waits for its sync */
++    if (sync_mode == TDB_SYNC_INTERVAL) ASSERT_EQ(unsynced, 1);
++    /* each queued log, and under interval the active one too, which the close's barrier syncs
++     * after the value log; so one queued log left unsynced is a count short in every mode */
++    if (sync_mode == TDB_SYNC_NONE)
++        ASSERT_EQ(syncs, 0);
++    else if (sync_mode == TDB_SYNC_INTERVAL)
++        ASSERT_TRUE(syncs >= ENGINE_TEST_CLOSE_QUEUED + 1);
++    else
++        ASSERT_TRUE(syncs >= ENGINE_TEST_CLOSE_QUEUED);
++    ASSERT_EQ(ahead, 0);
++    ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_CF0_DIR), 0);
++    ASSERT_TRUE(engine_count_wal_logs_on_disk(ENGINE_TEST_DB_DIR) >= ENGINE_TEST_CLOSE_QUEUED);
++
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++    int lost = 0;
++    for (int i = 0; i < ENGINE_TEST_CLOSE_QUEUED; i++)
++    {
++        snprintf(key, sizeof(key), "queued%02d", i);
++        engine_vsync_value(value, key);
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *got = NULL;
++        size_t size = 0;
++        const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &got, &size);
++        lost += !(rc == TDB_SUCCESS && size == ENGINE_TEST_VSYNC_BYTES &&
++                  memcmp(got, value, size) == 0);
++        free(got);
++        tidesdb_txn_free(t);
++    }
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    return lost;
++}
++
++void test_engine_a_close_syncs_every_queued_log(void)
++{
++#ifdef __linux__
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    const int modes[] = {TDB_SYNC_FULL, TDB_SYNC_INTERVAL, TDB_SYNC_NONE};
++    int lost = 0;
++    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
++        lost += engine_close_queued_lost(db_path, modes[m]);
++    ASSERT_EQ(lost, 0);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++#endif
++}
++
+ typedef struct
+ {
+     tidesdb_t *db;
+@@ -15983,7 +16088,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
+     RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
+     RUN_TEST(test_engine_a_segment_the_tick_cannot_make_is_said_once, tests_passed);
+-    RUN_TEST(test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut, tests_passed);
++    RUN_TEST(test_engine_a_close_leaves_queued_memtables_in_their_logs, tests_passed);
++    RUN_TEST(test_engine_a_close_syncs_every_queued_log, tests_passed);
+     RUN_TEST(test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut, tests_passed);
+     RUN_TEST(test_engine_a_clean_close_under_interval_syncs_the_value_log_then_the_log,
+              tests_passed);

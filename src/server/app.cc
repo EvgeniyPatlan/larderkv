@@ -406,7 +406,7 @@ void App::Stop() {
     }
   }
   repl_log_.reset();  // engine_ and oids_ committed through it
-  storage_.reset();   // flushes and closes TidesDB
+  storage_.reset();   // closes TidesDB: the memtables stay in their logs (synced unless --sync-mode none)
 }
 
 namespace {
