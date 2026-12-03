@@ -199,7 +199,13 @@ set(TIDESDB_PATCHES
   # a clean close under interval syncs the value log and then the log, as the tick does
   # the segment a value log roll takes is made ahead by a tick once the active one is a quarter full, so its
   # header sync is off the commit path
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch"
+  # a read of a value whose bytes are gone (value log cut, segment missing, bad block) answered busy, and a
+  # get retried busy 100000 times, re-reading the value log each time: 50 ms per GET of a lost key in a
+  # release build, past the test client's timeout under TSan. a source now answers lost when nothing moved
+  # while it read (the level-set generation for a table, the memtable's value-log floor for L0), and a get
+  # fails with TDB_ERR_IO after 3 walks; a read that failed across a publish is still retried as busy
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-lost-value-fails-fast.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

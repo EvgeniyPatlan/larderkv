@@ -1,0 +1,614 @@
+diff --git a/src/txn/cf_source.c b/src/txn/cf_source.c
+index abd49b4..e73e7b0 100644
+--- a/src/txn/cf_source.c
++++ b/src/txn/cf_source.c
+@@ -133,6 +133,30 @@ static void cf_source_deleted_at(const uint64_t seq, tidesdb_source_version_t *o
+     out->deleted = 1;
+ }
+ 
++/* a spilled value the value log would not give back, which is a loss or a race depending on whether
++ * the layout the reference came from is still the published one. the store never moves a value in
++ * place: an index entry keeps the segment it was written to (vlog_index_put), and a value leaving a
++ * draining segment is copied under a fresh id (vlog_respill_once) into a table that a merge then
++ * publishes. a segment goes only once no installed table names it -- engine_vlog_gc restates
++ * liveness from the installed layout and vlog_reclaim purges the index and retires the segment --
++ * so for a table this walk found installed, a publish took the table out first, and that publish
++ * moved the generation. a read that failed with the generation where the walk found it failed on
++ * the reference the store still holds, and its bytes are gone; a moved generation means the
++ * reference may be one a merge replaced, and a walk of the new layout finds the copy. an allocation
++ * failure says nothing about the bytes and is retried as well */
++static tidesdb_source_result_t cf_source_unresolved(cf_t *cf, const uint64_t layout_at_entry,
++                                                    const int vlog_rc,
++                                                    const tidesdb_source_version_t *found,
++                                                    tidesdb_source_version_t *out)
++{
++    if (vlog_rc == VLOG_ERR_MEMORY || level_set_generation(cf->levels) != layout_at_entry)
++        return TDB_SOURCE_BUSY;
++    *out = *found;
++    out->value = NULL;
++    out->value_size = 0;
++    return TDB_SOURCE_LOST;
++}
++
+ /* the source's point lookup walks the cf's levels top-down and returns the first level that holds a
+  * visible version -- the newest, because a shallower level always carries a seq at least as high as
+  * any deeper one for the same key. per-level reads are race-safe against a concurrent compaction
+@@ -202,8 +226,8 @@ static tidesdb_source_result_t cf_source_get(void *ctx, uint32_t cf_index, const
+         {
+             uint8_t *resolved = NULL;
+             size_t resolved_len = 0;
+-            if (vlog_read(cf->vlog, vlog_id, &resolved, &resolved_len) != VLOG_OK)
+-                return TDB_SOURCE_BUSY;
++            const int vrc = vlog_read(cf->vlog, vlog_id, &resolved, &resolved_len);
++            if (vrc != VLOG_OK) return cf_source_unresolved(cf, layout_at_entry, vrc, &best, out);
+             best.value = resolved;
+             best.value_size = resolved_len;
+         }
+diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
+index 0c2c6f1..44384a6 100644
+--- a/src/txn/l0_adapter.c
++++ b/src/txn/l0_adapter.c
+@@ -62,8 +62,25 @@ static tidesdb_source_result_t l0_source_get(void *ctx, uint32_t cf_index, const
+         {
+             uint8_t *resolved = NULL;
+             size_t resolved_len = 0;
+-            if (!actx->vlog || vlog_read(actx->vlog, vlog_id, &resolved, &resolved_len) != VLOG_OK)
+-                return TDB_SOURCE_BUSY;
++            const int vrc = actx->vlog ? vlog_read(actx->vlog, vlog_id, &resolved, &resolved_len)
++                                       : VLOG_ERR_INVALID;
++            if (vrc != VLOG_OK)
++            {
++                free(value);
++                /* an allocation failure says nothing about the bytes. anything else failed on the
++                 * reference the memtable holds, whose segment its value-log floor keeps for as long
++                 * as L0 can reach it (l0_hold_vlog_floor). the floor goes only once the memtable
++                 * has left L0, after the lookup above let it go -- and then the walk the caller
++                 * retries a lost read with no longer meets it, and finds the table its flush
++                 * installed */
++                if (vrc == VLOG_ERR_MEMORY) return TDB_SOURCE_BUSY;
++                out->seq = seq;
++                out->value = NULL;
++                out->value_size = 0;
++                out->ttl = ttl;
++                out->deleted = 0;
++                return TDB_SOURCE_LOST;
++            }
+             free(value);
+             value = resolved;
+             value_size = resolved_len;
+diff --git a/src/txn/source.c b/src/txn/source.c
+index 4ba7ff2..0e70ea3 100644
+--- a/src/txn/source.c
++++ b/src/txn/source.c
+@@ -51,8 +51,10 @@ tidesdb_source_result_t tidesdb_source_stack_get(const tidesdb_source_t *sources
+ 
+         /* a hit wins immediately -- newest-first ordering makes it the newest visible version. a
+          * busy source short-circuits rather than falling through to an older source and risking a
+-         * stale read, since the busy source might hold a newer version the reader must see */
+-        if (r == TDB_SOURCE_FOUND || r == TDB_SOURCE_BUSY) return r;
++         * stale read, since the busy source might hold a newer version the reader must see. a lost
++         * value is the newest version too, and an older source answering for it would be a stale
++         * read of exactly that kind */
++        if (r != TDB_SOURCE_NOT_FOUND) return r;
+     }
+     return TDB_SOURCE_NOT_FOUND;
+ }
+@@ -84,7 +86,8 @@ tidesdb_source_result_t tidesdb_source_stack_has_newer(const tidesdb_source_t *s
+         tidesdb_source_version_t v;
+         const tidesdb_source_result_t r = s->get(s->ctx, cf_index, key, key_size, seq_ceiling, &v);
+         if (r == TDB_SOURCE_BUSY) return r;
+-        if (r == TDB_SOURCE_FOUND)
++        /* a version whose value is lost is still a version, and its seq is all a conflict needs */
++        if (r == TDB_SOURCE_FOUND || r == TDB_SOURCE_LOST)
+         {
+             *newer = v.seq > seq_floor;
+             free(v.value);
+diff --git a/src/txn/source.h b/src/txn/source.h
+index 52bc67f..475b95f 100644
+--- a/src/txn/source.h
++++ b/src/txn/source.h
+@@ -29,12 +29,18 @@
+  * @param TDB_SOURCE_NOT_FOUND the source holds no version of the key visible at the snapshot
+  * @param TDB_SOURCE_FOUND the source holds a visible version, returned in the out version
+  * @param TDB_SOURCE_BUSY the source is transiently unavailable (e.g. layout moved mid-scan); retry
++ * @param TDB_SOURCE_LOST the source holds a visible version whose separated value could not be read
++ *        back, and nothing moved while it tried -- the layout the version was found in is still the
++ *        one published, so the reference it holds is the current one and its bytes are gone, cut or
++ *        damaged. the out version carries the seq, ttl and deleted flag, with no value. not retried
++ *        like busy: no number of walks brings back bytes the device will not give
+  */
+ typedef enum
+ {
+     TDB_SOURCE_NOT_FOUND = 0,
+     TDB_SOURCE_FOUND = 1,
+-    TDB_SOURCE_BUSY = 2
++    TDB_SOURCE_BUSY = 2,
++    TDB_SOURCE_LOST = 3
+ } tidesdb_source_result_t;
+ 
+ /**
+diff --git a/src/txn/txn.c b/src/txn/txn.c
+index d54a804..caef160 100644
+--- a/src/txn/txn.c
++++ b/src/txn/txn.c
+@@ -371,6 +371,7 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
+                          const tidesdb_source_t *sources, int num_sources, const uint64_t snapshot,
+                          uint8_t **value, size_t *value_size, int record_read)
+ {
++    int lost = 0;
+     for (int attempt = 0; attempt < TDB_TXN_BUSY_RETRY_MAX; attempt++)
+     {
+         tidesdb_source_version_t v;
+@@ -406,6 +407,14 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
+             *value_size = v.value_size;
+             return TDB_SUCCESS;
+         }
++        /* the version is there and its bytes are not. a loss is not contention, so it is walked
++         * again only a few times and then reported as the I/O error it is */
++        if (r == TDB_SOURCE_LOST)
++        {
++            free(v.value);
++            if (++lost >= TDB_TXN_LOST_WALK_MAX) return TDB_ERR_IO;
++            continue;
++        }
+         /* TDB_SOURCE_BUSY -- back off and retry; never surface it */
+         if (attempt < TDB_TXN_BUSY_SPIN_THRESHOLD)
+             cpu_pause();
+diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
+index bc28813..c983002 100644
+--- a/src/txn/txn_internal.h
++++ b/src/txn/txn_internal.h
+@@ -100,6 +100,13 @@ struct tdb_txn
+ #define TDB_TXN_BUSY_RETRY_MAX      100000
+ #define TDB_TXN_BUSY_SPIN_THRESHOLD 1024
+ 
++/* walks of the sources a read whose value came back lost is given before it fails. a source says
++ * lost only when nothing it can see moved while it read, so the bytes are gone; the walks after the
++ * first are for a reference a source handed out an instant before a flush and a merge replaced it,
++ * which the next walk no longer meets. each costs one failed read of the value log, where taking
++ * the loss for a busy walked the sources up to TDB_TXN_BUSY_RETRY_MAX times */
++#define TDB_TXN_LOST_WALK_MAX 3
++
+ /**
+  * txn_leave_registry
+  * leave the live-transaction registry once, when the txn reaches a terminal state or is freed, so
+diff --git a/test/cf_source__tests.c b/test/cf_source__tests.c
+index f9bb7cb..8838bff 100644
+--- a/test/cf_source__tests.c
++++ b/test/cf_source__tests.c
+@@ -13,6 +13,12 @@
+ #include "../src/txn/cf_source.h"
+ #include "test_utils.h"
+ 
++#ifdef __linux__
++#include <errno.h>
++#include <sys/syscall.h> /* the pread this file defines in place of the library's */
++#include <unistd.h>
++#endif
++
+ /* the cf sstable source reads one column family's on-disk levels as a transaction read source.
+  * these tests build a real cf, flush sstables into it, and drive cf_source directly: snapshot
+  * visibility, highest-seq-wins across overlapping L1 files, tombstones, spilled-value resolution
+@@ -248,6 +254,111 @@ void test_cf_source_spilled_value(void)
+     cs_db_close(&db);
+ }
+ 
++#ifdef __linux__
++/* while armed, the next read of a value-log segment fails, after running the action if one is set
++ * -- a merge publishing a new layout in the instant between the walk finding a reference and the
++ * value log giving up on it. disarmed again before the action, which reads tables of its own. this
++ * definition takes the library's calls, and the rest go on to the kernel */
++static _Atomic(int) cs_vlog_refusals = 0;
++static void (*cs_vlog_refusal_action)(void) = NULL;
++
++static int cs_fd_is_vlog(const int fd)
++{
++    char link[64], target[512];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return 0;
++    target[n] = '\0';
++    const size_t ext = strlen(VLOG_SEGMENT_EXT);
++    return (size_t)n > ext && strcmp(target + n - ext, VLOG_SEGMENT_EXT) == 0;
++}
++
++ssize_t pread(int fd, void *buf, size_t count, off_t offset)
++{
++    if (atomic_load(&cs_vlog_refusals) > 0 && cs_fd_is_vlog(fd))
++    {
++        atomic_fetch_sub(&cs_vlog_refusals, 1);
++        void (*action)(void) = cs_vlog_refusal_action;
++        cs_vlog_refusal_action = NULL;
++        if (action) action();
++        errno = EIO;
++        return -1;
++    }
++    return (ssize_t)syscall(SYS_pread64, fd, buf, count, offset);
++}
++
++#define CS_LOST_SEQ 4
++
++/* a spilled value the value log will not give back, with nothing moving meanwhile, is lost: the
++ * table naming it is the installed one, so its reference is the one the store holds and no walk
++ * brings the bytes back. the version still says which one it was */
++void test_cf_source_an_unreadable_value_is_lost(void)
++{
++    cs_db_t db;
++    cs_db_open(&db);
++    char big[64];
++    memset(big, 'L', sizeof(big));
++    const cs_entry_t f[] = {{"big", big, sizeof(big), CS_LOST_SEQ, 0}};
++    (void)cs_flush(&db, f, 1, 1);
++
++    tidesdb_source_version_t out;
++    atomic_store(&cs_vlog_refusals, 1);
++    ASSERT_EQ(cs_get(db.cf, "big", UINT64_MAX, &out), TDB_SOURCE_LOST);
++    ASSERT_EQ(atomic_load(&cs_vlog_refusals), 0);
++    ASSERT_TRUE(out.value == NULL && out.value_size == 0);
++    ASSERT_EQ((int)out.seq, CS_LOST_SEQ);
++    ASSERT_EQ(out.deleted, 0);
++
++    /* the refusal was one read failing, not damage, so the next read finds the value */
++    ASSERT_EQ(cs_get(db.cf, "big", UINT64_MAX, &out), TDB_SOURCE_FOUND);
++    ASSERT_TRUE(out.value_size == sizeof(big) && memcmp(out.value, big, sizeof(big)) == 0);
++    free(out.value);
++
++    cs_db_close(&db);
++}
++
++static cs_db_t *cs_moving_db = NULL;
++static uint64_t cs_moving_table = 0;
++
++/* the merge that lands while the value is being read: the table the walk found moves to L2 */
++static void cs_move_the_table_down(void)
++{
++    const uint64_t ids[1] = {cs_moving_table};
++    cs_grow_to_l2(cs_moving_db, ids, 1);
++}
++
++/* a value that could not be read while a merge published a new layout is not reported lost: the
++ * reference the walk found may be one the merge replaced, so the read is retried as busy, and the
++ * walk of the new layout returns the value */
++void test_cf_source_a_value_unreadable_across_a_publish_is_retried(void)
++{
++    cs_db_t db;
++    cs_db_open(&db);
++    char big[64];
++    memset(big, 'R', sizeof(big));
++    const cs_entry_t f[] = {{"big", big, sizeof(big), CS_LOST_SEQ, 0}};
++    cs_moving_db = &db;
++    cs_moving_table = cs_flush(&db, f, 1, 1);
++    ASSERT_EQ(level_set_count(db.cf->levels, 1), 1);
++
++    tidesdb_source_version_t out;
++    cs_vlog_refusal_action = cs_move_the_table_down;
++    atomic_store(&cs_vlog_refusals, 1);
++    ASSERT_EQ(cs_get(db.cf, "big", UINT64_MAX, &out), TDB_SOURCE_BUSY);
++    ASSERT_EQ(atomic_load(&cs_vlog_refusals), 0);
++    ASSERT_EQ(level_set_count(db.cf->levels, 1), 0);
++    ASSERT_EQ(level_set_count(db.cf->levels, 2), 1);
++
++    ASSERT_EQ(cs_get(db.cf, "big", UINT64_MAX, &out), TDB_SOURCE_FOUND);
++    ASSERT_TRUE(out.value_size == sizeof(big) && memcmp(out.value, big, sizeof(big)) == 0);
++    ASSERT_EQ((int)out.seq, CS_LOST_SEQ);
++    free(out.value);
++
++    cs_moving_db = NULL;
++    cs_db_close(&db);
++}
++#endif
++
+ /* a newer version flushed to L1 shadows an older one sitting at L2, and a snapshot below the L1
+  * version still sees the L2 version -- top-down with per-level snapshot filtering */
+ void test_cf_source_top_down_levels(void)
+@@ -560,6 +671,10 @@ int main(int argc, char **argv)
+     RUN_TEST(test_cf_source_snapshot_visibility, tests_passed);
+     RUN_TEST(test_cf_source_tombstone, tests_passed);
+     RUN_TEST(test_cf_source_spilled_value, tests_passed);
++#ifdef __linux__
++    RUN_TEST(test_cf_source_an_unreadable_value_is_lost, tests_passed);
++    RUN_TEST(test_cf_source_a_value_unreadable_across_a_publish_is_retried, tests_passed);
++#endif
+     RUN_TEST(test_cf_source_top_down_levels, tests_passed);
+     RUN_TEST(test_cf_source_l1_shadows_a_newer_l2, tests_passed);
+     RUN_TEST(test_cf_source_a_move_into_an_empty_level_never_hides_the_newer_version, tests_passed);
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 1e92556..fce47f7 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -3804,8 +3804,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+  * library's calls, and the rest go on to the kernel */
+ static _Atomic(uint64_t) engine_bad_inode = 0;
+ 
++/* while set, no value-log segment can be read at all, and every read refused is counted -- one per
++ * attempt to read a value back, which is what tells a read that gives up at once from one that
++ * walks the sources again and again over bytes that will never come back */
++static _Atomic(int) engine_vlog_unreadable = 0;
++static _Atomic(uint64_t) engine_vlog_refused = 0;
++
++static int engine_fd_is_vlog(const int fd)
++{
++    char link[64], target[512];
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    const ssize_t n = readlink(link, target, sizeof(target) - 1);
++    if (n <= 0) return 0;
++    target[n] = '\0';
++    const size_t ext = strlen(VLOG_SEGMENT_EXT);
++    return (size_t)n > ext && strcmp(target + n - ext, VLOG_SEGMENT_EXT) == 0;
++}
++
+ ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+ {
++    if (atomic_load(&engine_vlog_unreadable) && engine_fd_is_vlog(fd))
++    {
++        atomic_fetch_add(&engine_vlog_refused, 1);
++        errno = EIO;
++        return -1;
++    }
+     const uint64_t inode = atomic_load(&engine_bad_inode);
+     struct stat st;
+     if (inode != 0 && offset + (int64_t)count > ENGINE_TEST_BAD_PAGE &&
+@@ -10704,6 +10727,96 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
++#ifdef __linux__
++/* above the spill threshold, so the value log holds it */
++#define ENGINE_TEST_LOST_VALUE_SIZE 4096
++/* the reads a lost value may cost: one per walk of the sources, and a walk is retried only a few
++ * times. a read that took the loss for a transient busy walked them a hundred thousand times */
++#define ENGINE_TEST_LOST_READS_MAX 8
++
++/* read key with the value log unreadable, and require the read to fail as an I/O error after only
++ * a few attempts at the value's bytes */
++static void engine_require_lost_fast(tidesdb_t *db, tidesdb_column_family_t *cf, const char *key)
++{
++    tidesdb_txn_t *t = NULL;
++    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++    uint8_t *value = NULL;
++    size_t value_size = 0;
++    atomic_store(&engine_vlog_refused, 0);
++    atomic_store(&engine_vlog_unreadable, 1);
++    const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &value_size);
++    atomic_store(&engine_vlog_unreadable, 0);
++    const uint64_t refused = atomic_load(&engine_vlog_refused);
++    if (rc != TDB_ERR_IO || refused == 0 || refused > ENGINE_TEST_LOST_READS_MAX)
++        fprintf(stderr, "a lost value under %s: rc=%d after %llu reads of the value log\n", key, rc,
++                (unsigned long long)refused);
++    ASSERT_EQ(rc, TDB_ERR_IO);
++    ASSERT_TRUE(value == NULL);
++    ASSERT_TRUE(refused > 0);
++    ASSERT_TRUE(refused <= ENGINE_TEST_LOST_READS_MAX);
++    ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++    tidesdb_txn_free(t);
++}
++
++/* a separated value whose bytes cannot be read back is reported at once. nothing a retry can do
++ * changes bytes the device will not give, and walking the sources again for each of a hundred
++ * thousand busy retries held the reader -- and the caller's lock on the key -- for 50 ms per get in
++ * a release build and past five seconds under a sanitizer. it is the same for a value a table names
++ * and for one a memtable still holds, and once the value log reads again so do both values */
++void test_engine_a_value_that_cannot_be_read_fails_at_once(void)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    cc.l1_file_count_trigger = 1000000; /* no background merge moves the table */
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++
++    char *buf = malloc(ENGINE_TEST_LOST_VALUE_SIZE);
++    ASSERT_TRUE(buf != NULL);
++    engine_test_put_one(db, cf, "t", 0, buf, ENGINE_TEST_LOST_VALUE_SIZE, 'T');
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    engine_test_put_one(db, cf, "m", 0, buf, ENGINE_TEST_LOST_VALUE_SIZE, 'M');
++    engine_put(db, cf, 1); /* inline, so it reads with the value log refused */
++
++    engine_require_lost_fast(db, cf, "t00000");
++    engine_require_lost_fast(db, cf, "m00000");
++
++    /* a value held inline never touches the value log, so it still reads */
++    atomic_store(&engine_vlog_unreadable, 1);
++    engine_assert_committed(db, cf, "key00001", "val00001");
++    atomic_store(&engine_vlog_unreadable, 0);
++
++    /* the refusal was a read failing, not damage, so both values come back once reads work */
++    const char *keys[2] = {"t00000", "m00000"};
++    const char fills[2] = {'T', 'M'};
++    for (int i = 0; i < 2; i++)
++    {
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        uint8_t *value = NULL;
++        size_t value_size = 0;
++        ASSERT_EQ(
++            tidesdb_txn_get(t, cf, (const uint8_t *)keys[i], strlen(keys[i]), &value, &value_size),
++            TDB_SUCCESS);
++        memset(buf, fills[i], ENGINE_TEST_LOST_VALUE_SIZE);
++        ASSERT_EQ((int)value_size, ENGINE_TEST_LOST_VALUE_SIZE);
++        ASSERT_TRUE(value != NULL && memcmp(value, buf, value_size) == 0);
++        free(value);
++        ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++        tidesdb_txn_free(t);
++    }
++
++    free(buf);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
+ /* what a codec achieved is attributed to the pipeline each table was written with, read from its
+  * own footer, so a table older than a configuration change still reports what encoded it */
+ void test_engine_klog_encoding_stats_are_per_pipeline(void)
+@@ -15668,6 +15781,9 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_vlog_gc, tests_passed);
+     RUN_TEST(test_engine_vlog_gc_keeps_segments_an_iterator_reads, tests_passed);
+     RUN_TEST(test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names, tests_passed);
++#ifdef __linux__
++    RUN_TEST(test_engine_a_value_that_cannot_be_read_fails_at_once, tests_passed);
++#endif
+     RUN_TEST(test_engine_deleting_everything_reclaims_the_space, tests_passed);
+     RUN_TEST(test_engine_klog_encoding_stats_are_per_pipeline, tests_passed);
+     RUN_TEST(test_engine_wal_descriptor_accounting_balances, tests_passed);
+diff --git a/test/source__tests.c b/test/source__tests.c
+index 3b33979..aa4351e 100644
+--- a/test/source__tests.c
++++ b/test/source__tests.c
+@@ -188,6 +188,48 @@ void test_source_busy_shortcircuits(void)
+               TDB_SOURCE_BUSY);
+ }
+ 
++/* a source whose value could not be read back -- the version is there, its bytes are not */
++static tidesdb_source_result_t lost_get(void *ctx, uint32_t cf_index, const uint8_t *key,
++                                        size_t key_size, uint64_t snapshot,
++                                        tidesdb_source_version_t *out)
++{
++    (void)ctx;
++    (void)cf_index;
++    (void)key;
++    (void)key_size;
++    (void)snapshot;
++    *out = (tidesdb_source_version_t){.seq = 9, .value = NULL, .value_size = 0, .ttl = -1};
++    return TDB_SOURCE_LOST;
++}
++
++/* a lost value is the newest version, so the stack reports the loss rather than falling through to
++ * an older source, whose answer would be a stale read */
++void test_source_lost_shortcircuits(void)
++{
++    mock_src sst = {0, 1, 0, "k", 5, "from_sst"}; /* older, and must not be consulted */
++    tidesdb_source_t stack[2] = {{.name = "l0", .get = lost_get}, src("sst", &sst)};
++
++    tidesdb_source_version_t v;
++    ASSERT_EQ(tidesdb_source_stack_get(stack, 2, 0, (const uint8_t *)"k", 1, 50, &v),
++              TDB_SOURCE_LOST);
++    ASSERT_TRUE(v.value == NULL && v.seq == 9);
++}
++
++/* a conflict probe asks for a seq, not bytes, so a version whose value is lost still answers it */
++void test_source_has_newer_counts_a_lost_version(void)
++{
++    mock_src sst = {0, 1, 0, "k", 5, "from_sst"};
++    tidesdb_source_t stack[2] = {{.name = "l0", .get = lost_get}, src("sst", &sst)};
++
++    int newer = 0;
++    ASSERT_EQ(tidesdb_source_stack_has_newer(stack, 2, 0, (const uint8_t *)"k", 1, 8, 50, &newer),
++              TDB_SOURCE_FOUND);
++    ASSERT_EQ(newer, 1);
++    ASSERT_EQ(tidesdb_source_stack_has_newer(stack, 2, 0, (const uint8_t *)"k", 1, 9, 50, &newer),
++              TDB_SOURCE_FOUND);
++    ASSERT_EQ(newer, 0);
++}
++
+ /* a tombstone is a hit -- the composer returns FOUND with the deleted flag set and no value */
+ void test_source_tombstone(void)
+ {
+@@ -222,6 +264,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_source_snapshot_fallthrough, tests_passed);
+     RUN_TEST(test_source_not_found, tests_passed);
+     RUN_TEST(test_source_busy_shortcircuits, tests_passed);
++    RUN_TEST(test_source_lost_shortcircuits, tests_passed);
++    RUN_TEST(test_source_has_newer_counts_a_lost_version, tests_passed);
+     RUN_TEST(test_source_tombstone, tests_passed);
+     RUN_TEST(test_source_null_safe, tests_passed);
+     PRINT_TEST_RESULTS(tests_passed, tests_failed);
+diff --git a/test/txn__tests.c b/test/txn__tests.c
+index de5f3c8..18f2771 100644
+--- a/test/txn__tests.c
++++ b/test/txn__tests.c
+@@ -324,6 +324,81 @@ void test_txn_null_safe(void)
+     tidesdb_mvcc_destroy(clock);
+ }
+ 
++/* a source whose one key reads back lost for the first lost_walks walks and then answers, as a
++ * reference a flush and a merge replaced the instant it was read does; busy_walks busy answers
++ * come first. every walk is counted */
++typedef struct
++{
++    int busy_walks;
++    int lost_walks;
++    int walks;
++} lsrc;
++
++static tidesdb_source_result_t lsrc_get(void *ctx, uint32_t cf_index, const uint8_t *key,
++                                        size_t key_size, uint64_t snapshot,
++                                        tidesdb_source_version_t *out)
++{
++    (void)cf_index;
++    (void)key;
++    (void)key_size;
++    (void)snapshot;
++    lsrc *m = (lsrc *)ctx;
++    m->walks++;
++    if (m->busy_walks > 0)
++    {
++        m->busy_walks--;
++        return TDB_SOURCE_BUSY;
++    }
++    *out = (tidesdb_source_version_t){.seq = 1, .ttl = -1};
++    if (m->lost_walks > 0)
++    {
++        m->lost_walks--;
++        return TDB_SOURCE_LOST;
++    }
++    out->value_size = 5;
++    out->value = malloc(out->value_size);
++    memcpy(out->value, "value", out->value_size);
++    return TDB_SOURCE_FOUND;
++}
++
++/* a value whose bytes are gone fails the read as an I/O error after a few walks, not after the
++ * hundred thousand a transient busy is given -- each walk re-reads a value log that will never
++ * give the bytes back */
++void test_txn_read_of_a_lost_value_fails_after_a_few_walks(void)
++{
++    tidesdb_mvcc_t *clock = tidesdb_mvcc_create();
++    advance_clock(clock, 1);
++    tdb_txn_t *t = tdb_txn_begin(clock, TDB_ISOLATION_READ_COMMITTED, NULL, 0, NULL);
++
++    lsrc m = {.busy_walks = 0, .lost_walks = 1000000, .walks = 0};
++    const tidesdb_source_t src = {.name = "lost", .get = lsrc_get, .ctx = &m};
++    uint8_t *v = NULL;
++    size_t vs = 0;
++    ASSERT_EQ(tdb_txn_get(t, 0, (const uint8_t *)"k", 1, &src, 1, &v, &vs), TDB_ERR_IO);
++    ASSERT_TRUE(v == NULL);
++    ASSERT_EQ(m.walks, TDB_TXN_LOST_WALK_MAX);
++
++    tdb_txn_free(t);
++    tidesdb_mvcc_destroy(clock);
++}
++
++/* a source that reported a loss and then answers -- the next walk meeting the copy a merge made --
++ * is read, and busy walks ahead of it are still absorbed */
++void test_txn_read_finds_a_value_on_the_walk_after_a_loss(void)
++{
++    tidesdb_mvcc_t *clock = tidesdb_mvcc_create();
++    advance_clock(clock, 1);
++    tdb_txn_t *t = tdb_txn_begin(clock, TDB_ISOLATION_READ_COMMITTED, NULL, 0, NULL);
++
++    lsrc m = {.busy_walks = 3, .lost_walks = TDB_TXN_LOST_WALK_MAX - 1, .walks = 0};
++    const tidesdb_source_t src = {.name = "lost", .get = lsrc_get, .ctx = &m};
++    ASSERT_TRUE(get_is(t, 0, "k", &src, 1, "value"));
++    ASSERT_EQ(m.walks, 3 + TDB_TXN_LOST_WALK_MAX);
++
++    tdb_txn_free(t);
++    tidesdb_mvcc_destroy(clock);
++}
++
+ /* read-your-own-writes wins over any source, and a buffered delete reads as not-found */
+ void test_txn_read_ryow(void)
+ {
+@@ -1846,6 +1921,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_txn_commit_write_conflict, tests_passed);
+     RUN_TEST(test_txn_read_ryow, tests_passed);
+     RUN_TEST(test_txn_read_external, tests_passed);
++    RUN_TEST(test_txn_read_of_a_lost_value_fails_after_a_few_walks, tests_passed);
++    RUN_TEST(test_txn_read_finds_a_value_on_the_walk_after_a_loss, tests_passed);
+     RUN_TEST(test_txn_read_snapshot, tests_passed);
+     RUN_TEST(test_txn_read_busy_absorbed, tests_passed);
+     RUN_TEST(test_txn_contains, tests_passed);
