@@ -878,7 +878,7 @@ index 44417b2..97d8abb 100644
      return 0;
  }
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
-index d992e9a..b3ce580 100644
+index 257625a..5706bf1 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
 @@ -13,6 +13,7 @@
@@ -901,7 +901,7 @@ index d992e9a..b3ce580 100644
      /* which value-log segments this table's separated values landed in, kept sorted by segment
       * number so the running insert is a binary search rather than a walk. summed across the live
       * tables this is what tells the store how much of a segment is still referenced, which is the
-@@ -238,19 +234,24 @@ static int sstable_builder_emit(sstable_builder_t *builder, const uint8_t *key,
+@@ -239,19 +235,24 @@ static int sstable_builder_emit(sstable_builder_t *builder, const uint8_t *key,
      if (flags & TDB_KV_FLAG_TOMBSTONE) entry_flags |= BTREE_ENTRY_FLAG_TOMBSTONE;
      if (flags & TDB_KV_FLAG_SINGLE_DELETE) entry_flags |= BTREE_ENTRY_FLAG_SINGLE_DELETE;
  
@@ -935,7 +935,7 @@ index d992e9a..b3ce580 100644
      if (is_new_distinct)
      {
          if (builder->bloom_builder &&
-@@ -261,17 +262,6 @@ static int sstable_builder_emit(sstable_builder_t *builder, const uint8_t *key,
+@@ -262,17 +263,6 @@ static int sstable_builder_emit(sstable_builder_t *builder, const uint8_t *key,
          if (!(flags & TDB_KV_FLAG_TOMBSTONE)) builder->total_value_bytes += value_size;
      }
  
@@ -953,7 +953,7 @@ index d992e9a..b3ce580 100644
      builder->num_entries++;
      if (flags & TDB_KV_FLAG_TOMBSTONE) builder->tombstone_count++;
  
-@@ -664,7 +654,6 @@ void sstable_builder_free(sstable_builder_t *builder)
+@@ -666,7 +656,6 @@ void sstable_builder_free(sstable_builder_t *builder)
      /* NULL once a finish moved it onto the produced sstable */
      range_tombstone_set_free(builder->range_tombstones);
      free(builder->klog_path);

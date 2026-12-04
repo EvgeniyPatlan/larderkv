@@ -1,5 +1,5 @@
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index 04768b2..d9861d9 100644
+index 4ed6a01..e434639 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -468,6 +468,10 @@ static int engine_open_stores(tidesdb_t *db)
@@ -14,10 +14,10 @@ index 04768b2..d9861d9 100644
      if (!db->manifest) return TDB_ERR_IO;
  
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index 2e895f1..20f8c78 100644
+index 5d11369..4d39b3c 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -177,6 +177,20 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
+@@ -185,6 +185,20 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
   */
  int engine_sweep_orphan_sstables(tidesdb_t *db);
  
@@ -140,7 +140,7 @@ index 546d637..da3b64a 100644
      tidesdb_wal_pos_t at = {0};
      int rc;
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
-index e1d9fb8..557f836 100644
+index f871a5c..87d1911 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -770,6 +770,28 @@ int block_manager_validate_last_block(block_manager_t *bm,
@@ -173,7 +173,7 @@ index e1d9fb8..557f836 100644
   * block_manager_find_last_block
   * finds the last block of a file nothing is appending to, and changes nothing about it. the footer
 diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
-index 9c4d0df..1423008 100644
+index 7b7e627..42e8b51 100644
 --- a/src/io/block_manager_core.c
 +++ b/src/io/block_manager_core.c
 @@ -114,6 +114,31 @@ static int read_header(const int fd)
@@ -208,7 +208,7 @@ index 9c4d0df..1423008 100644
  /**
   * get_file_size
   * get file size using fstat
-@@ -695,6 +720,40 @@ int block_manager_open_existing(block_manager_t **bm, const char *file_path, con
+@@ -699,6 +724,40 @@ int block_manager_open_existing(block_manager_t **bm, const char *file_path, con
                                         BLOCK_MANAGER_PREALLOC_CHUNK, 1);
  }
  
@@ -250,10 +250,10 @@ index 9c4d0df..1423008 100644
                             const uint64_t prealloc_chunk)
  {
 diff --git a/test/block_manager__tests.c b/test/block_manager__tests.c
-index 950adb9..7d0f6b4 100644
+index 12e4b21..03eb6c1 100644
 --- a/test/block_manager__tests.c
 +++ b/test/block_manager__tests.c
-@@ -2098,6 +2098,116 @@ void test_block_manager_header_corruption(void)
+@@ -2128,6 +2128,116 @@ void test_block_manager_header_corruption(void)
      remove("test_hdr_corrupt.db");
  }
  
@@ -370,7 +370,7 @@ index 950adb9..7d0f6b4 100644
  void test_block_manager_strict_validation(void)
  {
      (void)remove("test_strict.db");
-@@ -3503,6 +3613,7 @@ int main(int argc, char **argv)
+@@ -3586,6 +3696,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_block_manager_convert_sync_mode, tests_passed);
      RUN_TEST(test_block_manager_checksum_corruption, tests_passed);
      RUN_TEST(test_block_manager_header_corruption, tests_passed);
@@ -598,10 +598,10 @@ index ea4081e..5ae941b 100644
      RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
      RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 4c90029..a3e08b0 100644
+index d4fae54..9643ad6 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -7541,6 +7541,45 @@ void test_engine_names_that_cannot_be_looked_for_change_nothing(void)
+@@ -7765,6 +7765,45 @@ void test_engine_names_that_cannot_be_looked_for_change_nothing(void)
  #endif
  }
  
@@ -647,7 +647,7 @@ index 4c90029..a3e08b0 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -13599,6 +13638,7 @@ int main(int argc, char **argv)
+@@ -13939,6 +13978,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_names_that_are_not_lost_refuse_nothing, tests_passed);
      RUN_TEST(test_engine_a_broken_table_of_a_lost_family_refuses_the_open, tests_passed);
      RUN_TEST(test_engine_names_that_cannot_be_looked_for_change_nothing, tests_passed);

@@ -1,8 +1,8 @@
 diff --git a/src/engine/engine.h b/src/engine/engine.h
-index 0c0c5b4..e7cc833 100644
+index e3cdd75..864d018 100644
 --- a/src/engine/engine.h
 +++ b/src/engine/engine.h
-@@ -685,6 +685,14 @@ int engine_range_stats(tidesdb_t *db, cf_t *cf, const uint8_t *key_a, size_t key
+@@ -698,6 +698,14 @@ int engine_range_stats(tidesdb_t *db, cf_t *cf, const uint8_t *key_a, size_t key
   */
  extern _Atomic(int) tdb_test_flush_hold;
  
@@ -18,10 +18,10 @@ index 0c0c5b4..e7cc833 100644
   * engine_force_rotate
   * seal the active memtable into the immutable queue regardless of its fill level and install a
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index b66e68e..adce05e 100644
+index 5740a03..2a47355 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -135,8 +135,8 @@ void engine_flush_worker(void *item, void *ctx);
+@@ -143,8 +143,8 @@ void engine_flush_worker(void *item, void *ctx);
  
  /**
   * engine_flush_retry_tick
@@ -264,10 +264,10 @@ index 4a5b7dd..eb76b4e 100644
   */
  void flush_job_free(flush_job_t *job);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 38d1680..7170953 100644
+index 06a0c18..9171c8b 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4542,11 +4542,17 @@ static _Atomic(int) engine_passing_creates = 0; /* let through before those that
+@@ -4766,11 +4766,17 @@ static _Atomic(int) engine_passing_creates = 0; /* let through before those that
  static _Atomic(int) engine_passing_after = 0;   /* let through, of either, after the first */
  static _Atomic(int) engine_first_failed = 0;
  static _Atomic(int) engine_failing_creates = 0;
@@ -285,7 +285,7 @@ index 38d1680..7170953 100644
  static void engine_fail_a_flush(const int error)
  {
      tidesdb_t *db = atomic_load(&engine_fail_behind);
-@@ -4644,9 +4650,17 @@ int open(const char *path, int flags, ...)
+@@ -4868,9 +4874,17 @@ int open(const char *path, int flags, ...)
          errno = EIO;
          return -1;
      }
@@ -305,7 +305,7 @@ index 38d1680..7170953 100644
      {
          engine_fail_a_flush(EIO);
          return -1;
-@@ -12358,6 +12372,169 @@ void test_engine_flushes_that_fail_at_random_keep_their_order(void)
+@@ -12693,6 +12707,169 @@ void test_engine_flushes_that_fail_at_random_keep_their_order(void)
  #endif
  }
  
@@ -475,7 +475,7 @@ index 38d1680..7170953 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -12548,6 +12725,9 @@ int main(int argc, char **argv)
+@@ -12894,6 +13071,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_close_that_cannot_flush_leaks_nothing, tests_passed);
      RUN_TEST(test_engine_a_lasting_flush_failure_is_recovered_from, tests_passed);
      RUN_TEST(test_engine_flushes_that_fail_at_random_keep_their_order, tests_passed);

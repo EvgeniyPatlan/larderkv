@@ -1,8 +1,8 @@
 diff --git a/include/db.h b/include/db.h
-index aa675e0..fbeb10c 100644
+index dd752c4..d333859 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -606,6 +606,14 @@ typedef struct
+@@ -613,6 +613,14 @@ typedef struct
   * tables referencing them would free most of a file. read against vlog_dead_bytes this says how
   * much of the garbage is currently actionable, and a figure that stays high is reclamation falling
   * behind
@@ -17,7 +17,7 @@ index aa675e0..fbeb10c 100644
   * @param writes_throttled commits the L0 admission policy made dwell before admitting
   * @param writes_blocked commits the L0 admission policy made wait for the flush queue to drain
   * @param write_stall_us total microseconds commits were held in L0 admission, dwell plus wait
-@@ -651,6 +659,13 @@ typedef struct tidesdb_db_stats_t
+@@ -658,6 +666,13 @@ typedef struct tidesdb_db_stats_t
      uint64_t vlog_reclaim_passes;
      uint64_t vlog_segments_retired;
      uint64_t vlog_segments_drainable;
@@ -32,7 +32,7 @@ index aa675e0..fbeb10c 100644
      uint64_t writes_blocked;
      uint64_t write_stall_us;
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
-index 62575c5..8daaadd 100644
+index 03a4855..f2397cf 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
 @@ -278,6 +278,13 @@ static void engine_db_vlog_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
@@ -50,10 +50,10 @@ index 62575c5..8daaadd 100644
  }
  
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index 01fde48..ae66e3b 100644
+index 05377d1..9599d2f 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
-@@ -14,6 +14,7 @@
+@@ -15,6 +15,7 @@
  
  #include "base/errors.h" /* TDB_SUCCESS from the encoding stage runners */
  #include "base/log.h"
@@ -61,7 +61,7 @@ index 01fde48..ae66e3b 100644
  #include "sstable/vlog_internal.h"
  
  /* mix a 64-bit id into a bucket hash (splitmix64 finalizer) */
-@@ -27,6 +28,34 @@ static inline uint64_t vlog_hash_id(uint64_t id)
+@@ -28,6 +29,34 @@ static inline uint64_t vlog_hash_id(uint64_t id)
      return id;
  }
  
@@ -96,7 +96,7 @@ index 01fde48..ae66e3b 100644
  size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
  {
      const size_t mask = v->bucket_cap - 1;
-@@ -59,12 +88,13 @@ size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
+@@ -60,12 +89,13 @@ size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free)
  /**
   * vlog_index_resize
   * grows the bucket array and reinserts live entries, dropping tombstones
@@ -111,7 +111,7 @@ index 01fde48..ae66e3b 100644
      vlog_index_entry_t *old = v->buckets;
      const size_t old_cap = v->bucket_cap;
      vlog_index_entry_t *fresh = calloc(new_cap, sizeof(*fresh));
-@@ -74,6 +104,7 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
+@@ -75,6 +105,7 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
      v->bucket_cap = new_cap;
      v->bucket_count = 0;
      v->bucket_tomb = 0;
@@ -119,7 +119,7 @@ index 01fde48..ae66e3b 100644
  
      for (size_t i = 0; i < old_cap; i++)
      {
-@@ -85,6 +116,9 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
+@@ -86,6 +117,9 @@ static int vlog_index_resize(vlog_t *v, size_t new_cap)
          v->bucket_count++;
      }
      free(old);
@@ -129,7 +129,7 @@ index 01fde48..ae66e3b 100644
      return VLOG_OK;
  }
  
-@@ -673,6 +707,13 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
+@@ -687,6 +721,13 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
      out->used_bytes = v->used_bytes;
      out->stored_bytes = v->stored_bytes;
      out->value_count = v->bucket_count;
@@ -144,7 +144,7 @@ index 01fde48..ae66e3b 100644
  
      out->file_size = total;
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
-index c2e4cfd..b28beee 100644
+index 7ae8d58..670cad3 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
 @@ -143,6 +143,15 @@ typedef struct
@@ -178,7 +178,7 @@ index c2e4cfd..b28beee 100644
  
  /* how many distinct encoding chains the store accounts for separately, and so the most
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index a0b3bbd..61d5d60 100644
+index f95d458..7d9af4a 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
 @@ -68,6 +68,10 @@
@@ -216,7 +216,7 @@ index a0b3bbd..61d5d60 100644
      uint64_t used_bytes;
      uint64_t stored_bytes;
      uint64_t chain_keys[VLOG_MAX_CHAINS];
-@@ -335,6 +349,16 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+@@ -336,6 +350,16 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
   */
  size_t vlog_index_locate(const vlog_t *v, uint64_t id, size_t *out_free);
  
@@ -373,10 +373,10 @@ index 6e65a76..2704c66 100644
  
      TDB_DEBUG_LOG(TDB_LOG_INFO,
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
-index 4d7957b..ffeecf3 100644
+index d498247..f0fe44f 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
-@@ -894,6 +894,128 @@ void test_stats_counters_are_per_handle(void)
+@@ -1129,6 +1129,128 @@ void test_stats_counters_are_per_handle(void)
      vlog_close(v);
  }
  
@@ -505,7 +505,7 @@ index 4d7957b..ffeecf3 100644
  void test_reclaim_of_an_all_dead_segment_moves_nothing(void)
  {
      fresh_dir();
-@@ -1328,6 +1450,9 @@ int main(int argc, char **argv)
+@@ -1620,6 +1742,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_stats_report_reclaim_activity, tests_passed);
      RUN_TEST(test_stats_counters_are_per_handle, tests_passed);
      RUN_TEST(test_reclaim_of_an_all_dead_segment_moves_nothing, tests_passed);

@@ -191,7 +191,7 @@ index a7a2966..da43cf8 100644
   * matches the sstable id so a listing of a database directory lines up whatever kind of file is
   * being looked at */
 diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
-index 04d497b..932195b 100644
+index 13dbe45..314b13a 100644
 --- a/src/sstable/sstable.c
 +++ b/src/sstable/sstable.c
 @@ -72,6 +72,8 @@ sstable_t *sstable_alloc_owning_path(uint64_t id, int partition, char *klog_path
@@ -204,7 +204,7 @@ index 04d497b..932195b 100644
      atomic_init(&sst->klog_bm, NULL);
      atomic_init(&sst->bloom, NULL);
 @@ -329,6 +331,9 @@ void sstable_close(sstable_t *sst)
-     pr_filter_reader_free(atomic_load_explicit(&sst->bloom, memory_order_acquire));
+     partitioned_bloom_filter_reader_free(atomic_load_explicit(&sst->bloom, memory_order_acquire));
      cache_release(sst->root_pin);
  
 +    /* the last reference has gone, so nothing resolves this table's values through it any more */
@@ -243,10 +243,10 @@ index 04d497b..932195b 100644
  {
      if (!sst) return;
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
-index 56eddb8..bfac01c 100644
+index 467d1c5..75a66fd 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -190,6 +190,9 @@ typedef struct
+@@ -191,6 +191,9 @@ typedef struct
   * @param last_access_time lru key for reaper victim selection, in seconds from the same clock
   * @param marked_for_deletion set once a compaction has committed the merge that supersedes this
   * sstable, so whoever drops its last reference unlinks the key log rather than only closing it
@@ -256,7 +256,7 @@ index 56eddb8..bfac01c 100644
   */
  typedef struct
  {
-@@ -247,6 +250,8 @@ typedef struct
+@@ -248,6 +251,8 @@ typedef struct
      tdb_refcount_t refcount;
      _Atomic(int64_t) last_access_time;
      _Atomic(int) marked_for_deletion;
@@ -265,7 +265,7 @@ index 56eddb8..bfac01c 100644
  } sstable_t;
  
  /**
-@@ -713,6 +718,28 @@ int sstable_klog_resident(const sstable_t *sst);
+@@ -732,6 +737,28 @@ int sstable_klog_resident(const sstable_t *sst);
   */
  void sstable_mark_for_deletion(sstable_t *sst);
  
@@ -295,10 +295,10 @@ index 56eddb8..bfac01c 100644
   * sstable_unref
   * drop a reference
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 23831b0..7c83a26 100644
+index 1ffcfef..47f49d4 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -5932,6 +5932,221 @@ void test_engine_vlog_gc(void)
+@@ -6156,6 +6156,221 @@ void test_engine_vlog_gc(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -520,7 +520,7 @@ index 23831b0..7c83a26 100644
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -7626,6 +7841,8 @@ int main(int argc, char **argv)
+@@ -7966,6 +8181,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_oldest_readable_seq_resets_on_open, tests_passed);
      RUN_TEST(test_engine_drop_removes_only_that_familys_files, tests_passed);
      RUN_TEST(test_engine_vlog_gc, tests_passed);

@@ -241,10 +241,10 @@ index e0e1c94..8af654d 100644
      free(to);
      return rc;
 diff --git a/src/engine/engine_cf_ops.c b/src/engine/engine_cf_ops.c
-index d0a0a75..307d720 100644
+index a07e6f4..a977858 100644
 --- a/src/engine/engine_cf_ops.c
 +++ b/src/engine/engine_cf_ops.c
-@@ -205,7 +205,13 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+@@ -202,7 +202,13 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
      if (count <= 0) return count == 0 ? TDB_SUCCESS : TDB_ERR_IO;
  
      tidesdb_manifest_entry_t *entries = malloc((size_t)count * sizeof(*entries));
@@ -259,10 +259,10 @@ index d0a0a75..307d720 100644
      /* a table landing between the count and the copy is reported but not copied, so only what fit
       * in the array is read */
      const int matched = tidesdb_manifest_copy_entries(db->manifest, src->cf_id, entries, count);
-@@ -225,14 +231,23 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
-             break;
-         }
-         rc = engine_copy_file(src_path, dst_path, entries[i].size_bytes);
+@@ -224,14 +230,23 @@ static int engine_clone_copy_sstables(tidesdb_t *db, const cf_t *src, cf_t *dst)
+         /* synced on the same terms as the manifest commit naming the copy, which follows the
+          * database's mode, so a clone under no sync pays for no barrier its commit does not take */
+         rc = engine_copy_file(src_path, dst_path, entries[i].size_bytes, engine_durable_writes(db));
 -        if (rc == TDB_SUCCESS &&
 -            tidesdb_manifest_add_sstable(db->manifest, dst->cf_id, entries[i].level, new_id,
 -                                         entries[i].num_entries, entries[i].size_bytes,
@@ -371,10 +371,10 @@ index 02466cc..2720714 100644
      const int durable = fx->sync_mode != BLOCK_MANAGER_SYNC_NONE;
      if (tidesdb_manifest_commit(fx->manifest, fx->manifest_path, durable) != 0)
 diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
-index 118574a..7bdcce9 100644
+index 5d94044..4effeff 100644
 --- a/src/manifest/manifest.h
 +++ b/src/manifest/manifest.h
-@@ -308,6 +308,45 @@ int tidesdb_manifest_find_level_by_id(tidesdb_manifest_t *manifest, uint64_t cf_
+@@ -313,6 +313,45 @@ int tidesdb_manifest_find_level_by_id(tidesdb_manifest_t *manifest, uint64_t cf_
  int tidesdb_manifest_move_sstable(tidesdb_manifest_t *manifest, uint64_t cf_id, uint64_t id,
                                    int new_level);
  
@@ -655,10 +655,10 @@ index 52e6a02..46c938a 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 92f1523..5ad6d93 100644
+index 0cf45c1..cd1a545 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
-@@ -1180,6 +1180,134 @@ void test_manifest_an_abandoned_half_batch_lands_on_the_next_commit(void)
+@@ -1249,6 +1249,134 @@ void test_manifest_an_abandoned_half_batch_lands_on_the_next_commit(void)
      remove(test_path);
  }
  
@@ -793,7 +793,7 @@ index 92f1523..5ad6d93 100644
  /* comfortably past MANIFEST_INITIAL_CAPACITY, so the registry, the tombstone sets and the entry
   * array all have to grow, and enough records with it to force a rollover through the snapshot */
  #define TEST_MANIFEST_GROWTH_CFS 300
-@@ -1492,6 +1620,9 @@ int main(int argc, char **argv)
+@@ -1561,6 +1689,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_manifest_cf_registry, tests_passed);
      RUN_TEST(test_manifest_cf_isolation, tests_passed);
      RUN_TEST(test_manifest_an_abandoned_half_batch_lands_on_the_next_commit, tests_passed);

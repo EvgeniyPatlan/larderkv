@@ -1,5 +1,5 @@
 diff --git a/src/column_family/cf_iter.c b/src/column_family/cf_iter.c
-index 12cfce2..2d7e2b8 100644
+index 452272c..ec5ca94 100644
 --- a/src/column_family/cf_iter.c
 +++ b/src/column_family/cf_iter.c
 @@ -40,8 +40,9 @@ struct cf_iter
@@ -14,7 +14,7 @@ index 12cfce2..2d7e2b8 100644
      writeset_merge_source_t *ws_src; /* optional read-your-own-writes overlay, owned, freed here */
      merge_source_t
          *sources; /* ws overlay, then n_mts memtables, then L1 sstables and deeper levels */
-@@ -200,14 +201,19 @@ static int cf_iter_collect_ssts(cf_iter_t *it, cf_t *cf)
+@@ -202,14 +203,19 @@ static int cf_iter_collect_ssts(cf_iter_t *it, cf_t *cf)
  
  /* the sources the sstables make: each L1 table one of its own, since L1 tables overlap, and each
   * deeper level one for its whole run when it holds more than one table, so a seek descends only the
@@ -38,7 +38,7 @@ index 12cfce2..2d7e2b8 100644
      }
      int n = 0, runs = 0;
      for (int i = 0; i < it->n_ssts;)
-@@ -216,12 +222,24 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out)
+@@ -218,12 +224,24 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out)
          if (it->levels[i] > LEVEL_SET_L1)
              while (end < it->n_ssts && it->levels[end] == it->levels[i]) end++;
          if (end - i > 1)
@@ -65,7 +65,7 @@ index 12cfce2..2d7e2b8 100644
  }
  
  static int cf_iter_build(cf_iter_t *it, cf_t *cf, uint64_t snapshot)
-@@ -253,17 +271,9 @@ static int cf_iter_build(cf_iter_t *it, cf_t *cf, uint64_t snapshot)
+@@ -255,17 +273,9 @@ static int cf_iter_build(cf_iter_t *it, cf_t *cf, uint64_t snapshot)
                                     (uint32_t)cf->cf_id, snapshot);
          memtable_merge_source(&it->views[i], &it->sources[ws_off + i]);
      }
@@ -86,7 +86,7 @@ index 12cfce2..2d7e2b8 100644
      return merge_iter_new(it->sources, ws_off + it->n_mts + tables, snapshot, MERGE_ITER_RESOLVE,
                            &it->merge);
  }
-@@ -317,7 +327,7 @@ void cf_iter_free(cf_iter_t *it)
+@@ -319,7 +329,7 @@ void cf_iter_free(cf_iter_t *it)
      merge_iter_free(it->merge);
      if (it->cursors)
          for (int i = 0; i < it->n_mts; i++) skip_list_cursor_free(it->cursors[i]);
@@ -95,7 +95,7 @@ index 12cfce2..2d7e2b8 100644
          for (int i = 0; i < it->n_ssts; i++) sstable_iter_free(it->iters[i]);
      if (it->mts) tidesdb_l0_unpin_memtables(it->mts, it->n_mts);
      if (it->ssts)
-@@ -329,6 +339,7 @@ void cf_iter_free(cf_iter_t *it)
+@@ -331,6 +341,7 @@ void cf_iter_free(cf_iter_t *it)
      free(it->cursors);
      free(it->iters);
      free(it->runs);
@@ -104,10 +104,10 @@ index 12cfce2..2d7e2b8 100644
      free(it->ssts);
      free(it->levels);
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 5782f4d..ead0cba 100644
+index 187a985..91e224b 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -663,15 +663,20 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
+@@ -673,23 +673,28 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
      sstable_iter_t **iters = calloc((size_t)runs->n, sizeof(*iters));
      merge_source_t *sources = calloc((size_t)runs->n_runs, sizeof(*sources));
      level_merge_source_t *levels = calloc((size_t)runs->n_runs, sizeof(*levels));
@@ -127,9 +127,8 @@ index 5782f4d..ead0cba 100644
 +     * table that cannot be read fails the job before it writes anything; the run sources then
 +     * find every slot filled and never open one themselves */
      for (int i = 0; i < runs->n && rc == TDB_SUCCESS; i++)
-         if (sstable_iter_new(runs->ssts[i], 0, &iters[i]) != TDB_SUCCESS) /* bypass the cache */
-             rc = TDB_ERR_IO;
-@@ -679,8 +684,8 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
+         rc = sstable_iter_new_merge(runs->ssts[i], &iters[i]); /* bypasses the cache */
+ 
      for (int r = 0, at = 0; r < runs->n_runs && rc == TDB_SUCCESS; at += runs->run_len[r++])
      {
          if (runs->run_len[r] > 1)
@@ -140,7 +139,7 @@ index 5782f4d..ead0cba 100644
          else
              sstable_merge_source(iters[at], &sources[r]);
      }
-@@ -697,6 +702,7 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
+@@ -706,6 +711,7 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
      free(iters);
      free(sources);
      free(levels);
@@ -361,12 +360,12 @@ index 21a5566..46ac577 100644
  /* stack room for the prefixed form of a key while a memtable view is asked about its intervals */
  #define MERGE_SOURCE_PREFIXED_KEY_STACK 128
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
-index 99d3fa1..56eddb8 100644
+index 005fcdb..467d1c5 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -416,6 +416,15 @@ const range_tombstone_set_t *sstable_iter_intervals(const sstable_iter_t *it);
+@@ -434,6 +434,15 @@ int sstable_iter_new(sstable_t *sst, int use_cache, sstable_iter_t **out);
   */
- int sstable_iter_new(sstable_t *sst, int use_cache, sstable_iter_t **out);
+ int sstable_iter_new_merge(sstable_t *sst, sstable_iter_t **out);
  
 +/**
 + * sstable_iters_opened
@@ -381,10 +380,10 @@ index 99d3fa1..56eddb8 100644
   * sstable_iter_seek
   * position the cursor at the first key greater than or equal to the search key
 diff --git a/src/sstable/sstable_read.c b/src/sstable/sstable_read.c
-index 597f02a..b64dd6a 100644
+index 23a0bfd..d1da138 100644
 --- a/src/sstable/sstable_read.c
 +++ b/src/sstable/sstable_read.c
-@@ -343,6 +343,15 @@ static int64_t sstable_iter_now(const sstable_iter_t *it)
+@@ -383,6 +383,15 @@ static int64_t sstable_iter_now(const sstable_iter_t *it)
      return sstable_clock_read(it->now);
  }
  
@@ -397,10 +396,10 @@ index 597f02a..b64dd6a 100644
 +    return atomic_load_explicit(&sstable_iters_opened_count, memory_order_relaxed);
 +}
 +
- int sstable_iter_new(sstable_t *sst, const int use_cache, sstable_iter_t **out)
- {
-     if (!sst || !out) return TDB_ERR_INVALID_ARGS;
-@@ -369,6 +378,7 @@ int sstable_iter_new(sstable_t *sst, const int use_cache, sstable_iter_t **out)
+ /**
+  * sstable_iter_open
+  * open a cursor over the sstable, asking the reader gate first only when gated is set
+@@ -428,6 +437,7 @@ static int sstable_iter_open(sstable_t *sst, const int use_cache, const int gate
      it->now = sst->now;
      it->intervals = sst->range_tombstones;
      atomic_store_explicit(&sst->last_access_time, sstable_now(sst), memory_order_relaxed);

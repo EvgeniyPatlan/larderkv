@@ -1,5 +1,5 @@
 diff --git a/src/column_family/column_family.c b/src/column_family/column_family.c
-index eb67409..269ffab 100644
+index 94321d1..269ffab 100644
 --- a/src/column_family/column_family.c
 +++ b/src/column_family/column_family.c
 @@ -80,6 +80,10 @@ static int cf_load_entries(cf_t *cf, tidesdb_manifest_t *manifest, const int syn
@@ -21,16 +21,7 @@ index eb67409..269ffab 100644
      free(entries);
      return result;
  }
-@@ -276,52 +281,21 @@ void cf_free(cf_t *cf)
-     free(cf);
- }
- 
--/* tables one interval lookup reads before it gives up rather than answer from a partial view */
--#define CF_INTERVAL_SCAN_MAX 512
--
- int cf_range_tombstone_covering(cf_t *cf, const uint8_t *key, const size_t key_size,
-                                 const uint64_t snapshot, uint64_t *out_seq)
- {
+@@ -282,16 +287,15 @@ int cf_range_tombstone_covering(cf_t *cf, const uint8_t *key, const size_t key_s
      if (!cf || !key || !out_seq) return 0;
  
      /* every point read and every conflict probe comes through here, so a family that has never
@@ -42,36 +33,9 @@ index eb67409..269ffab 100644
 -    /* asked of the tables, since a table carries the intervals it was built with and there is no
 -     * store of the family's own to ask instead. every table is consulted rather than only those
 -     * whose key range holds the key, because an interval covers a range the table it rode in on
--     * need not have a single key of */
--    sstable_t *tables[CF_INTERVAL_SCAN_MAX];
--    const int n = level_set_collect_all(cf->levels, tables, CF_INTERVAL_SCAN_MAX);
--    if (n <= 0) return 0;
--    if (n > CF_INTERVAL_SCAN_MAX)
--    {
--        /* a partial view could miss the interval that covers this key and report it live, so the
--         * read is answered as covered by nothing only when the whole family was seen */
--        for (int i = 0; i < CF_INTERVAL_SCAN_MAX; i++)
--            if (sstable_unref(tables[i])) sstable_close(tables[i]);
--        return 0;
--    }
--
--    int covered = 0;
--    uint64_t newest = 0;
--    for (int i = 0; i < n; i++)
--    {
--        uint64_t seq = 0;
--        if (tables[i]->range_tombstones &&
--            range_tombstone_max_covering(tables[i]->range_tombstones, key, key_size, snapshot,
--                                         &seq) == 1 &&
--            (!covered || seq > newest))
--        {
--            covered = 1;
--            newest = seq;
--        }
--        if (sstable_unref(tables[i])) sstable_close(tables[i]);
--    }
--    if (covered) *out_seq = newest;
--    return covered;
+-     * need not have a single key of. the whole family is always asked, since an answer from part
+-     * of it could miss the interval that covers the key and report a deleted key live */
+-    return level_set_interval_covering(cf->levels, key, key_size, snapshot, out_seq);
 +    /* an interval covers a range the table it rode in on need not have a single key of, so every
 +     * table's intervals count, however many tables there are. the layout merged them all into one
 +     * index when it was published, and asking it is one binary search under the reader epoch, with
@@ -81,7 +45,7 @@ index eb67409..269ffab 100644
  
  /* free a configuration displaced by a reconfigure, once the epoch says no reader holds it */
 diff --git a/src/column_family/level/level_set.c b/src/column_family/level/level_set.c
-index 6302b16..1437052 100644
+index 42a5967..ae84d9c 100644
 --- a/src/column_family/level/level_set.c
 +++ b/src/column_family/level/level_set.c
 @@ -13,6 +13,7 @@
@@ -116,10 +80,10 @@ index 6302b16..1437052 100644
  /**
   * level_entry_t
   * one sstable's slot within a level -- the open handle plus the on-disk size that feeds size
-@@ -44,11 +62,18 @@ typedef struct
-  * listed sstable.
-  * @param levels per-level arrays of entries, index level-1; L1 unordered, L2+ sorted by min_key
+@@ -46,12 +64,19 @@ typedef struct
   * @param counts number of entries at each level
+  * @param interval_counts how many entries at each level carry range tombstones, held in the layout
+  * so a reader judging a level by it judges the same tables it then walks
 + * @param carrying how many listed sstables carry range tombstones
 + * @param covering every listed sstable's intervals merged into one set, built at publish when any
 + * table carries one and freed with the layout, so what covers a key is one binary search under the
@@ -130,12 +94,13 @@ index 6302b16..1437052 100644
  {
      level_entry_t *levels[LEVEL_SET_MAX_LEVELS];
      int counts[LEVEL_SET_MAX_LEVELS];
+     int interval_counts[LEVEL_SET_MAX_LEVELS];
 +    uint32_t carrying;
 +    range_tombstone_set_t *covering;
  } level_layout_t;
  
  /**
-@@ -78,6 +103,7 @@ struct level_set
+@@ -81,6 +106,7 @@ struct level_set
      _Atomic(uint64_t) generation;
      _Atomic(uint32_t) occupancy;
      _Atomic(uint32_t) interval_tables;
@@ -143,7 +108,7 @@ index 6302b16..1437052 100644
  };
  
  /**
-@@ -177,6 +203,11 @@ static void level_layout_reclaim(void *item, void *ctx)
+@@ -180,6 +206,11 @@ static void level_layout_reclaim(void *item, void *ctx)
          }
          free(lay->levels[i]);
      }
@@ -155,7 +120,7 @@ index 6302b16..1437052 100644
      atomic_fetch_sub_explicit(&level_live_layouts_count, 1, memory_order_relaxed);
      free(lay);
  }
-@@ -248,6 +279,42 @@ static int level_sst_in_set(const sstable_t *sst, sstable_t *const *set, const i
+@@ -251,6 +282,42 @@ static int level_sst_in_set(const sstable_t *sst, sstable_t *const *set, const i
      return 0;
  }
  
@@ -198,9 +163,9 @@ index 6302b16..1437052 100644
  /**
   * level_publish
   * install a freshly built layout as current and retire the old one for epoch-guarded reclamation
-@@ -265,6 +332,11 @@ static void level_publish(level_set_t *ls, level_layout_t *fresh)
-             if (range_tombstone_set_count(fresh->levels[i][j].sst->range_tombstones) > 0)
-                 carrying++;
+@@ -270,6 +337,11 @@ static void level_publish(level_set_t *ls, level_layout_t *fresh)
+                 fresh->interval_counts[i]++;
+         carrying += (uint32_t)fresh->interval_counts[i];
      }
 +    fresh->carrying = carrying;
 +    /* a bulk load defers the index to one build once every table is in, where building it per
@@ -210,7 +175,7 @@ index 6302b16..1437052 100644
  
      /* the layout, the mask and the interval count are three words a reader loads one at a time, and
       * a publish changes all three. a reader that mixes them -- the old mask with the new layout, or
-@@ -322,6 +394,7 @@ int level_set_create(level_set_t **out)
+@@ -357,6 +429,7 @@ int level_set_create(level_set_t **out)
      atomic_init(&ls->generation, 0);
      atomic_init(&ls->occupancy, 0);
      atomic_init(&ls->interval_tables, 0);
@@ -218,7 +183,7 @@ index 6302b16..1437052 100644
      ls->retire.head = NULL;
      *out = ls;
      return 0;
-@@ -547,3 +620,97 @@ int level_set_snapshot(level_set_t *ls, level_set_snapshot_entry_t *out, const i
+@@ -634,3 +707,97 @@ int level_set_snapshot(level_set_t *ls, level_set_snapshot_entry_t *out, const i
      tdb_epoch_exit(&ls->epoch);
      return total;
  }
@@ -317,12 +282,12 @@ index 6302b16..1437052 100644
 +    return 0;
 +}
 diff --git a/src/column_family/level/level_set.h b/src/column_family/level/level_set.h
-index ea8abce..f26983e 100644
+index 79cdd19..f1158b9 100644
 --- a/src/column_family/level/level_set.h
 +++ b/src/column_family/level/level_set.h
-@@ -229,4 +229,56 @@ uint32_t level_set_occupancy(const level_set_t *ls);
-  */
- uint32_t level_set_interval_tables(const level_set_t *ls);
+@@ -265,4 +265,56 @@ uint32_t level_set_interval_tables(const level_set_t *ls);
+ int level_set_interval_covering(level_set_t *ls, const uint8_t *key, size_t key_size,
+                                 uint64_t snapshot, uint64_t *out_seq);
  
 +/**
 + * level_live_covering_indexes
@@ -378,10 +343,10 @@ index ea8abce..f26983e 100644
 +
  #endif /* __TIDESDB_LEVEL_SET_H__ */
 diff --git a/src/range_tombstone/range_tombstone.c b/src/range_tombstone/range_tombstone.c
-index 8762870..4385746 100644
+index 56739a5..0896d1b 100644
 --- a/src/range_tombstone/range_tombstone.c
 +++ b/src/range_tombstone/range_tombstone.c
-@@ -695,3 +695,296 @@ int range_tombstone_prefix_successor(const uint8_t *prefix, const size_t prefix_
+@@ -709,3 +709,296 @@ int range_tombstone_prefix_successor(const uint8_t *prefix, const size_t prefix_
      *out_hi_size = n;
      return TDB_SUCCESS;
  }
@@ -679,7 +644,7 @@ index 8762870..4385746 100644
 +    return TDB_SUCCESS;
 +}
 diff --git a/src/range_tombstone/range_tombstone.h b/src/range_tombstone/range_tombstone.h
-index 8034aae..d310339 100644
+index 1a1c246..d1fe4f3 100644
 --- a/src/range_tombstone/range_tombstone.h
 +++ b/src/range_tombstone/range_tombstone.h
 @@ -127,6 +127,24 @@ int range_tombstone_set_append_fragment(range_tombstone_set_t *set, const uint8_

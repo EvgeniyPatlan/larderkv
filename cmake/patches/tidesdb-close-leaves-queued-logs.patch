@@ -1,8 +1,8 @@
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index b5e27d1..984c81c 100644
+index b5cd321..304261f 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
-@@ -742,11 +742,15 @@ void engine_close(tidesdb_t *db)
+@@ -778,11 +778,15 @@ void engine_close(tidesdb_t *db)
  
      if (db->l0_ctx_inited)
      {
@@ -24,10 +24,10 @@ index b5e27d1..984c81c 100644
  
      /* free any compaction jobs still queued (the workers are stopped); frees the queue */
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index eb46cbf..9d00f3f 100644
+index 97e7ed8..d3fb0b2 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -146,13 +146,16 @@ void engine_flush_retry_tick(tidesdb_t *db);
+@@ -154,13 +154,16 @@ void engine_flush_retry_tick(tidesdb_t *db);
  
  /**
   * engine_drain_immutables
@@ -205,10 +205,10 @@ index afaff54..92dc824 100644
 +    free(imms);
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 469b065..0e00e5e 100644
+index d2022ce..c5fe245 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -15598,16 +15598,16 @@ static void *engine_release_hold_at_close(void *arg)
+@@ -15933,16 +15933,16 @@ static void *engine_release_hold_at_close(void *arg)
      return NULL;
  }
  
@@ -232,7 +232,7 @@ index 469b065..0e00e5e 100644
      int lost = 0;
      for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
      {
-@@ -15632,16 +15632,24 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+@@ -15967,16 +15967,24 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
          ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), (size_t)2);
          engine_manifest_image_t before, after;
          engine_manifest_read(&before);
@@ -261,7 +261,7 @@ index 469b065..0e00e5e 100644
          fflush(stdout);
          lost += n;
      }
-@@ -15650,6 +15658,103 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+@@ -15985,6 +15993,103 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
  #endif
  }
  
@@ -365,7 +365,7 @@ index 469b065..0e00e5e 100644
  typedef struct
  {
      tidesdb_t *db;
-@@ -15983,7 +16088,8 @@ int main(int argc, char **argv)
+@@ -16329,7 +16434,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
      RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
      RUN_TEST(test_engine_a_segment_the_tick_cannot_make_is_said_once, tests_passed);

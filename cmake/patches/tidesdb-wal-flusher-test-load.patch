@@ -1,4 +1,5 @@
 diff --git a/test/wal_flusher__tests.c b/test/wal_flusher__tests.c
+index 3591a7b..222757a 100644
 --- a/test/wal_flusher__tests.c
 +++ b/test/wal_flusher__tests.c
 @@ -44,6 +44,8 @@ static int tests_failed = 0;
@@ -44,7 +45,7 @@ diff --git a/test/wal_flusher__tests.c b/test/wal_flusher__tests.c
      ASSERT_EQ(block_manager_close(bm), 0);
      ASSERT_EQ(wf_count_records(sizeof(payload)), WF_APPENDS);
      (void)remove(WF_FILE);
-@@ -359,7 +374,7 @@ static void test_watermark_drains(void)
+@@ -359,7 +374,7 @@ static int wf_logs_hold(const char *dir, const char *key)
  }
  
  #define WF_INTERVAL_US 50000u

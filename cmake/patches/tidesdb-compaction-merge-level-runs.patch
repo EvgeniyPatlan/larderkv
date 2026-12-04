@@ -1,26 +1,28 @@
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 6e9ea7f..acea8c1 100644
+index f7028f6..f8e045e 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -32,11 +32,13 @@
- #define CE_SNAPSHOT_RETRIES 8
+@@ -33,12 +33,14 @@
  
  /* reference the job's input sstables from the live level set, summing their on-disk sizes into
-- * read_bytes and recording each one's size in out_sizes so a rollback can put its catalogue entry
-- * back; returns 0 with the handles on success, 1 when an input was already compacted away by a
-- * raced job (skip the job), or a negative error */
+  * read_bytes, recording each one's size in out_sizes so a rollback can put its catalogue entry
+- * back, and the shallowest level any of them sits at in shallowest; returns 0 with the handles on
+- * success, 1 when an input was already compacted away by a raced job (skip the job), or a negative
+- * error */
++/* reference the job's input sstables from the live level set, summing their on-disk sizes into
 + * read_bytes, recording each one's size in out_sizes so a rollback can put its catalogue entry
-+ * back, and its level in out_levels so the merge can read each level below L1 as one run; returns
-+ * 0 with the handles on success, 1 when an input was already compacted away by a raced job (skip
-+ * the job), or a negative error */
++ * back, its level in out_levels so the merge can read each level below L1 as one run, and the
++ * shallowest level any of them sits at in shallowest; returns 0 with the handles on success, 1 when
++ * an input was already compacted away by a raced job (skip the job), or a negative error */
  static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t *job,
--                             sstable_t **out, uint64_t *out_sizes, int *n_out, uint64_t *read_bytes)
+-                             sstable_t **out, uint64_t *out_sizes, int *n_out, uint64_t *read_bytes,
+-                             int *shallowest)
 +                             sstable_t **out, uint64_t *out_sizes, int *out_levels, int *n_out,
-+                             uint64_t *read_bytes)
++                             uint64_t *read_bytes, int *shallowest)
  {
      *read_bytes = 0;
-     int total = level_set_snapshot(cx->cf->levels, NULL, 0);
-@@ -71,11 +73,13 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
+     *shallowest = 0;
+@@ -74,11 +76,13 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
      {
          sstable_t *found = NULL;
          uint64_t found_size = 0;
@@ -32,9 +34,9 @@ index 6e9ea7f..acea8c1 100644
                  found_size = all[i].size_bytes;
 +                found_level = all[i].level;
                  *read_bytes += all[i].size_bytes;
+                 if (*shallowest == 0 || all[i].level < *shallowest) *shallowest = all[i].level;
                  all[i].sst = NULL;
-                 break;
-@@ -83,6 +87,7 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
+@@ -87,6 +91,7 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
          if (found)
          {
              out_sizes[n] = found_size;
@@ -42,7 +44,7 @@ index 6e9ea7f..acea8c1 100644
              out[n++] = found;
          }
          else
-@@ -524,41 +529,152 @@ static int ce_write_merged(const compaction_ctx_t *cx, const compaction_job_t *j
+@@ -534,39 +539,151 @@ static int ce_write_merged(const compaction_ctx_t *cx, const compaction_job_t *j
      return sink->cur_open ? ce_sink_seal(sink) : TDB_SUCCESS;
  }
  
@@ -175,19 +177,17 @@ index 6e9ea7f..acea8c1 100644
  
      int rc = TDB_SUCCESS;
 -    for (int i = 0; i < n_inputs && rc == TDB_SUCCESS; i++)
--    {
--        if (sstable_iter_new(inputs[i], 0, &iters[i]) != TDB_SUCCESS) /* bypass the cache */
 +    for (int i = 0; i < runs->n && rc == TDB_SUCCESS; i++)
-+        if (sstable_iter_new(runs->ssts[i], 0, &iters[i]) != TDB_SUCCESS) /* bypass the cache */
-             rc = TDB_ERR_IO;
++        rc = sstable_iter_new_merge(runs->ssts[i], &iters[i]); /* bypasses the cache */
 +
 +    for (int r = 0, at = 0; r < runs->n_runs && rc == TDB_SUCCESS; at += runs->run_len[r++])
-+    {
+     {
+-        rc = sstable_iter_new_merge(inputs[i], &iters[i]);
+-        if (rc == TDB_SUCCESS) sstable_merge_source(iters[i], &sources[i]);
 +        if (runs->run_len[r] > 1)
 +            level_merge_source(&levels[r], &runs->ssts[at], &iters[at], runs->run_len[r],
 +                               &sources[r]);
-         else
--            sstable_merge_source(iters[i], &sources[i]);
++        else
 +            sstable_merge_source(iters[at], &sources[r]);
      }
  
@@ -208,7 +208,7 @@ index 6e9ea7f..acea8c1 100644
      return rc;
  }
  
-@@ -568,8 +684,7 @@ typedef struct
+@@ -576,8 +693,7 @@ typedef struct
  {
      const compaction_ctx_t *cx;
      const compaction_job_t *job;
@@ -218,7 +218,7 @@ index 6e9ea7f..acea8c1 100644
      ce_sink_t sink;
      const uint8_t *begin;
      size_t begin_size;
-@@ -581,8 +696,8 @@ typedef struct
+@@ -589,8 +705,8 @@ typedef struct
  static void *ce_range_thread(void *arg)
  {
      ce_range_task_t *t = (ce_range_task_t *)arg;
@@ -229,7 +229,7 @@ index 6e9ea7f..acea8c1 100644
      return NULL;
  }
  
-@@ -651,14 +766,13 @@ static int ce_sink_absorb(ce_sink_t *dst, ce_sink_t *src)
+@@ -659,14 +775,13 @@ static int ce_sink_absorb(ce_sink_t *dst, ce_sink_t *src)
   * just as they would in one pass
   * @param cx the compaction context
   * @param job the job, whose boundaries divide the range
@@ -246,7 +246,7 @@ index 6e9ea7f..acea8c1 100644
  {
      ce_range_task_t *tasks = calloc((size_t)k, sizeof(*tasks));
      tdb_thread_t *tids = calloc((size_t)k, sizeof(*tids));
-@@ -680,8 +794,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -688,8 +803,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          const int hi = lo + base + (i < extra ? 1 : 0);
          tasks[i].cx = cx;
          tasks[i].job = job;
@@ -256,7 +256,7 @@ index 6e9ea7f..acea8c1 100644
          tasks[i].sink.cx = cx;
          tasks[i].rc = TDB_SUCCESS;
          ce_range_bounds(&tasks[i], job, lo, hi);
-@@ -729,19 +842,23 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -737,21 +851,24 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      /* their catalogued sizes, kept beside them so a rollback can restate the entries a failed swap
       * has already had removed */
      uint64_t *in_sizes = malloc((size_t)job->n_inputs * sizeof(*in_sizes));
@@ -271,9 +271,11 @@ index 6e9ea7f..acea8c1 100644
      }
      int n_inputs = 0;
      uint64_t read_bytes = 0;
--    const int resolved = ce_resolve_inputs(cx, job, inputs, in_sizes, &n_inputs, &read_bytes);
-+    const int resolved =
-+        ce_resolve_inputs(cx, job, inputs, in_sizes, in_levels, &n_inputs, &read_bytes);
+     int shallowest = 0;
+-    const int resolved =
+-        ce_resolve_inputs(cx, job, inputs, in_sizes, &n_inputs, &read_bytes, &shallowest);
++    const int resolved = ce_resolve_inputs(cx, job, inputs, in_sizes, in_levels, &n_inputs,
++                                           &read_bytes, &shallowest);
      if (resolved != 0)
      {
          free(inputs);
@@ -281,8 +283,8 @@ index 6e9ea7f..acea8c1 100644
 +        free(in_levels);
          return resolved > 0 ? TDB_SUCCESS : resolved; /* a stale job is a no-op, not a failure */
      }
- 
-@@ -758,6 +875,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+     /* the merge runs a copy that knows where its inputs sit, which the planner cannot promise */
+@@ -771,6 +888,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
              if (sstable_unref(inputs[i])) sstable_close(inputs[i]);
          free(inputs);
          free(in_sizes);
@@ -290,25 +292,25 @@ index 6e9ea7f..acea8c1 100644
          return mrc;
      }
  
-@@ -771,9 +889,15 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
-     int rc = ce_union_intervals(cx, job, inputs, n_inputs, &carried);
+@@ -784,9 +902,15 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+     int rc = ce_union_intervals(cx, &run, inputs, n_inputs, &carried);
      sink.carried = carried;
-     const int k = ce_subdivisions(cx, job);
+     const int k = ce_subdivisions(cx, &run);
 +    ce_runs_t runs;
 +    memset(&runs, 0, sizeof(runs));
 +    if (rc == TDB_SUCCESS)
 +        rc = ce_runs_build(inputs, in_levels, n_inputs, cx->merge_each_table, &runs);
      if (rc == TDB_SUCCESS)
--        rc = k > 1 ? ce_merge_subdivided(cx, job, inputs, n_inputs, k, &sink)
--                   : ce_merge_inputs(cx, job, inputs, n_inputs, &sink, NULL, 0, NULL, 0);
-+        rc = k > 1 ? ce_merge_subdivided(cx, job, &runs, k, &sink)
-+                   : ce_merge_inputs(cx, job, &runs, &sink, NULL, 0, NULL, 0);
+-        rc = k > 1 ? ce_merge_subdivided(cx, &run, inputs, n_inputs, k, &sink)
+-                   : ce_merge_inputs(cx, &run, inputs, n_inputs, &sink, NULL, 0, NULL, 0);
++        rc = k > 1 ? ce_merge_subdivided(cx, &run, &runs, k, &sink)
++                   : ce_merge_inputs(cx, &run, &runs, &sink, NULL, 0, NULL, 0);
 +    const int n_sources = runs.n_runs;
 +    ce_runs_free(&runs);
      if (rc == TDB_SUCCESS) rc = ce_sink_carry_alone(&sink);
-     if (rc == TDB_SUCCESS) rc = ce_commit(cx, job, inputs, in_sizes, n_inputs, &sink);
+     if (rc == TDB_SUCCESS) rc = ce_commit(cx, &run, inputs, in_sizes, n_inputs, &sink);
  
-@@ -789,9 +913,9 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -802,9 +926,9 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
           * in, and a merge that keeps writing as much as it reads is the shape of a level that is
           * not converging */
          TDB_DEBUG_LOG(TDB_LOG_INFO,
@@ -321,7 +323,7 @@ index 6e9ea7f..acea8c1 100644
                        k == 1 ? "" : "s", (unsigned long long)read_bytes,
                        (unsigned long long)written);
  
-@@ -810,5 +934,6 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -823,5 +947,6 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      range_tombstone_set_free(carried);
      free(inputs);
      free(in_sizes);
@@ -470,7 +472,7 @@ index 97aaf59..d5bccd3 100644
  }
  
 diff --git a/test/compaction_exec__tests.c b/test/compaction_exec__tests.c
-index 3fa1a02..7369eca 100644
+index 17ac653..5f53ee6 100644
 --- a/test/compaction_exec__tests.c
 +++ b/test/compaction_exec__tests.c
 @@ -6,7 +6,11 @@
@@ -523,7 +525,7 @@ index 3fa1a02..7369eca 100644
  /* read one key out of a level, asserting the value and tombstone flag; -1 expects absence */
  static void ce_assert_read(cf_t *cf, int level, const char *key, const char *expect_val)
  {
-@@ -991,6 +1003,427 @@ void test_compaction_move_into_occupied_level_is_skipped(void)
+@@ -1073,6 +1085,427 @@ void test_compaction_move_into_occupied_level_is_skipped(void)
      ce_db_close(&db);
  }
  
@@ -951,8 +953,8 @@ index 3fa1a02..7369eca 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -1014,6 +1447,12 @@ int main(int argc, char **argv)
-                              tests_passed);
+@@ -1098,6 +1531,12 @@ int main(int argc, char **argv)
+     RUN_TEST_HANDLE_BALANCED(test_compaction_wider_than_fd_budget, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_move_relevels_without_rewriting, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_move_into_occupied_level_is_skipped, tests_passed);
 +    RUN_TEST_HANDLE_BALANCED(test_compaction_level_runs_match_per_table_merge, tests_passed);

@@ -34,10 +34,10 @@ index 78f390e..a117ed7 100644
      }
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 0d8dd38..38d1680 100644
+index dfb1d81..06a0c18 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -12141,6 +12141,82 @@ void test_engine_a_failed_flush_keeps_the_log_that_cancels(void)
+@@ -12476,6 +12476,82 @@ void test_engine_a_failed_flush_keeps_the_log_that_cancels(void)
  #endif
  }
  
@@ -120,7 +120,7 @@ index 0d8dd38..38d1680 100644
  /* while no flush can land, commits go on, and what the failed flushes wrote is not left behind, a
   * table of another family included. once one can, the queue drains without a write to wake it */
  void test_engine_a_lasting_flush_failure_is_recovered_from(void)
-@@ -12469,6 +12545,7 @@ int main(int argc, char **argv)
+@@ -12815,6 +12891,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_newer_flush_waits_for_a_failed_older_one, tests_passed);
      RUN_TEST(test_engine_a_failed_flush_keeps_an_abandoned_commit_hidden, tests_passed);
      RUN_TEST(test_engine_a_failed_flush_keeps_the_log_that_cancels, tests_passed);

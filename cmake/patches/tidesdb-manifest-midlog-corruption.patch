@@ -34,7 +34,7 @@ index fff7b3d..d54a8e8 100644
  
  #endif /* __MANIFEST_INTERNAL_H__ */
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index ff75f5d..bd0b80c 100644
+index e89cad8..d837806 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
 @@ -17,56 +17,112 @@
@@ -195,8 +195,8 @@ index ff75f5d..bd0b80c 100644
 +    manifest->torn_tail = 0;
      const int rename_held = !manifest->rename_unsynced || !durable_sync;
      if (!rename_held) manifest->needs_snapshot = 1;
- 
-@@ -375,6 +433,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+     if (!rename_held)
+@@ -380,6 +438,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
      manifest->records_since_snapshot = 0;
      manifest->needs_snapshot = 0;
      manifest->rename_unsynced = 0;
@@ -204,7 +204,7 @@ index ff75f5d..bd0b80c 100644
      manifest->self_healed = 0;
      atomic_init(&manifest->active_ops, 0);
      /* the struct is malloc'd, so every field is set here or holds what the allocator left */
-@@ -468,13 +527,21 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+@@ -473,13 +532,21 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
          return NULL;
      }
  
@@ -229,7 +229,7 @@ index ff75f5d..bd0b80c 100644
      {
          /* mid-file corruption -- self-heal rather than refuse. the sstable files on disk are the
           * ground truth and recovery reloads them, so keep the replayed prefix and rewrite
-@@ -549,6 +616,11 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -554,6 +621,11 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
          return result;
      }
  
@@ -554,10 +554,10 @@ index 21cf630..5c1688c 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index bfb6753..c160408 100644
+index d759513..43ba503 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3588,6 +3588,321 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+@@ -3812,6 +3812,321 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -879,7 +879,7 @@ index bfb6753..c160408 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -8063,6 +8378,10 @@ int main(int argc, char **argv)
+@@ -8403,6 +8718,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_create_cf_refuses_an_id_past_the_key_prefix, tests_passed);
      RUN_TEST(test_engine_open_sweeps_orphaned_sstables, tests_passed);
      RUN_TEST(test_engine_open_keeps_sstables_when_manifest_self_healed, tests_passed);
@@ -891,7 +891,7 @@ index bfb6753..c160408 100644
      RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
      RUN_TEST(test_engine_range_tombstone_lives_as_long_as_a_table_carries_it, tests_passed);
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index f57451c..7fd769a 100644
+index 7b8c06f..9a819ad 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -13,6 +13,7 @@
@@ -902,7 +902,7 @@ index f57451c..7fd769a 100644
  #include <unistd.h>
  #endif
  
-@@ -1100,6 +1101,407 @@ void test_manifest_self_heals_on_corruption(void)
+@@ -1177,6 +1178,407 @@ void test_manifest_self_heals_on_corruption(void)
      remove(test_path);
  }
  
@@ -1310,7 +1310,7 @@ index f57451c..7fd769a 100644
  void test_manifest_cf_registry(void)
  {
      tidesdb_manifest_t *manifest = tidesdb_manifest_open(TEST_MANIFEST_PATH);
-@@ -2211,6 +2613,12 @@ int main(int argc, char **argv)
+@@ -2288,6 +2690,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_manifest_large_uint64_roundtrip, tests_passed);
      RUN_TEST(test_manifest_binary_format_roundtrip, tests_passed);
      RUN_TEST(test_manifest_self_heals_on_corruption, tests_passed);

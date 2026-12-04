@@ -66,12 +66,12 @@ index de4a6a1..1247c74 100644
   * ce_interval_contained
   * whether every sstable reaching into a fragment's range is one this merge is consuming, so no key
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index bbf0198..6e9ea7f 100644
+index 36ebc86..f7028f6 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -745,6 +745,22 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
-         return resolved > 0 ? TDB_SUCCESS : resolved; /* a stale job is a no-op, not a failure */
-     }
+@@ -758,6 +758,22 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+     compaction_job_t run = *job;
+     run.shallowest_input_level = shallowest;
  
 +    if (job->is_move)
 +    {
@@ -119,32 +119,54 @@ index 8c68fe7..4a1c269 100644
   * ce_union_intervals
   * the union of the intervals this merge's inputs carry, for its outputs to carry in their place
 diff --git a/src/compaction/compaction_job.h b/src/compaction/compaction_job.h
-index 99860ee..5a3c35b 100644
+index 9a0c562..f3fb8bd 100644
 --- a/src/compaction/compaction_job.h
 +++ b/src/compaction/compaction_job.h
-@@ -47,6 +47,9 @@ typedef enum
-  * subdividing those too would multiply the two. an unaligned merge is the case this exists for: its
-  * inputs span partitions so the planner could not split it, yet its output still rolls at the same
-  * boundaries, so the ranges between them are independent
+@@ -51,6 +51,9 @@ typedef enum
+  * them, filled by the executor and 0 from the planner. a table above it holds only versions newer
+  * than any the merge reads, since deeper is older, so it cannot hold one a dropped tombstone would
+  * bring back. 0 asks about every level
 + * @param is_move the job re-points its inputs at the target level without reading or rewriting them.
 + * planned only to add a level beneath a full largest level, whose files then become the new largest
 + * level as they are -- they already form one non-overlapping run
   */
  typedef struct
  {
-@@ -60,6 +63,7 @@ typedef struct
-     const size_t *boundary_sizes;
+@@ -65,6 +68,7 @@ typedef struct
      int n_boundaries;
      int may_subdivide;
+     int shallowest_input_level;
 +    int is_move;
  } compaction_job_t;
  
  #endif /* __TIDESDB_COMPACTION_JOB_H__ */
 diff --git a/src/compaction/compaction_planner.c b/src/compaction/compaction_planner.c
-index db7cdf8..dcf5c54 100644
+index d9e93e6..1b3e111 100644
 --- a/src/compaction/compaction_planner.c
 +++ b/src/compaction/compaction_planner.c
-@@ -298,6 +298,32 @@ static int ce_emit_simple(compaction_plan_t *p, const compaction_snapshot_t *sna
+@@ -100,6 +100,21 @@ int compaction_planner_triggered(const compaction_state_t *st,
+     return 0;
+ }
+ 
++/* whether the largest level reaching its capacity is the only reason the plan is due. nothing above
++ * the largest level needs a merge then, so the level is added by moving the largest level's files
++ * down as they are (ce_emit_move) rather than by a merge that rewrites the whole largest level */
++static int ce_only_largest_full(const compaction_state_t *st, const compaction_planner_config_t *cfg,
++                                const uint64_t *caps)
++{
++    const int l = st->num_levels;
++    if (l < 1 || caps[l - 1] == 0 || st->size[l - 1] < caps[l - 1]) return 0;
++    if (cfg->force) return 0;
++    if (cfg->l1_file_count_trigger > 0 && st->file_count[0] >= cfg->l1_file_count_trigger) return 0;
++    for (int i = 1; i < l; i++)
++        if (caps[i - 1] > 0 && st->size[i - 1] >= caps[i - 1]) return 0;
++    return 1;
++}
++
+ /* ===== job generation ===== */
+ 
+ /* how many job slots to grow the plan by at a time */
+@@ -283,6 +298,32 @@ static int ce_emit_simple(compaction_plan_t *p, const compaction_snapshot_t *sna
      return ce_plan_add(p, &job);
  }
  
@@ -177,42 +199,43 @@ index db7cdf8..dcf5c54 100644
  /* the boundary partition a key falls in -- the count of boundaries at or below it */
  static int ce_partition_of_key(const compaction_plan_t *p, const uint8_t *key, size_t key_size)
  {
-@@ -567,16 +593,23 @@ int compaction_planner_plan(const compaction_snapshot_t *snap,
-                  * cost of. without it a family stops deepening, the dividing level collapses onto
-                  * the flush tier, and the tier grows a run per flush with nowhere to drain to. when
-                  * the full largest level is all that triggered the plan it deepens even if a smaller
--                 * level could take the merge, which would leave the trigger standing */
--                if ((target == st.num_levels || (ce_only_largest_full(&st, cfg, caps) &&
--                                                  !ce_density_due(snap, cfg))) &&
-+                 * level could take the merge, which would leave the trigger standing. that case is
-+                 * a move rather than a merge: nothing above the largest level is due, so its files
-+                 * go one level down as they are instead of the whole tree being rewritten */
-+                const int only_largest =
-+                    ce_only_largest_full(&st, cfg, caps) && !ce_density_due(snap, cfg);
-+                if ((target == st.num_levels || only_largest) &&
-                     st.num_levels < LEVEL_SET_MAX_LEVELS &&
-                     caps[st.num_levels - 1] > 0 &&
-                     st.size[st.num_levels - 1] >= caps[st.num_levels - 1])
-                     target = st.num_levels + 1;
--                rc = ce_emit_simple(
--                    p, snap, target,
--                    target == x ? COMPACTION_SPLIT_BOUNDARIES : COMPACTION_SPLIT_NONE, file_max);
-+                if (only_largest && target == st.num_levels + 1)
-+                    rc = ce_emit_move(p, snap, target);
-+                else
-+                    rc = ce_emit_simple(
-+                        p, snap, target,
-+                        target == x ? COMPACTION_SPLIT_BOUNDARIES : COMPACTION_SPLIT_NONE,
-+                        file_max);
-             }
-         }
-     }
+@@ -512,6 +553,14 @@ static int ce_tier_density_due(const compaction_snapshot_t *snap,
+     return 0;
+ }
+ 
++/* whether any table at any level is dense enough in tombstones to be worth merging */
++static int ce_any_dense(const compaction_snapshot_t *snap, const compaction_planner_config_t *cfg)
++{
++    for (int i = 0; i < snap->n_sstables; i++)
++        if (ce_density(&snap->sstables[i], cfg) > 0) return 1;
++    return 0;
++}
++
+ /* whether a table sits between the flush tier and the largest level dense enough in tombstones to
+  * move down. a table at the largest level is left out, since a tombstone it still holds is one its
+  * own merge could not drop -- a reader below the floor or a sibling reaching into its key -- and
+@@ -694,6 +743,15 @@ static int ce_plan_due(compaction_plan_t *p, const compaction_snapshot_t *snap,
+     if (x >= 1 && caps[x - 1] > 0 && st->size[x - 1] >= caps[x - 1])
+         return ce_emit_partitioned(p, snap, x, ce_partitioned_target(st, x, caps), file_max);
+ 
++    /* the full largest level is all that made the plan due: it deepens by moving its files one level
++     * down as they are, whatever a smaller level could take. a merge into a smaller level would
++     * leave the trigger standing, and a merge into the new level rewrites the whole largest level
++     * (6.8 GB of writes for a 60M-key family) for no consolidation. a table dense in tombstones
++     * anywhere wants a merge, so it takes the ordinary plan */
++    if (st->num_levels < LEVEL_SET_MAX_LEVELS && ce_only_largest_full(st, cfg, caps) &&
++        !ce_any_dense(snap, cfg))
++        return ce_emit_move(p, snap, st->num_levels + 1);
++
+     int target = compaction_planner_target_level(st, cfg, caps);
+     /* the tree evolves with the data it holds. when the merge would land in the largest level and
+      * that level is already at its capacity, it lands one level deeper instead, which is Spooky
 diff --git a/test/compaction_exec__tests.c b/test/compaction_exec__tests.c
-index 3717972..3fa1a02 100644
+index 2951e32..17ac653 100644
 --- a/test/compaction_exec__tests.c
 +++ b/test/compaction_exec__tests.c
-@@ -912,6 +912,85 @@ void test_compaction_concurrent_merges_return_every_reference(void)
-     }
+@@ -994,6 +994,85 @@ void test_compaction_wider_than_fd_budget(void)
+     ce_db_close(&db);
  }
  
 +/* a move job re-points its inputs at the target level: no file is written, the ids stay, reads find
@@ -297,28 +320,56 @@ index 3717972..3fa1a02 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -933,6 +1012,8 @@ int main(int argc, char **argv)
-     RUN_TEST_HANDLE_BALANCED(test_compaction_empty_merge_carries_intervals, tests_passed);
+@@ -1017,6 +1096,8 @@ int main(int argc, char **argv)
      RUN_TEST_HANDLE_BALANCED(test_compaction_concurrent_merges_return_every_reference,
                               tests_passed);
+     RUN_TEST_HANDLE_BALANCED(test_compaction_wider_than_fd_budget, tests_passed);
 +    RUN_TEST_HANDLE_BALANCED(test_compaction_move_relevels_without_rewriting, tests_passed);
 +    RUN_TEST_HANDLE_BALANCED(test_compaction_move_into_occupied_level_is_skipped, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/compaction_planner__tests.c b/test/compaction_planner__tests.c
-index 11f883f..4024ba7 100644
+index b6e5206..2da29ee 100644
 --- a/test/compaction_planner__tests.c
 +++ b/test/compaction_planner__tests.c
-@@ -309,7 +309,10 @@ void test_plan_grows_a_level_when_the_largest_is_full_and_a_smaller_level_fits(v
-     ASSERT_EQ(compaction_plan_job_count(plan), 1);
-     const compaction_job_t *j = compaction_plan_job(plan, 0);
-     ASSERT_EQ(j->target_level, 4);
--    ASSERT_EQ(j->n_inputs, 2);
+@@ -291,6 +291,31 @@ void test_plan_grows_a_level_when_the_largest_is_full(void)
+     compaction_plan_free(plan);
+ }
+ 
++/* the largest level over its capacity is a reason to deepen no matter which level the merge would
++ * otherwise target. a merge that fits a smaller level leaves the largest level as it was, so the
++ * trigger fires again on the next pass and the same levels are rewritten forever */
++void test_plan_grows_a_level_when_the_largest_is_full_and_a_smaller_level_fits(void)
++{
++    compaction_planner_config_t c = cfg();
++    c.dividing_level_offset = 0;
++
++    /* caps at base=100, T=10: C3 = 10000, C2 = L3/10. L3 is over its capacity, L2 holds far less
++     * than its cap and L1 is empty, so only the largest level's capacity triggers the plan */
++    const compaction_sstable_info_t ssts[] = {sst(1, 2, 50, "a", "z"), sst(2, 3, 10500, "a", "z")};
++    const compaction_snapshot_t snap = {.sstables = ssts, .n_sstables = 2, .num_levels = 3};
++
++    compaction_plan_t *plan = NULL;
++    ASSERT_EQ(compaction_planner_plan(&snap, &c, &plan), TDB_SUCCESS);
++    ASSERT_EQ(compaction_plan_job_count(plan), 1);
++    const compaction_job_t *j = compaction_plan_job(plan, 0);
++    ASSERT_EQ(j->target_level, 4);
 +    /* nothing above the largest level is due, so its file moves down as it is */
 +    ASSERT_EQ(j->is_move, 1);
 +    ASSERT_EQ(j->n_inputs, 1);
 +    ASSERT_EQ(j->input_ids[0], 2);
-     compaction_plan_free(plan);
- }
- 
++    compaction_plan_free(plan);
++}
++
+ /* when the small levels merge into the dividing level, one job splits its output by the largest
+  * level's boundaries */
+ void test_plan_dividing(void)
+@@ -739,6 +764,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_plan_not_triggered, tests_passed);
+     RUN_TEST(test_plan_grow, tests_passed);
+     RUN_TEST(test_plan_grows_a_level_when_the_largest_is_full, tests_passed);
++    RUN_TEST(test_plan_grows_a_level_when_the_largest_is_full_and_a_smaller_level_fits, tests_passed);
+     RUN_TEST(test_plan_dividing, tests_passed);
+     RUN_TEST(test_plan_output_file_max, tests_passed);
+     RUN_TEST(test_plan_partitioned, tests_passed);

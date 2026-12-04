@@ -1,7 +1,8 @@
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
+index b4bc3dd..187a985 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -130,6 +130,8 @@
+@@ -134,6 +134,8 @@ static void ce_builder_config(const compaction_ctx_t *cx, int level, uint64_t id
      config->encoding_pipeline = cc->encoding_pipeline;
      config->encodings = cx->cf->encodings;
      config->encoding_count = cf_config_encoding_count_for_level(cc, level);
@@ -11,9 +12,10 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
      config->arena_pool = cx->cf->arena_pool;
      config->now = cx->cf->now;
 diff --git a/src/flush/flush.c b/src/flush/flush.c
+index 9e275dc..02466cc 100644
 --- a/src/flush/flush.c
 +++ b/src/flush/flush.c
-@@ -99,6 +99,8 @@
+@@ -99,6 +99,8 @@ static void flush_builder_config(const flush_ctx_t *fx, cf_t *cf, uint64_t id,
      config->encodings = cf->encodings;
      /* a flush writes the flush tier, level 1 */
      config->encoding_count = cf_config_encoding_count_for_level(cc, 1);
@@ -23,9 +25,10 @@ diff --git a/src/flush/flush.c b/src/flush/flush.c
      config->arena_pool = cf->arena_pool;
      config->now = cf->now;
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
+index 02fe7a0..005fcdb 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -550,9 +550,14 @@
+@@ -569,9 +569,14 @@ void sstable_close(sstable_t *sst);
   * @param cf_name owning column family name
   * @param klog_path path the klog block manager was opened at, names the file and enables lazy
   * reopen
@@ -43,7 +46,7 @@ diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
   * @param encodings borrowed registry the pipeline ids resolve against; required when the pipeline
   * is non-empty, since ids mean nothing without it
   * @param node_cache borrowed db-global block cache the produced sstable reads through, or NULL
-@@ -577,6 +582,7 @@
+@@ -596,6 +601,7 @@ typedef struct
      const char *klog_path;
      const uint8_t *encoding_pipeline;
      uint8_t encoding_count;
@@ -52,9 +55,10 @@ diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
      cache_t *node_cache;
      arena_pool_t *arena_pool;
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 5706bf1..55596a9 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
-@@ -142,6 +142,7 @@
+@@ -142,6 +142,7 @@ int sstable_builder_new(sstable_builder_t **out, block_manager_t *klog_bm, vlog_
      if (!out || !klog_bm || !config || !config->cf_name || !config->klog_path)
          return TDB_ERR_INVALID_ARGS;
      if (config->encoding_count > TDB_ENCODING_PIPELINE_MAX) return TDB_ERR_INVALID_ARGS;
@@ -62,7 +66,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
  
      sstable_builder_t *b = calloc(1, sizeof(*b));
      if (!b) return TDB_ERR_MEMORY;
-@@ -155,6 +156,18 @@
+@@ -155,6 +156,18 @@ int sstable_builder_new(sstable_builder_t **out, block_manager_t *klog_bm, vlog_
      if (config->encoding_count > 0 && config->encoding_pipeline)
          memcpy(b->encoding_pipeline, config->encoding_pipeline, config->encoding_count);
  
@@ -81,7 +85,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
      /* a pipeline with no registry to resolve against cannot be applied, and silently storing the
       * nodes verbatim would produce an sstable whose footer claims encodings its bytes do not have
       */
-@@ -168,8 +181,6 @@
+@@ -168,8 +181,6 @@ int sstable_builder_new(sstable_builder_t **out, block_manager_t *klog_bm, vlog_
              return TDB_ERR_INVALID_ARGS;
          }
          b->codec_count = b->encoding_count;
@@ -91,6 +95,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
      b->encodings = config->encodings;
  
 diff --git a/test/compression_start_level__tests.c b/test/compression_start_level__tests.c
+index 593881a..aac6a0f 100644
 --- a/test/compression_start_level__tests.c
 +++ b/test/compression_start_level__tests.c
 @@ -18,6 +18,8 @@
@@ -102,7 +107,7 @@ diff --git a/test/compression_start_level__tests.c b/test/compression_start_leve
  #include "test_utils.h"
  
  static int tests_passed = 0;
-@@ -234,6 +236,197 @@
+@@ -234,6 +236,197 @@ void test_start_level_persists(void)
      (void)remove_directory(CSL_DIR);
  }
  
@@ -300,7 +305,7 @@ diff --git a/test/compression_start_level__tests.c b/test/compression_start_leve
  /* a level the tree cannot have is refused, on create and on a runtime update alike */
  void test_start_level_rejects_out_of_range(void)
  {
-@@ -305,6 +498,8 @@
+@@ -305,6 +498,8 @@ int main(int argc, char **argv)
      RUN_TEST_HANDLE_BALANCED(test_start_level_skips_upper_levels, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_start_level_zero_encodes_every_level, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_start_level_persists, tests_passed);
@@ -310,9 +315,10 @@ diff --git a/test/compression_start_level__tests.c b/test/compression_start_leve
      RUN_TEST(test_start_level_blob_is_compatible, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
 diff --git a/test/wal_flusher__tests.c b/test/wal_flusher__tests.c
+index 08d7501..3591a7b 100644
 --- a/test/wal_flusher__tests.c
 +++ b/test/wal_flusher__tests.c
-@@ -359,7 +359,7 @@
+@@ -359,7 +359,7 @@ static int wf_logs_hold(const char *dir, const char *key)
  }
  
  #define WF_INTERVAL_US 50000u

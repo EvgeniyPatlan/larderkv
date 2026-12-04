@@ -1,4 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8222a18..a73086e 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -192,7 +192,7 @@ set(TIDESDB_SOURCES
@@ -11,9 +12,10 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
  
  # vendored sources are compiled as-is; their diagnostics belong upstream, and letting them into this
 diff --git a/include/db.h b/include/db.h
+index 9398beb..f775b26 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -1654,6 +1654,7 @@ int tidesdb_get_cache_stats(tidesdb_t *db, tidesdb_cache_stats_t *stats);
+@@ -1686,6 +1686,7 @@ int tidesdb_get_cache_stats(tidesdb_t *db, tidesdb_cache_stats_t *stats);
   * @param TDB_STALL_MANIFEST_COMMIT inside a manifest commit, which every flush install, every
   *                                  compaction install and every ddl serialises through, so a
   *                                  database making no progress is often waiting here
@@ -21,7 +23,7 @@ diff --git a/include/db.h b/include/db.h
   * @param TDB_STALL_COUNT the number of reasons, not itself a reason
   */
  typedef enum
-@@ -1663,6 +1664,7 @@ typedef enum
+@@ -1695,6 +1696,7 @@ typedef enum
      TDB_STALL_ROTATE_WORK,
      TDB_STALL_ADMISSION,
      TDB_STALL_MANIFEST_COMMIT,
@@ -30,6 +32,7 @@ diff --git a/include/db.h b/include/db.h
  } tidesdb_stall_reason_t;
  
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+index 4c4f826..80dff5d 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
 @@ -448,6 +448,8 @@ const char *tidesdb_stall_reason_name(const tidesdb_stall_reason_t reason)
@@ -54,6 +57,7 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
  }
  
 diff --git a/src/internal/types.h b/src/internal/types.h
+index 49b1648..fd25c3a 100644
 --- a/src/internal/types.h
 +++ b/src/internal/types.h
 @@ -65,6 +65,9 @@
@@ -76,6 +80,7 @@ diff --git a/src/internal/types.h b/src/internal/types.h
  #endif /* __TIDESDB_INTERNAL_TYPES_H__ */
 diff --git a/src/memtable/commit_gate.c b/src/memtable/commit_gate.c
 new file mode 100644
+index 0000000..896ff78
 --- /dev/null
 +++ b/src/memtable/commit_gate.c
 @@ -0,0 +1,97 @@
@@ -178,6 +183,7 @@ new file mode 100644
 +}
 diff --git a/src/memtable/commit_gate.h b/src/memtable/commit_gate.h
 new file mode 100644
+index 0000000..f004446
 --- /dev/null
 +++ b/src/memtable/commit_gate.h
 @@ -0,0 +1,125 @@
@@ -307,6 +313,7 @@ new file mode 100644
 +
 +#endif /* __TIDESDB_COMMIT_GATE_H__ */
 diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
+index 81f37ae..d65ddf3 100644
 --- a/src/memtable/memtable.c
 +++ b/src/memtable/memtable.c
 @@ -6,6 +6,7 @@
@@ -457,6 +464,7 @@ diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
  }
  
 diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
+index 951dae6..e649555 100644
 --- a/src/memtable/memtable.h
 +++ b/src/memtable/memtable.h
 @@ -13,6 +13,7 @@
@@ -538,9 +546,10 @@ diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
   * tidesdb_l0_wal_bytes_written
   * framed bytes ever handed to the write-ahead log
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
+index da28a34..fb3c27b 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
-@@ -149,6 +149,16 @@ int tidesdb_l0_apply_entries(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *entrie
+@@ -154,6 +154,16 @@ int tidesdb_l0_apply_entries(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *entrie
      return TDB_SUCCESS;
  }
  
@@ -557,7 +566,7 @@ diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
  static void l0_backend_abandon(void *ctx, uint64_t seq)
  {
      tidesdb_l0_txn_ctx_t *actx = (tidesdb_l0_txn_ctx_t *)ctx;
-@@ -222,6 +232,8 @@ void tidesdb_l0_backend(tidesdb_l0_txn_ctx_t *ctx, tdb_txn_backend_t *out)
+@@ -227,6 +237,8 @@ void tidesdb_l0_backend(tidesdb_l0_txn_ctx_t *ctx, tdb_txn_backend_t *out)
      out->wal_append = l0_backend_wal_append;
      out->apply = l0_backend_apply;
      out->abandon = l0_backend_abandon;
@@ -567,9 +576,10 @@ diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
  }
  
 diff --git a/src/txn/txn.h b/src/txn/txn.h
+index 6f63336..3466682 100644
 --- a/src/txn/txn.h
 +++ b/src/txn/txn.h
-@@ -243,6 +243,11 @@ typedef struct
+@@ -258,6 +258,11 @@ typedef struct
   *                entries it left behind are hidden from reads and dropped by the flush rather than
   *                reaching L1; may be NULL for a backend with no such state
   * @param separator the value-log separation policy this backend commits through
@@ -581,7 +591,7 @@ diff --git a/src/txn/txn.h b/src/txn/txn.h
   * @param ctx opaque context passed to every backend call
   */
  typedef struct
-@@ -251,6 +256,8 @@ typedef struct
+@@ -266,6 +271,8 @@ typedef struct
      int (*wal_append)(void *ctx, const uint8_t *batch, size_t size);
      int (*apply)(void *ctx, const tidesdb_wal_entry_t *entries, int count);
      void (*abandon)(void *ctx, uint64_t seq);
@@ -591,6 +601,7 @@ diff --git a/src/txn/txn.h b/src/txn/txn.h
      void *ctx;
  } tdb_txn_backend_t;
 diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
+index 3bbe5c2..959e371 100644
 --- a/src/txn/txn_commit.c
 +++ b/src/txn/txn_commit.c
 @@ -748,6 +748,12 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
@@ -606,7 +617,7 @@ diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
      /* draw the commit sequence and mark it in progress -- invisible until marked committed. the
       * validation follows, since it orders this commit against the claims it meets by that sequence
       */
-@@ -780,6 +786,7 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -788,6 +794,7 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
           * aborted is what lets the watermark pass it */
          txn_release_claims(txn);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -614,7 +625,7 @@ diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
          txn->state = TDB_TXN_ABORTED;
          txn_leave_registry(txn);
          free(entries);
-@@ -828,6 +835,7 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -836,6 +843,7 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
  
          txn_release_claims(txn);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -622,7 +633,7 @@ diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
          txn->state = TDB_TXN_ABORTED;
          txn_leave_registry(txn);
          free(entries);
-@@ -835,6 +843,9 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -843,6 +851,9 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
      }
  
      tidesdb_mvcc_mark(txn->clock, seq, 1);
@@ -633,6 +644,7 @@ diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
      txn->commit_seq = seq;
  
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
+index 4605d6b..bc28813 100644
 --- a/src/txn/txn_internal.h
 +++ b/src/txn/txn_internal.h
 @@ -141,9 +141,10 @@ void txn_release_claims(tdb_txn_t *txn);
@@ -668,6 +680,7 @@ diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
 +
  #endif /* __TIDESDB_TXN_INTERNAL_H__ */
 diff --git a/src/txn/txn_two_phase.c b/src/txn/txn_two_phase.c
+index 4841b12..2a56e5b 100644
 --- a/src/txn/txn_two_phase.c
 +++ b/src/txn/txn_two_phase.c
 @@ -51,6 +51,9 @@ int tdb_txn_prepare(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
@@ -688,9 +701,9 @@ diff --git a/src/txn/txn_two_phase.c b/src/txn/txn_two_phase.c
 +     * and the batch land in one generation above every sequence an older memtable holds */
 +    txn_gate_enter(backend);
      const uint64_t seq = tidesdb_mvcc_draw(txn->clock, &txn->commit);
-     for (int i = 0; i < txn->prepared_count; i++) txn->prepared_entries[i].seq = seq;
- 
-@@ -126,6 +132,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
+     if (seq == 0)
+     {
+@@ -131,6 +137,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
           * it is */
          tidesdb_mvcc_commit_prepared(&txn->commit);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -698,7 +711,7 @@ diff --git a/src/txn/txn_two_phase.c b/src/txn/txn_two_phase.c
          return wr;
      }
  
-@@ -135,6 +142,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
+@@ -140,6 +147,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
  
      txn->commit_seq = seq;
      tidesdb_mvcc_mark(txn->clock, seq, 1);
@@ -708,6 +721,7 @@ diff --git a/src/txn/txn_two_phase.c b/src/txn/txn_two_phase.c
      /* the claims and the intervals go once the batch is visible, and not before: from here the
 diff --git a/test/commit_gate__tests.c b/test/commit_gate__tests.c
 new file mode 100644
+index 0000000..9f20a1c
 --- /dev/null
 +++ b/test/commit_gate__tests.c
 @@ -0,0 +1,512 @@

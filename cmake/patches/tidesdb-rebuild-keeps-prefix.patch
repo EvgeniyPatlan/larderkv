@@ -541,7 +541,7 @@ index 280ebb9..76141f9 100644
                            memory_order_relaxed);
      return TDB_SUCCESS;
 diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
-index 190782c..a712a7c 100644
+index 6bae2af..2b6e433 100644
 --- a/src/sstable/sstable.c
 +++ b/src/sstable/sstable.c
 @@ -115,10 +115,10 @@ static int sstable_read_rc(const int read)
@@ -587,10 +587,10 @@ index 190782c..a712a7c 100644
  
      /* resolve the footer's pipeline once, here. a node read cannot afford a registry walk, and a
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
-index 21ae6cc..f3f7fd6 100644
+index 21c549f..77c17c8 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -155,8 +155,10 @@ typedef struct
+@@ -156,8 +156,10 @@ typedef struct
   * probe for a newer version of a key may skip the table on
   * @param newest_seq the newest sequence the table holds at all, its range tombstones included. it
   * is worked out from the tombstones read back rather than recorded, so a table written by any build
@@ -603,7 +603,7 @@ index 21ae6cc..f3f7fd6 100644
   * @param total_key_bytes cached footer field, summed length of every key
   * @param total_value_bytes cached footer field, summed length of every live value
   * @param klog_logical_bytes cached footer field, the key log's contents before encoding
-@@ -231,6 +233,7 @@ typedef struct
+@@ -232,6 +234,7 @@ typedef struct
      uint64_t tombstone_count;
      uint64_t max_seq;
      uint64_t newest_seq;
@@ -612,10 +612,10 @@ index 21ae6cc..f3f7fd6 100644
      uint32_t range_del_size;
      /* the tombstones this table carries, taken from the build or read back at open, owned here */
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index c160408..253747f 100644
+index 43ba503..5b5e86b 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -23,6 +23,8 @@
+@@ -24,6 +24,8 @@
  #include "test_utils.h"
  
  #ifdef __linux__
@@ -624,7 +624,7 @@ index c160408..253747f 100644
  #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
  #include <unistd.h>
  #endif
-@@ -3653,15 +3655,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
+@@ -3877,15 +3879,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
      ASSERT_TRUE(image->blocks >= ENGINE_TEST_DAMAGE_TABLES + 1);
  }
  
@@ -652,7 +652,7 @@ index c160408..253747f 100644
      ASSERT_TRUE(cf != NULL);
      for (int i = first; i < first + count; i++)
      {
-@@ -3682,6 +3692,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -3906,6 +3916,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
      engine_make_flushed_database(db_path, &image);
      const int damaged[] = {0, 1, image.blocks - 2};
      const size_t payload = BLOCK_MANAGER_BLOCK_HEADER_SIZE;
@@ -661,7 +661,7 @@ index c160408..253747f 100644
  
      int cases = 0, lost = 0;
      for (size_t b = 0; b < sizeof(damaged) / sizeof(damaged[0]); b++)
-@@ -3711,7 +3723,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -3935,7 +3947,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
                  lost++;
                  continue;
              }
@@ -673,7 +673,7 @@ index c160408..253747f 100644
                                  ENGINE_TEST_DAMAGE_TABLES);
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_DAMAGE_TABLES);
          }
-@@ -3751,8 +3766,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -3975,8 +3990,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
  
          for (int open = 0; open < 2; open++)
          {
@@ -684,7 +684,7 @@ index c160408..253747f 100644
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
          }
      }
-@@ -3840,7 +3855,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
+@@ -4064,7 +4079,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
      ASSERT_EQ(engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after)), len);
      ASSERT_EQ(memcmp(before, after, len), 0);
  
@@ -693,7 +693,7 @@ index c160408..253747f 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
  }
-@@ -3899,10 +3914,808 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
+@@ -4123,10 +4138,808 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
  
      (void)remove(klog); /* what the failed open made in its place */
      ASSERT_EQ(rename(aside, klog), 0);
@@ -1025,7 +1025,7 @@ index c160408..253747f 100644
 +        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +        engine_klog_path(path, sizeof(path), ids[i], "");
 +        engine_klog_path(aside, sizeof(aside), ids[i], ".aside");
-+        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX, 0), 0);
 +    }
 +    const int damaged = engine_manifest_blocks();
 +    engine_merge_family(db, cf);
@@ -1043,9 +1043,9 @@ index c160408..253747f 100644
 +    const engine_expect_t expect[] = {
 +        {"a", "new"}, {"b", NULL}, {"c", "late"}, {"ranged", NULL}, {"single", NULL}};
 +    engine_assert_rebuilt(db_path, expect, 5);
-+    (void)remove_directory(ENGINE_TEST_DB_DIR);
-+}
-+
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
 +/* an input a merge replaced and nothing unlinked -- a reader held it when the process was killed --
 + * is adopted at L1, above the merge's output at L2, which holds the newer version of its key. an L1
 + * hit ends a point read, so the output has to be at L1 as well */
@@ -1060,7 +1060,7 @@ index c160408..253747f 100644
 +    char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +    engine_klog_path(path, sizeof(path), ids[0], "");
 +    engine_klog_path(aside, sizeof(aside), ids[0], ".aside");
-+    ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++    ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX, 0), 0);
 +    engine_put_flushed(db, cf, "a", "new");
 +    engine_merge_family(db, cf);
 +    ASSERT_EQ(engine_klog_ids(ids), 1);
@@ -1246,7 +1246,7 @@ index c160408..253747f 100644
 +        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +        engine_klog_path(path, sizeof(path), other, "");
 +        engine_klog_path(aside, sizeof(aside), other, ".aside");
-+        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX, 0), 0);
 +        const int damaged = engine_manifest_blocks();
 +
 +        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
@@ -1267,9 +1267,9 @@ index c160408..253747f 100644
 +            {"a", newest[kind]}, {"A", kind == 2 ? newest[kind] : NULL}, {"B", NULL}};
 +        engine_assert_rebuilt(db_path, expect, 3);
 +    }
-     (void)remove_directory(ENGINE_TEST_DB_DIR);
- }
- 
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
 +#ifdef __linux__
 +/* the file whose next opens fail with EIO, by the end of its path, and how many more do. this
 + * definition takes the library's calls, and the rest go on to the kernel */
@@ -1313,7 +1313,7 @@ index c160408..253747f 100644
 +        char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +        engine_klog_path(path, sizeof(path), ids[0], "");
 +        engine_klog_path(aside, sizeof(aside), ids[0], ".aside");
-+        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++        ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX, 0), 0);
 +        engine_put_flushed(db, cf, "a", "new");
 +        engine_merge_family(db, cf);
 +        ASSERT_EQ(engine_klog_ids(ids), 1);
@@ -1422,7 +1422,7 @@ index c160408..253747f 100644
 +    char path[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +    engine_klog_path(path, sizeof(path), ids[0], "");
 +    engine_klog_path(aside, sizeof(aside), ids[0], ".aside");
-+    ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX), 0);
++    ASSERT_EQ(engine_copy_file(path, aside, UINT64_MAX, 0), 0);
 +    tidesdb_txn_t *t = NULL;
 +    ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
 +    ASSERT_EQ(tidesdb_txn_put(t, cf, (const uint8_t *)"a", 1, (const uint8_t *)"brief", 5,
@@ -1480,7 +1480,7 @@ index c160408..253747f 100644
 +        if (kind == 0)
 +        {
 +            /* cut short */
-+            ASSERT_EQ(engine_copy_file(aside, path, UINT64_MAX), 0);
++            ASSERT_EQ(engine_copy_file(aside, path, UINT64_MAX, 0), 0);
 +            ASSERT_EQ(truncate(path, BLOCK_MANAGER_HEADER_SIZE + 1), 0);
 +        }
 +        else
@@ -1503,7 +1503,7 @@ index c160408..253747f 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -8381,6 +9194,17 @@ int main(int argc, char **argv)
+@@ -8721,6 +9534,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table, tests_passed);
      RUN_TEST(test_engine_commits_after_a_torn_manifest_tail_are_kept, tests_passed);
      RUN_TEST(test_engine_a_bad_manifest_page_unlinks_no_table, tests_passed);

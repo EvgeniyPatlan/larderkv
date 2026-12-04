@@ -1,5 +1,5 @@
 diff --git a/src/manifest/manifest.h b/src/manifest/manifest.h
-index 7bdcce9..9f1fbca 100644
+index 4effeff..fe16436 100644
 --- a/src/manifest/manifest.h
 +++ b/src/manifest/manifest.h
 @@ -144,6 +144,12 @@ typedef struct
@@ -15,36 +15,36 @@ index 7bdcce9..9f1fbca 100644
   * @param self_healed set when open discarded a corrupt or unreadable log. the set it carries is
   * then incomplete or empty, which is why recovery readopts the sstables on disk rather than
   * trusting it
-@@ -175,6 +181,7 @@ typedef struct
+@@ -179,6 +185,7 @@ typedef struct
      size_t pending_len;
      size_t pending_cap;
      int records_since_snapshot;
 +    int needs_snapshot;
      int self_healed;
+     int dir_sync_failed;
      tdb_wprwlock_t lock;
-     _Atomic(int) active_ops;
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 0eecdf2..9c3ac9f 100644
+index cb45ccc..2be3ff5 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
-@@ -262,6 +262,8 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
+@@ -269,6 +269,8 @@ static int manifest_rollover_locked(tidesdb_manifest_t *manifest, const int dura
      }
  
      manifest->records_since_snapshot = 0;
 +    /* the snapshot is the whole set, so whatever a failed commit dropped is in it */
 +    manifest->needs_snapshot = 0;
-     return manifest_pending_reset(manifest);
+     const int reset = manifest_pending_reset(manifest);
+     return manifest->dir_sync_failed ? -1 : reset;
  }
- 
-@@ -362,6 +364,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+@@ -370,6 +372,7 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
      manifest->pending_len = 0;
      manifest->pending_cap = 0;
      manifest->records_since_snapshot = 0;
 +    manifest->needs_snapshot = 0;
      manifest->self_healed = 0;
+     manifest->dir_sync_failed = 0;
      atomic_init(&manifest->active_ops, 0);
-     /* the struct is malloc'd, so every field is set here or holds what the allocator left */
-@@ -482,6 +485,27 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+@@ -491,6 +494,27 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
      return manifest;
  }
  
@@ -72,7 +72,7 @@ index 0eecdf2..9c3ac9f 100644
  /* the commit itself; wrapped below so its several exits are timed in one place rather than each */
  static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
                                   const int durable_sync)
-@@ -498,6 +522,16 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -516,6 +540,16 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
          strncpy(manifest->path, path, MANIFEST_PATH_LEN - 1);
          manifest->path[MANIFEST_PATH_LEN - 1] = '\0';
          result = manifest_rollover_locked(manifest, durable_sync);
@@ -89,7 +89,7 @@ index 0eecdf2..9c3ac9f 100644
          tdb_wprwlock_unlock(&manifest->lock);
          atomic_fetch_sub(&manifest->active_ops, 1);
          return result;
-@@ -509,6 +543,7 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -527,6 +561,7 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
                                     0 /* preallocation disabled */) != 0)
          {
              manifest->bm = NULL;
@@ -97,7 +97,7 @@ index 0eecdf2..9c3ac9f 100644
              tdb_wprwlock_unlock(&manifest->lock);
              atomic_fetch_sub(&manifest->active_ops, 1);
              return -1;
-@@ -554,8 +589,15 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -585,8 +620,15 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
       * fails cleanly on, so there is nothing to report from here */
      (void)manifest_pending_reset(manifest);
  
@@ -115,7 +115,7 @@ index 0eecdf2..9c3ac9f 100644
      if (result == 0)
      {
          int bound = manifest->num_entries * MANIFEST_ROLLOVER_LIVE_MULTIPLE;
-@@ -602,7 +644,16 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
+@@ -633,7 +675,16 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
              manifest->path[0] ? manifest->path : "(unknown)", atomic_load(&manifest->active_ops));
      }
  
@@ -290,7 +290,7 @@ index 46c938a..c3deddd 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 5ad6d93..72eeabe 100644
+index cd1a545..f04245a 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -9,6 +9,11 @@
@@ -305,7 +305,7 @@ index 5ad6d93..72eeabe 100644
  static int tests_passed = 0;
  static int tests_failed = 0;
  
-@@ -1585,6 +1590,291 @@ void test_manifest_cf_id_high_water_survives_snapshot(void)
+@@ -1654,6 +1659,291 @@ void test_manifest_cf_id_high_water_survives_snapshot(void)
      remove(TEST_MANIFEST_PATH);
  }
  
@@ -597,10 +597,10 @@ index 5ad6d93..72eeabe 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -1630,6 +1920,12 @@ int main(int argc, char **argv)
-     RUN_TEST(test_manifest_cf_config_blob, tests_passed);
-     RUN_TEST(test_manifest_cf_id_high_water_survives_drop, tests_passed);
-     RUN_TEST(test_manifest_cf_id_high_water_survives_snapshot, tests_passed);
+@@ -1705,6 +1995,12 @@ int main(int argc, char **argv)
+ #ifndef _WIN32
+     RUN_TEST(test_manifest_unsynced_rename_fails_later_commits, tests_passed);
+ #endif
 +    RUN_TEST(test_manifest_a_failed_commit_keeps_other_jobs_staged_changes, tests_passed);
 +    RUN_TEST(test_manifest_commits_append_again_after_the_recovering_snapshot, tests_passed);
 +    RUN_TEST(test_manifest_close_writes_the_snapshot_a_failed_commit_owes, tests_passed);

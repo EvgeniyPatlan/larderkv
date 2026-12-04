@@ -1,5 +1,5 @@
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index 5616682..b619dad 100644
+index 4ae14c3..ab95a69 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -170,10 +170,9 @@ void engine_unlink_wal(tidesdb_t *db, block_manager_t *wal)
@@ -39,10 +39,10 @@ index 5616682..b619dad 100644
                                .fdm = db->fdm_inited ? &db->fdm : NULL};
      if (vlog_open(db->db_path, &vc, &db->vlog) != VLOG_OK) return TDB_ERR_IO;
 diff --git a/src/engine/engine.h b/src/engine/engine.h
-index e7cc833..ccea533 100644
+index 864d018..9563ade 100644
 --- a/src/engine/engine.h
 +++ b/src/engine/engine.h
-@@ -730,7 +730,8 @@ int engine_is_flushing(tidesdb_t *db);
+@@ -743,7 +743,8 @@ int engine_is_flushing(tidesdb_t *db);
  
  /**
   * engine_sync_wal
@@ -53,10 +53,10 @@ index e7cc833..ccea533 100644
   * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, or TDB_ERR_IO
   */
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index 20f8c78..eb46cbf 100644
+index 4d39b3c..97e7ed8 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -65,9 +65,11 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name);
+@@ -73,9 +73,11 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name);
  
  /**
   * engine_durable_sync_mode
@@ -225,10 +225,10 @@ index 9ac96e4..409b04f 100644
   * tidesdb_l0_apply_reference
   * make one committed write visible whose value was already appended to the shared value log, so
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
-index 9e94d02..afb8470 100644
+index 9d40732..4b24e19 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
-@@ -689,13 +689,19 @@ int sstable_builder_finish(sstable_builder_t *builder, sstable_t **out, uint64_t
+@@ -691,13 +691,19 @@ int sstable_builder_finish(sstable_builder_t *builder, sstable_t **out, uint64_t
      if (rc == TDB_SUCCESS && block_manager_get_size(builder->klog_bm, &klog_size) == 0)
          (void)block_manager_truncate_to(builder->klog_bm, klog_size);
  
@@ -256,7 +256,7 @@ index 9e94d02..afb8470 100644
          block_manager_escalate_fsync(builder->klog_bm) != 0)
          rc = tdb_errno_to_result(block_manager_last_errno(builder->klog_bm));
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index 6c77394..0df59f1 100644
+index a028ab1..539ed74 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -459,6 +459,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
@@ -275,7 +275,7 @@ index 6c77394..0df59f1 100644
      pthread_rwlock_destroy(&v->index_rw);
      for (uint32_t i = 0; i < VLOG_INDEX_SHARDS; i++) free(v->shards[i].buckets);
      free(v);
-@@ -954,21 +956,57 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
+@@ -967,21 +969,57 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
  }
  
@@ -338,10 +338,10 @@ index 6c77394..0df59f1 100644
  {
      if (!v || !out || !out_count) return VLOG_ERR_INVALID;
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
-index 7ed4c95..c8d97f5 100644
+index 165ef7d..b7fd7f5 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
-@@ -466,6 +466,18 @@ void vlog_build_leave(vlog_t *vlog, int token);
+@@ -465,6 +465,18 @@ void vlog_build_leave(vlog_t *vlog, int token);
   */
  int vlog_sync(vlog_t *vlog);
  
@@ -361,7 +361,7 @@ index 7ed4c95..c8d97f5 100644
   * vlog_list_segments
   * snapshots the current segment names and logical lengths, for a caller copying the store. a
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index 6402622..c5206cc 100644
+index db2f799..96c8940 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
 @@ -119,6 +119,9 @@ _Static_assert(VLOG_MAX_CHAINS <= (1u << VLOG_INDEX_CHAIN_BITS), "chain slot fit
@@ -402,10 +402,10 @@ index 6402622..c5206cc 100644
  
      pthread_rwlock_t index_rw;
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index be0a738..90b67fd 100644
+index 9f8c721..70eb1c0 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
-@@ -176,6 +176,7 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -255,6 +255,7 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
       * segment starts from nothing rather than inheriting what its predecessor was holding */
      atomic_store_explicit(&v->segments[slot].live_bytes, 0, memory_order_relaxed);
      atomic_store_explicit(&v->segments[slot].live_count, 0, memory_order_relaxed);
@@ -413,7 +413,7 @@ index be0a738..90b67fd 100644
  
      /* published last and with release ordering, so a thread that observes the slot open also
       * observes the block manager and number stored above it */
-@@ -340,6 +341,13 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+@@ -421,6 +422,13 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
          }
  
          const int64_t offset = block_manager_write_raw(bm, payload, (uint32_t)payload_len);
@@ -428,7 +428,7 @@ index be0a738..90b67fd 100644
          if (offset < 0) return VLOG_ERR_IO;
  
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
-index c65ec51..0c2c6f1 100644
+index 0902e6c..e0e9ce9 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
 @@ -26,6 +26,10 @@
@@ -442,7 +442,7 @@ index c65ec51..0c2c6f1 100644
  /* translate a WAL entry's flags into the skip_list flags the memtable stores */
  static uint8_t l0_adapter_flags(uint8_t wal_flags)
  {
-@@ -329,6 +333,29 @@ static void l0_note_vlog_ref(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *e)
+@@ -334,6 +338,29 @@ static void l0_note_vlog_ref(tidesdb_l0_t *l0, const tidesdb_wal_entry_t *e)
      if (e->flags & TDB_WAL_ENTRY_VLOG_REF) tidesdb_l0_note_vlog_id(l0, e->vlog_id);
  }
  
@@ -472,7 +472,7 @@ index c65ec51..0c2c6f1 100644
  /* fold one two-phase record into the staging map, applying a COMMIT's batch inline. a COMMIT
   * carries the write set at the sequence phase two drew when it decided, so it replays exactly like
   * an ordinary write batch and lands in this generation, in sequence order with everything around
-@@ -390,6 +417,18 @@ static int l0_replay_two_phase(tidesdb_l0_t *l0, tidesdb_wal_cursor_t *wc, uint6
+@@ -395,6 +422,18 @@ static int l0_replay_two_phase(tidesdb_l0_t *l0, tidesdb_wal_cursor_t *wc, uint6
          free(entries);
          return TDB_ERR_CORRUPTION;
      }
@@ -491,7 +491,7 @@ index c65ec51..0c2c6f1 100644
      for (int i = 0; i < count; i++) l0_note_vlog_ref(l0, &entries[i]);
  
      int rc = TDB_SUCCESS;
-@@ -464,6 +503,13 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
+@@ -469,6 +508,13 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
  
      tidesdb_wal_entry_t e;
      int r;
@@ -505,7 +505,7 @@ index c65ec51..0c2c6f1 100644
      while ((r = tidesdb_wal_cursor_next(&wc, &e)) == 1)
      {
          l0_note_vlog_ref(l0, &e);
-@@ -501,6 +547,26 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
+@@ -506,6 +552,26 @@ static int l0_replay_block(tidesdb_l0_t *l0, uint64_t generation, const uint8_t
      return r == 0 ? TDB_SUCCESS : TDB_ERR_CORRUPTION;
  }
  
@@ -532,7 +532,7 @@ index c65ec51..0c2c6f1 100644
  int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t generation,
                            const tidesdb_l0_aborted_set_t *aborted, uint64_t *out_max_seq,
                            tdb_prepare_stage_t *stage, const tidesdb_replay_filter_t *filter,
-@@ -511,11 +577,25 @@ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t
+@@ -516,11 +582,25 @@ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t
      tidesdb_wal_pos_t at = {0};
      uint64_t max_seq = 0;
      int rc;
@@ -676,10 +676,10 @@ index 5ae941b..92ce334 100644
              }
      }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index f67346f..8e8a9f7 100644
+index 52654c8..aa962a4 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4648,6 +4648,120 @@ static int engine_refuses_commit(const int fd)
+@@ -4872,6 +4872,120 @@ static int engine_refuses_commit(const int fd)
      return 1;
  }
  
@@ -800,7 +800,7 @@ index f67346f..8e8a9f7 100644
  /* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
  static _Atomic(int) engine_flip_at_open = 0;
  static off_t engine_flip_offset = 0;
-@@ -4808,6 +4922,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5032,6 +5146,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          if (atomic_load(&engine_kill_torn)) (void)syscall(SYS_pwrite64, fd, buf, count / 2, offset);
          (void)kill(getpid(), SIGKILL);
      }
@@ -808,7 +808,7 @@ index f67346f..8e8a9f7 100644
      struct stat st;
      if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
          (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
-@@ -4823,6 +4938,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5047,6 +5162,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
  
  ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  {
@@ -816,7 +816,7 @@ index f67346f..8e8a9f7 100644
      engine_kill_at_manifest(fd);
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
-@@ -4850,7 +4966,10 @@ int fdatasync(int fd)
+@@ -5074,7 +5190,10 @@ int fdatasync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -827,7 +827,7 @@ index f67346f..8e8a9f7 100644
      if (rc == 0) engine_note_log_sync(fd);
      return rc;
  }
-@@ -8934,6 +9053,7 @@ int fsync(int fd)
+@@ -9158,6 +9277,7 @@ int fsync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -835,7 +835,7 @@ index f67346f..8e8a9f7 100644
      struct stat st;
      if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
      {
-@@ -8945,7 +9065,10 @@ int fsync(int fd)
+@@ -9169,7 +9289,10 @@ int fsync(int fd)
          errno = EIO;
          return -1;
      }
@@ -847,7 +847,7 @@ index f67346f..8e8a9f7 100644
  }
  
  #define ENGINE_TEST_HEAL_TABLES 3
-@@ -13220,10 +13343,16 @@ void test_engine_stats_say_that_flushes_fail(void)
+@@ -13555,10 +13678,16 @@ void test_engine_stats_say_that_flushes_fail(void)
  /* a descriptor budget smaller than the value-log segments an open keeps */
  #define ENGINE_TEST_IDS_SMALL_BUDGET 8
  
@@ -865,7 +865,7 @@ index f67346f..8e8a9f7 100644
      cfg.vlog_segment_size = ENGINE_TEST_VLOG_SEGMENT_SIZE;
      cfg.value_separation_threshold = ENGINE_TEST_IDS_BYTES / 2;
      return cfg;
-@@ -13257,7 +13386,8 @@ static void engine_ids_flush(tidesdb_t *db)
+@@ -13592,7 +13721,8 @@ static void engine_ids_flush(tidesdb_t *db)
      ASSERT_TRUE(engine_wait_queued(db, 0));
  }
  
@@ -875,7 +875,7 @@ index f67346f..8e8a9f7 100644
  static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
  {
      static char want[ENGINE_TEST_IDS_BYTES + 1];
-@@ -13274,7 +13404,7 @@ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const ch
+@@ -13609,7 +13739,7 @@ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const ch
          const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
          tidesdb_txn_rollback(t);
          tidesdb_txn_free(t);
@@ -884,7 +884,7 @@ index f67346f..8e8a9f7 100644
          if (rc != TDB_SUCCESS)
          {
              failed++;
-@@ -13437,14 +13567,17 @@ void test_engine_a_cut_value_log_hands_out_no_id_again(void)
+@@ -13772,14 +13902,17 @@ void test_engine_a_cut_value_log_hands_out_no_id_again(void)
  
  /* the same with the values named by a log alone: a process that ended without a close. and once
   * more with every value cut and an open that only flushed the log before the one that writes: the
@@ -905,7 +905,7 @@ index f67346f..8e8a9f7 100644
          (void)remove_directory(ENGINE_TEST_DB_DIR);
          tidesdb_config_t cfg = engine_ids_config(db_path);
          fflush(NULL);
-@@ -13472,61 +13605,77 @@ void test_engine_a_replayed_log_hands_out_no_id_again(void)
+@@ -13807,61 +13940,77 @@ void test_engine_a_replayed_log_hands_out_no_id_again(void)
          }
          engine_ids_write_and_read(db_path, flushed_first ? ENGINE_TEST_IDS_KEYS : 1);
      }
@@ -1022,7 +1022,7 @@ index f67346f..8e8a9f7 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
  }
-@@ -14384,6 +14533,359 @@ void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
+@@ -14719,6 +14868,359 @@ void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
  }
  #endif
  
@@ -1382,7 +1382,7 @@ index f67346f..8e8a9f7 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -14601,6 +15103,10 @@ int main(int argc, char **argv)
+@@ -14947,6 +15449,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_power_loss_before_a_flush_commit_heals_nothing, tests_passed);
      RUN_TEST(test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit, tests_passed);
  #endif

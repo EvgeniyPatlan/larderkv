@@ -1,33 +1,5 @@
---- a/src/base/arena.h
-+++ b/src/base/arena.h
-@@ -65,6 +65,27 @@
- arena_t *arena_create_concurrent(arena_pool_t *pool);
- 
- /**
-+ * arena_create_exact
-+ * open an arena over one block of exactly the bytes its consumer has already sized, rounded up to
-+ * the arena alignment and allocated together with the arena itself, so the arena costs one malloc
-+ * and reserves what it will hold rather than a whole pooled chunk. it is meant for a consumer that
-+ * knows its total before the first allocation -- a decoded btree node held by the block cache,
-+ * which charges the reserved figure. an allocation that does not fit what is left is still served,
-+ * from a dedicated block, and counted by arena_exact_overflows, since it means the sizing was wrong
-+ * @param bytes the bytes the consumer's allocations need, alignment padding included
-+ * @return the arena, or NULL on allocation failure
-+ */
-+arena_t *arena_create_exact(size_t bytes);
-+
-+/**
-+ * arena_exact_overflows
-+ * how many allocations, process-wide, an exact arena has served from a dedicated block because
-+ * they did not fit the block it was sized with
-+ * @return the count since the process started
-+ */
-+int64_t arena_exact_overflows(void);
-+
-+/**
-  * arena_alloc
-  * bump-allocate aligned bytes from the arena, pulling a new chunk when the current one is
-  * exhausted; an allocation larger than the pool chunk size gets a dedicated block. safe to call
+diff --git a/src/base/arena.c b/src/base/arena.c
+index fb30b80..dc3d960 100644
 --- a/src/base/arena.c
 +++ b/src/base/arena.c
 @@ -10,6 +10,7 @@
@@ -38,7 +10,7 @@
  
  /* default usable bytes per recycled chunk */
  #define ARENA_DEFAULT_CHUNK_SIZE (64 * 1024)
-@@ -109,8 +110,14 @@
+@@ -109,8 +110,14 @@ struct arena
       * rounds a request up to a whole chunk, so a consumer that must honour a memory budget -- the
       * block cache being the one that must -- has to charge this rather than total_used */
      size_t total_reserved;
@@ -53,7 +25,7 @@
  /* a thread's stable slot index, claimed once from a global counter; arena-independent, so it never
   * caches an arena pointer and needs no aba generation guard */
  static _Thread_local int t_arena_slot = -1;
-@@ -203,20 +210,43 @@
+@@ -203,20 +210,43 @@ static void arena_pool_give(arena_pool_t *pool, const unsigned shard, arena_chun
      free(c);
  }
  
@@ -99,7 +71,7 @@
  }
  
  /* push a chunk onto the concurrent arena's shared list; push-only during allocation (the list is
-@@ -349,6 +379,38 @@
+@@ -349,6 +379,38 @@ arena_t *arena_create(arena_pool_t *pool)
      return arena;
  }
  
@@ -138,7 +110,7 @@
  arena_t *arena_create_concurrent(arena_pool_t *pool)
  {
      arena_t *arena = arena_create(pool);
-@@ -379,20 +441,25 @@
+@@ -379,20 +441,25 @@ void *arena_alloc(arena_t *arena, const size_t size, size_t align)
  
      if (arena->mt) return arena_alloc_concurrent(arena, size, align);
  
@@ -175,41 +147,43 @@
      if (arena->current)
      {
          void *const p = arena_chunk_bump(arena->current, size, align);
---- a/src/base/encoding/compress.h
-+++ b/src/base/encoding/compress.h
-@@ -67,6 +67,29 @@
- uint8_t *decompress_data(const uint8_t *data, size_t data_size, size_t *decompressed_size,
-                          tidesdb_compression_algorithm_t type);
+diff --git a/src/base/arena.h b/src/base/arena.h
+index d47826b..fd88e1b 100644
+--- a/src/base/arena.h
++++ b/src/base/arena.h
+@@ -64,6 +64,27 @@ arena_t *arena_create(arena_pool_t *pool);
+  */
+ arena_t *arena_create_concurrent(arena_pool_t *pool);
  
-+/* decompress_data_into's results */
-+#define DECOMPRESS_INTO_OK    0
-+#define DECOMPRESS_INTO_ERR   (-1)
-+#define DECOMPRESS_INTO_SHORT (-2)
++/**
++ * arena_create_exact
++ * open an arena over one block of exactly the bytes its consumer has already sized, rounded up to
++ * the arena alignment and allocated together with the arena itself, so the arena costs one malloc
++ * and reserves what it will hold rather than a whole pooled chunk. it is meant for a consumer that
++ * knows its total before the first allocation -- a decoded btree node held by the block cache,
++ * which charges the reserved figure. an allocation that does not fit what is left is still served,
++ * from a dedicated block, and counted by arena_exact_overflows, since it means the sizing was wrong
++ * @param bytes the bytes the consumer's allocations need, alignment padding included
++ * @return the arena, or NULL on allocation failure
++ */
++arena_t *arena_create_exact(size_t bytes);
 +
 +/**
-+ * decompress_data_into
-+ * decompress into a buffer the caller holds rather than a fresh allocation, under the same prefix
-+ * checks as decompress_data
-+ * @param data the data to decompress
-+ * @param data_size the size of the data
-+ * @param dst where the output goes
-+ * @param dst_cap bytes dst holds
-+ * @param decompressed_size out -- the output length on success; must not be NULL
-+ * @param type the compression algorithm the data was compressed with
-+ * @return DECOMPRESS_INTO_OK, DECOMPRESS_INTO_SHORT when the size prefix, already held to the
-+ *         backend's expansion bound, claims more than dst_cap (nothing is written and
-+ *         *decompressed_size receives the claim), or DECOMPRESS_INTO_ERR on bad args, an
-+ * unsupported type or bytes that do not decode
++ * arena_exact_overflows
++ * how many allocations, process-wide, an exact arena has served from a dedicated block because
++ * they did not fit the block it was sized with
++ * @return the count since the process started
 + */
-+int decompress_data_into(const uint8_t *data, size_t data_size, uint8_t *dst, size_t dst_cap,
-+                         size_t *decompressed_size, tidesdb_compression_algorithm_t type);
++int64_t arena_exact_overflows(void);
 +
- /* tidesdb_compression_available is part of the public surface and is declared in db.h, which this
-  * header includes above -- a caller rejects an unsupported algorithm up front rather than failing
-  * at compress or flush time. declaring it here as well is a redundant declaration the build treats
+ /**
+  * arena_alloc
+  * bump-allocate aligned bytes from the arena, pulling a new chunk when the current one is
+diff --git a/src/base/encoding/compress.c b/src/base/encoding/compress.c
+index 9e85541..9e521e6 100644
 --- a/src/base/encoding/compress.c
 +++ b/src/base/encoding/compress.c
-@@ -46,6 +46,13 @@
+@@ -46,6 +46,13 @@ _Static_assert(TDB_COMPRESS_LZ4_FAST == 4, "compression_algorithm wire drift: LZ
  #define COMPRESS_LZ4_MAX_EXPANSION    255
  #define COMPRESS_SNAPPY_MAX_EXPANSION 64
  
@@ -223,7 +197,7 @@
  /* LZ4 acceleration factors. 1 is the library's default, and the fast variant steps one level up,
   * trading compression ratio for throughput */
  #define COMPRESS_LZ4_ACCEL_DEFAULT 1
-@@ -203,116 +210,186 @@
+@@ -203,116 +210,186 @@ uint8_t *compress_data(const uint8_t *data, const size_t data_size, size_t *comp
  
  /* ===== per-backend decompression ===== */
  
@@ -383,12 +357,12 @@
 +    return (ZSTD_isError(zstd_result) || zstd_result != claimed) ? -1 : 0;
 +}
 +#endif
- 
++
 +/* a backend's body and the expansion bound its prefix is held to, or a NULL body when the type is
 + * not a codec this build has */
 +typedef int (*decompress_body_fn)(const uint8_t *data, size_t data_size, uint8_t *dst,
 +                                  size_t claimed);
-+
+ 
 +static decompress_body_fn decompress_backend(const tidesdb_compression_algorithm_t type,
 +                                             uint64_t *max_expansion)
 +{
@@ -474,40 +448,45 @@
 +    *decompressed_size = claimed;
 +    return DECOMPRESS_INTO_OK;
 +}
---- a/src/base/encoding/encoding.h
-+++ b/src/base/encoding/encoding.h
-@@ -199,6 +199,28 @@
-                                    size_t *dst_size);
+diff --git a/src/base/encoding/compress.h b/src/base/encoding/compress.h
+index d043c52..da444cd 100644
+--- a/src/base/encoding/compress.h
++++ b/src/base/encoding/compress.h
+@@ -67,6 +67,29 @@ uint8_t *compress_data(const uint8_t *data, size_t data_size, size_t *compressed
+ uint8_t *decompress_data(const uint8_t *data, size_t data_size, size_t *decompressed_size,
+                          tidesdb_compression_algorithm_t type);
  
- /**
-+ * tidesdb_encoding_stages_decode_into
-+ * invert a resolved chain into a buffer the caller holds, for a reader that reuses one buffer
-+ * rather than taking an allocation per block. a single built-in stage decodes straight into dst; a
-+ * user encoding or a longer chain runs its allocating transforms and copies the result in
-+ * @param stages the resolved stages in write order
-+ * @param count how many stages, 0 copies src verbatim
-+ * @param src input bytes, borrowed
-+ * @param src_size length of src in bytes
-+ * @param dst where the output goes
-+ * @param dst_cap bytes dst holds
-+ * @param dst_size out -- the output length on success
-+ * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS on a bad argument or when the output does not fit
-+ *         dst_cap (dst is then left unspecified, and *dst_size receives the bytes the output needs
-+ *         -- for a built-in codec, its size prefix after the codec's own expansion bound -- or 0 on
-+ *         a bad argument), TDB_ERR_CORRUPTION when a built-in stage's bytes
-+ * do not decode, or a transform's own error code
-+ */
-+int tidesdb_encoding_stages_decode_into(const tidesdb_encoding_stage_t *stages, int count,
-+                                        const uint8_t *src, size_t src_size, uint8_t *dst,
-+                                        size_t dst_cap, size_t *dst_size);
++/* decompress_data_into's results */
++#define DECOMPRESS_INTO_OK    0
++#define DECOMPRESS_INTO_ERR   (-1)
++#define DECOMPRESS_INTO_SHORT (-2)
 +
 +/**
-  * tidesdb_encoding_pipeline_encode
-  * run src through the pipeline ids in encode order (left-to-right), producing a freshly allocated
-  * dst; a count of zero is a passthrough that returns an owned copy of src
++ * decompress_data_into
++ * decompress into a buffer the caller holds rather than a fresh allocation, under the same prefix
++ * checks as decompress_data
++ * @param data the data to decompress
++ * @param data_size the size of the data
++ * @param dst where the output goes
++ * @param dst_cap bytes dst holds
++ * @param decompressed_size out -- the output length on success; must not be NULL
++ * @param type the compression algorithm the data was compressed with
++ * @return DECOMPRESS_INTO_OK, DECOMPRESS_INTO_SHORT when the size prefix, already held to the
++ *         backend's expansion bound, claims more than dst_cap (nothing is written and
++ *         *decompressed_size receives the claim), or DECOMPRESS_INTO_ERR on bad args, an
++ * unsupported type or bytes that do not decode
++ */
++int decompress_data_into(const uint8_t *data, size_t data_size, uint8_t *dst, size_t dst_cap,
++                         size_t *decompressed_size, tidesdb_compression_algorithm_t type);
++
+ /* tidesdb_compression_available is part of the public surface and is declared in db.h, which this
+  * header includes above -- a caller rejects an unsupported algorithm up front rather than failing
+  * at compress or flush time. declaring it here as well is a redundant declaration the build treats
+diff --git a/src/base/encoding/encoding.c b/src/base/encoding/encoding.c
+index ef37a34..69620c0 100644
 --- a/src/base/encoding/encoding.c
 +++ b/src/base/encoding/encoding.c
-@@ -292,6 +292,69 @@
+@@ -292,6 +292,69 @@ int tidesdb_encoding_stages_decode(const tidesdb_encoding_stage_t *stages, const
      return encoding_run_stages(stages, count, 0, src, src_size, dst, dst_size);
  }
  
@@ -577,9 +556,61 @@
  /* resolve the pipeline and run it; the by-id entry points exist for callers that hold ids rather
   * than resolved stages, and pay one registry walk per call to get there */
  static int encoding_run(const tidesdb_encoding_registry_t *reg, const uint8_t *ids, int count,
+diff --git a/src/base/encoding/encoding.h b/src/base/encoding/encoding.h
+index d5dea0b..561ce52 100644
+--- a/src/base/encoding/encoding.h
++++ b/src/base/encoding/encoding.h
+@@ -198,6 +198,28 @@ int tidesdb_encoding_stages_decode(const tidesdb_encoding_stage_t *stages, int c
+                                    const uint8_t *src, size_t src_size, uint8_t **dst,
+                                    size_t *dst_size);
+ 
++/**
++ * tidesdb_encoding_stages_decode_into
++ * invert a resolved chain into a buffer the caller holds, for a reader that reuses one buffer
++ * rather than taking an allocation per block. a single built-in stage decodes straight into dst; a
++ * user encoding or a longer chain runs its allocating transforms and copies the result in
++ * @param stages the resolved stages in write order
++ * @param count how many stages, 0 copies src verbatim
++ * @param src input bytes, borrowed
++ * @param src_size length of src in bytes
++ * @param dst where the output goes
++ * @param dst_cap bytes dst holds
++ * @param dst_size out -- the output length on success
++ * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS on a bad argument or when the output does not fit
++ *         dst_cap (dst is then left unspecified, and *dst_size receives the bytes the output needs
++ *         -- for a built-in codec, its size prefix after the codec's own expansion bound -- or 0 on
++ *         a bad argument), TDB_ERR_CORRUPTION when a built-in stage's bytes
++ * do not decode, or a transform's own error code
++ */
++int tidesdb_encoding_stages_decode_into(const tidesdb_encoding_stage_t *stages, int count,
++                                        const uint8_t *src, size_t src_size, uint8_t *dst,
++                                        size_t dst_cap, size_t *dst_size);
++
+ /**
+  * tidesdb_encoding_pipeline_encode
+  * run src through the pipeline ids in encode order (left-to-right), producing a freshly allocated
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 88afa0d..497a5c1 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -38,7 +38,11 @@ _Static_assert(MANIFEST_CF_NAME_MAX == TDB_MAX_CF_NAME_LEN,
+ #define ENGINE_ARENA_CHUNK_SIZE (1u << 20)  /* 1 MiB chunks */
+ #define ENGINE_ARENA_MAX_CACHED (16u << 20) /* retain up to 16 MiB of freed chunks */
+ 
+-/* the pool a decoded btree node carves its arena from. a node's decode needs about twice the node
++/* the pool a decoded btree node used to carve its arena from. a decoded node is now built in one
++ * arena sized exactly to what it keeps (arena_create_exact), so the block cache charges about the
++ * node rather than a chunk twice its size and the pool sits idle; it stays because the families,
++ * flush and compaction still thread it through to the btree config. the history below is why it
++ * was sized the way it is. a node's decode needs about twice the node
+  * size, and a cached node holds its chunk for as long as it stays cached -- so the chunk is sized
+  * to one node's decode rather than to the memtable's much larger unit. drawing from the memtable
+  * pool instead would park a megabyte per cached node to use a fraction of it, and the block cache
+diff --git a/src/sstable/btree/btree.h b/src/sstable/btree/btree.h
+index 0a1899d..fc1cd76 100644
 --- a/src/sstable/btree/btree.h
 +++ b/src/sstable/btree/btree.h
-@@ -87,8 +87,8 @@
+@@ -87,8 +87,8 @@ struct btree_entry_t
   * @param prev_offset offset of previous sibling (leaf nodes, for backward scan)
   * @param next_offset offset of next sibling (leaf nodes, for forward scan)
   * @param block_offset this node's offset in the file
@@ -590,7 +621,7 @@
   */
  struct btree_node_t
  {
-@@ -113,8 +113,9 @@
+@@ -113,8 +113,9 @@ struct btree_node_t
   * node in order on write and in reverse on read; the btree knows nothing about which algorithms
   * these are. NULL, or a count of zero, stores nodes verbatim
   * @param codec_count how many stages codec holds
@@ -602,7 +633,7 @@
   */
  typedef struct
  {
-@@ -545,8 +546,8 @@
+@@ -545,8 +546,8 @@ void btree_node_free(btree_node_t *node);
   * @param node output pointer to node
   * @param codec resolved encoding stages to undo, in reverse; NULL or a zero count reads verbatim
   * @param codec_count how many stages codec holds
@@ -613,9 +644,11 @@
   * @param node_size_hint the tree's target node size, so the whole node arrives in the first pread;
   * 0 leaves the block manager to its default guess and risks a second syscall on a node larger than
   * it
+diff --git a/src/sstable/btree/btree_internal.h b/src/sstable/btree/btree_internal.h
+index fd665c6..a736e3c 100644
 --- a/src/sstable/btree/btree_internal.h
 +++ b/src/sstable/btree/btree_internal.h
-@@ -363,7 +363,8 @@
+@@ -363,7 +363,8 @@ int btree_node_read_cached(btree_t *tree, const int64_t offset, btree_node_t **n
   * @param data the encoded node bytes, untrusted
   * @param data_size length of data
   * @param node out -- the decoded node on success, owning arena
@@ -625,6 +658,8 @@
   * @return 0 on success, -1 when the bytes do not decode
   */
  int btree_node_deserialize_direct(const uint8_t *data, size_t data_size, btree_node_t **node,
+diff --git a/src/sstable/btree/btree_node.c b/src/sstable/btree/btree_node.c
+index bb4ab21..8498125 100644
 --- a/src/sstable/btree/btree_node.c
 +++ b/src/sstable/btree/btree_node.c
 @@ -35,6 +35,36 @@
@@ -929,12 +964,13 @@
      const size_t lens_sz = ne * sizeof(size_t);
 -    uint8_t *temp_buf = arena_alloc(arena, offsets_sz + lens_sz + lens_sz, 0);
 -    if (!temp_buf) return -1;
-+    uint8_t *buf = btree_tls_buf_get(&tls->scratch, ne * per_entry);
-+    if (!buf) return -1;
- 
+-
 -    scratch->key_offsets = (uint16_t *)(void *)temp_buf;
 -    scratch->prefix_lens = (size_t *)(void *)(temp_buf + offsets_sz);
 -    scratch->suffix_lens = (size_t *)(void *)(temp_buf + offsets_sz + lens_sz);
++    uint8_t *buf = btree_tls_buf_get(&tls->scratch, ne * per_entry);
++    if (!buf) return -1;
++
 +    /* through void *: the buffer is malloc'd, so maximally aligned, and each array starts a whole
 +     * number of entries or size_ts into it */
 +    memset(scratch, 0, sizeof(*scratch));
@@ -968,7 +1004,7 @@
      size_t off = *offp;
  
      /* the indirection table is stored little-endian, bounded by the entry-count check already made
-@@ -151,6 +328,7 @@
+@@ -151,6 +328,7 @@ static int btree_leaf_decode_entries(btree_node_t *n, const uint8_t *data, const
      uint64_t base_seq;
      BT_VARINT(base_seq);
  
@@ -976,7 +1012,7 @@
      for (uint32_t i = 0; i < ne; i++)
      {
          uint64_t prefix_len, suffix_len, value_size, vlog_offset;
-@@ -170,17 +348,16 @@
+@@ -170,67 +348,162 @@ static int btree_leaf_decode_entries(btree_node_t *n, const uint8_t *data, const
           * either, since the prefix is copied from it during reconstruction */
          const uint64_t key_size = prefix_len + suffix_len;
          if (key_size > UINT32_MAX || value_size > UINT32_MAX) return -1;
@@ -1001,10 +1037,10 @@
      }
  
      *offp = off;
-@@ -188,49 +365,145 @@
+     return 0;
  }
  
- /**
++/**
 + * btree_leaf_size_sections
 + * total the keys section, the rebuilt keys and the inline values from the decoded entries, bounding
 + * each against the node before anything is sized by it
@@ -1118,7 +1154,7 @@
 +    return 0;
 +}
 +
-+/**
+ /**
   * btree_leaf_rebuild_keys
   * rebuild every key from its shared prefix and its stored suffix, leaving the offset past the keys
   * section
@@ -1147,8 +1183,7 @@
 -     * would only reject after the memory was asked for */
 -    size_t total_suffix_bytes = 0;
 -    for (uint32_t i = 0; i < ne; i++)
-+    if (scratch->total_key_bytes == 0)
-     {
+-    {
 -        total_suffix_bytes += scratch->suffix_lens[i];
 -        if (off > data_size || total_suffix_bytes > data_size - off) return -1;
 -    }
@@ -1159,7 +1194,8 @@
 -     */
 -    size_t total_key_bytes = 0;
 -    for (uint32_t i = 0; i < ne; i++)
--    {
++    if (scratch->total_key_bytes == 0)
+     {
 -        const size_t padded = btree_align_up(n->entries[i].key_size);
 -        if (total_key_bytes > SIZE_MAX - padded) return -1;
 -        total_key_bytes += padded;
@@ -1175,7 +1211,7 @@
      if (!key_buf) return -1;
  
      const size_t keys_start = off;
-@@ -265,91 +538,116 @@
+@@ -265,91 +538,116 @@ static int btree_leaf_rebuild_keys(btree_node_t *n, const uint8_t *data, const s
   * @param n the node being built, with its keys rebuilt
   * @param data the encoded node bytes, untrusted
   * @param data_size length of data
@@ -1206,8 +1242,10 @@
          {
 -            total_inline_bytes += n->entries[i].value_size;
 -            if (total_inline_bytes > data_size) return -1; /* cap + overflow guard */
--        }
--    }
++            n->values[i] = val_buf + val_off;
++            val_off += n->entries[i].value_size;
+         }
+     }
 -
 -    if (total_inline_bytes > 0)
 -    {
@@ -1224,10 +1262,8 @@
 -                n->values[i] = val_buf + val_off;
 -                val_off += n->entries[i].value_size;
 -            }
-+            n->values[i] = val_buf + val_off;
-+            val_off += n->entries[i].value_size;
-         }
-     }
+-        }
+-    }
 -
 -    *offp = off + total_inline_bytes;
      return 0;
@@ -1340,7 +1376,7 @@
  
      /* each child contributes at least a one-byte delta varint and each separator at least a
       * one-byte size varint, so a count that exceeds the bytes left is corrupt. rejecting it
-@@ -357,27 +655,19 @@
+@@ -357,27 +655,19 @@ static int btree_decode_internal(btree_node_t *n, const uint8_t *data, const siz
       * zero-length child array that the descent would still index */
      if (off > data_size || (size_t)num_keys >= data_size - off) return -1;
  
@@ -1376,7 +1412,7 @@
      off += 8;
  
      /* decode delta-encoded child offsets */
-@@ -391,7 +681,7 @@
+@@ -391,7 +681,7 @@ static int btree_decode_internal(btree_node_t *n, const uint8_t *data, const siz
           * so the wrap is defined; an offset that ends up nonsensical fails when the child is
           * read, which is the transient path the descent already handles */
          const int64_t child = (int64_t)((uint64_t)prev_offset + (uint64_t)delta);
@@ -1385,7 +1421,7 @@
          prev_offset = child;
      }
  
-@@ -401,19 +691,18 @@
+@@ -401,19 +691,18 @@ static int btree_decode_internal(btree_node_t *n, const uint8_t *data, const siz
          uint64_t key_size;
          BT_VARINT(key_size);
          if (key_size > UINT32_MAX) return -1;
@@ -1409,7 +1445,7 @@
      }
  
      /* separator keys are stored verbatim, so every one of those bytes has to be present in what
-@@ -422,21 +711,76 @@
+@@ -422,21 +711,76 @@ static int btree_decode_internal(btree_node_t *n, const uint8_t *data, const siz
       * only catch after the memory was already asked for */
      if (off > data_size || raw_ikey_bytes > data_size - off) return -1;
  
@@ -1498,7 +1534,7 @@
      return 0;
  }
  
-@@ -446,42 +790,45 @@
+@@ -446,42 +790,45 @@ static int btree_decode_internal(btree_node_t *n, const uint8_t *data, const siz
  
  /**
   * btree_node_deserialize_arena
@@ -1559,10 +1595,11 @@
      if (rc != 0) return rc;
  
      *node = n;
-@@ -547,22 +894,70 @@
+@@ -546,23 +893,71 @@ static void btree_node_cache_reclaim(void *payload, void *ctx)
+     btree_node_free((btree_node_t *)payload);
  }
  
- /**
++/**
 + * btree_node_decode_into_tls
 + * decode a single-stage node into the thread's plain buffer without letting the block header alone
 + * size it. original_size comes from the node's own plaintext header, and the node format puts no
@@ -1605,7 +1642,7 @@
 +    return rc;
 +}
 +
-+/**
+ /**
   * btree_node_decode_block
   * run a stored node's bytes back through the encoding chain that wrote them, restoring the leaf
 - * links the encoder lifted out into the plaintext header
@@ -1633,7 +1670,7 @@
  {
      const uint32_t original_size = decode_uint32_le_compat(block_data);
      const int64_t header_prev_offset =
-@@ -574,8 +969,20 @@
+@@ -574,8 +969,20 @@ static int btree_node_decode_block(const uint8_t *block_data, const uint32_t blo
  
      uint8_t *plain = NULL;
      size_t plain_size = 0;
@@ -1656,7 +1693,7 @@
      {
          TDB_DEBUG_LOG(TDB_LOG_ERROR, "node decode failed at offset %lld, %d stages, %zu bytes",
                        (long long)offset, codec_count, encoded_size);
-@@ -587,7 +994,8 @@
+@@ -587,7 +994,8 @@ static int btree_node_decode_block(const uint8_t *block_data, const uint32_t blo
           * different pipeline than the one recorded, not that the stored bytes are damaged */
          TDB_DEBUG_LOG(TDB_LOG_ERROR, "node decode length mismatch at offset %lld, got %zu want %u",
                        (long long)offset, plain_size, original_size);
@@ -1666,7 +1703,7 @@
          return -1;
      }
  
-@@ -619,6 +1027,9 @@
+@@ -619,6 +1027,9 @@ int btree_node_read_with_codec(block_manager_t *bm, const int64_t offset, btree_
                                 const tidesdb_encoding_stage_t *codec, const int codec_count,
                                 arena_pool_t *pool, const uint32_t node_size_hint)
  {
@@ -1676,7 +1713,7 @@
      if (!bm || offset < 0 || !node) return -1;
  
      /* borrow the verified block rather than take an owned copy -- deserialization copies what it
-@@ -632,36 +1043,27 @@
+@@ -632,36 +1043,27 @@ int btree_node_read_with_codec(block_manager_t *bm, const int64_t offset, btree_
  
      const uint8_t *data = block_data_ptr;
      size_t data_size = block_size;
@@ -1696,8 +1733,9 @@
 +                                            tls, &plain, &data_size, &owned) != 0)
              return -1;
 -        data = decompressed;
--    }
--
++        data = plain;
+     }
+ 
 -    /* one arena per node rather than the N+7 separate allocations the deserialized form would
 -     * otherwise take, so btree_node_free releases the whole node by destroying it */
 -    arena_t *arena = arena_create(pool);
@@ -1705,9 +1743,8 @@
 -    {
 -        free(decompressed);
 -        return -1;
-+        data = plain;
-     }
- 
+-    }
+-
 -    const int result = btree_node_deserialize_arena(data, data_size, node, arena);
 -    if (result == 0)
 -    {
@@ -1727,7 +1764,7 @@
      return result;
  }
  
-@@ -705,9 +1107,10 @@
+@@ -705,9 +1107,10 @@ int btree_node_read_cached(btree_t *tree, const int64_t offset, btree_node_t **n
                                     (uint32_t)tree->config.target_node_size) != 0)
          return -1;
  
@@ -1741,21 +1778,9 @@
      const size_t cost =
          sizeof(btree_node_t) + (fresh->arena ? arena_bytes_reserved(fresh->arena) : 0);
      (void)cache_put(tree->node_cache, tree->cache_key_prefix, (uint64_t)offset, fresh, 0, cost,
---- a/src/engine/engine.c
-+++ b/src/engine/engine.c
-@@ -38,7 +38,11 @@
- #define ENGINE_ARENA_CHUNK_SIZE (1u << 20)  /* 1 MiB chunks */
- #define ENGINE_ARENA_MAX_CACHED (16u << 20) /* retain up to 16 MiB of freed chunks */
- 
--/* the pool a decoded btree node carves its arena from. a node's decode needs about twice the node
-+/* the pool a decoded btree node used to carve its arena from. a decoded node is now built in one
-+ * arena sized exactly to what it keeps (arena_create_exact), so the block cache charges about the
-+ * node rather than a chunk twice its size and the pool sits idle; it stays because the families,
-+ * flush and compaction still thread it through to the btree config. the history below is why it
-+ * was sized the way it is. a node's decode needs about twice the node
-  * size, and a cached node holds its chunk for as long as it stays cached -- so the chunk is sized
-  * to one node's decode rather than to the memtable's much larger unit. drawing from the memtable
-  * pool instead would park a megabyte per cached node to use a fraction of it, and the block cache
+diff --git a/test/btree_node_arena__tests.c b/test/btree_node_arena__tests.c
+new file mode 100644
+index 0000000..1c92c8b
 --- /dev/null
 +++ b/test/btree_node_arena__tests.c
 @@ -0,0 +1,841 @@

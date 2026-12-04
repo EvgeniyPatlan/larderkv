@@ -1,7 +1,8 @@
 diff --git a/src/base/encoding/compress.c b/src/base/encoding/compress.c
+index 9e521e6..9bb892e 100644
 --- a/src/base/encoding/compress.c
 +++ b/src/base/encoding/compress.c
-@@ -148,6 +148,41 @@
+@@ -148,6 +148,41 @@ static uint8_t *compress_lz4(const uint8_t *data, const size_t data_size, size_t
  #endif
  
  #ifdef TIDESDB_HAVE_ZSTD
@@ -43,7 +44,7 @@ diff --git a/src/base/encoding/compress.c b/src/base/encoding/compress.c
  static uint8_t *compress_zstd(const uint8_t *data, const size_t data_size, size_t *compressed_size)
  {
      *compressed_size = ZSTD_compressBound(data_size);
-@@ -156,8 +191,14 @@
+@@ -156,8 +191,14 @@ static uint8_t *compress_zstd(const uint8_t *data, const size_t data_size, size_
  
      encode_uint64_le_compat(out, data_size);
  
@@ -61,9 +62,10 @@ diff --git a/src/base/encoding/compress.c b/src/base/encoding/compress.c
      {
          free(out);
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 55596a9..04b7d79 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
-@@ -334,13 +334,17 @@
+@@ -335,13 +335,17 @@ int sstable_builder_add_reference(sstable_builder_t *builder, const uint8_t *key
       * write are the cost of reclaiming it, paid inside a merge that was already running */
      if (vlog_should_respill(builder->vlog, vlog_id))
      {
@@ -88,9 +90,10 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
          /* unreadable, so carry the reference on as before. a merge is the wrong place to decide a
           * value is gone, and dropping it here would turn a read failure into data loss */
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index 9599d2f..f3b8d64 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
-@@ -469,30 +469,22 @@
+@@ -470,30 +470,22 @@ static int vlog_frame_payload(const vlog_t *v, uint64_t id, const uint8_t *value
      return VLOG_OK;
  }
  
@@ -128,7 +131,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
      if (rc == VLOG_OK)
      {
          *out_id = id;
-@@ -502,6 +494,23 @@
+@@ -503,6 +495,23 @@ int vlog_write(vlog_t *v, const uint8_t *value, size_t value_len, const uint8_t
      return rc;
  }
  
@@ -152,7 +155,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  /**
   * vlog_decode_value
   * turns a verified block payload into the caller's value buffer
-@@ -613,6 +622,82 @@
+@@ -627,6 +636,82 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
      return vlog_decode_value(v, payload, payload_len, value_len, out_value, out_len);
  }
  
@@ -198,7 +201,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
 +                                                        : VLOG_BLK_HDR_SIZE + value_len);
 +    uint32_t payload_len = 0;
 +    const uint8_t *src = block_manager_borrow_block_data_at_offset(
-+        vlog_segment_ensure_open(v, slot), offset, hint, &payload_len);
++        vlog_segment_ensure_open(v, slot), offset, hint, &payload_len, NULL);
 +    vlog_segment_release(v, slot);
 +    if (!src) return VLOG_ERR_IO;
 +    if (payload_len < VLOG_BLK_HDR_SIZE || decode_uint64_le_compat(src) != id)
@@ -236,12 +239,14 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  {
      if (!v) return VLOG_ERR_INVALID;
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index 670cad3..bcd07a9 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
-@@ -307,6 +307,23 @@
+@@ -305,6 +305,23 @@ int vlog_mark_drainable(vlog_t *vlog);
+  */
  int vlog_should_respill(vlog_t *vlog, vlog_id_t id);
  
- /**
++/**
 + * vlog_respill
 + * write a value afresh under a new id, as a compaction does for one that sits in a draining
 + * segment. when the value was stored through the chain asked for, its stored block is copied as it
@@ -258,14 +263,14 @@ diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
 +int vlog_respill(vlog_t *vlog, vlog_id_t id, const uint8_t *ids, int id_count,
 +                 vlog_id_t *out_id, uint64_t *out_disk_bytes);
 +
-+/**
+ /**
   * vlog_evict_idle_segments
   * gives back the descriptors of sealed segments nothing is reading, leaving the segments usable --
-  * the next read of one reopens its file. a store can hold thousands of segments, so without this
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index f0fe44f..56db761 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
-@@ -305,6 +305,47 @@
+@@ -407,6 +407,47 @@ void test_mixed_codecs_in_one_store(void)
      vlog_close(v);
  }
  
@@ -313,10 +318,10 @@ diff --git a/test/vlog__tests.c b/test/vlog__tests.c
  void test_compression_compressible(void)
  {
      fresh_dir();
-@@ -1461,6 +1502,7 @@
-     RUN_TEST(test_concurrent_ids_are_unique, tests_passed);
-     RUN_TEST(test_concurrent_reads_writes_and_reclaim, tests_passed);
-     RUN_TEST(test_reclaim_never_retires_a_segment_a_roll_is_publishing, tests_passed);
+@@ -1759,6 +1800,7 @@ int main(int argc, char **argv)
+ #ifdef __linux__
+     RUN_TEST(test_vlog_failed_write_rolls_to_a_fresh_segment, tests_passed);
+ #endif
 +    RUN_TEST(test_respill_copies_a_block_under_its_own_chain, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;

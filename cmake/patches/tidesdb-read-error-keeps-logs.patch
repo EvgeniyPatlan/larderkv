@@ -90,7 +90,7 @@ index b02c27d..280ebb9 100644
              tidesdb_wal_cursor_t wc;
              tidesdb_wal_entry_t e;
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
-index 26fb24f..e1d9fb8 100644
+index f77407a..f871a5c 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -549,6 +549,33 @@ int block_manager_cursor_skip_corrupt(block_manager_cursor_t *cursor);
@@ -128,10 +128,10 @@ index 26fb24f..e1d9fb8 100644
   * block_manager_truncate
   * truncates a block manager to 0 removing all blocks
 diff --git a/src/io/block_manager_cursor.c b/src/io/block_manager_cursor.c
-index 5447ff1..d623d87 100644
+index fc4f57f..1ef6550 100644
 --- a/src/io/block_manager_cursor.c
 +++ b/src/io/block_manager_cursor.c
-@@ -264,21 +264,69 @@ static block_manager_block_t *block_manager_read_block_at_offset(block_manager_t
+@@ -304,21 +304,69 @@ static block_manager_block_t *block_manager_read_block_at_offset(block_manager_t
      return block;
  }
  
@@ -212,7 +212,7 @@ index 5447ff1..d623d87 100644
  
      unsigned char magic[BLOCK_MANAGER_FOOTER_MAGIC_SIZE];
      encode_uint32_le_compat(magic, BLOCK_MANAGER_FOOTER_MAGIC);
-@@ -297,13 +345,15 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+@@ -337,13 +385,15 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
       * every candidate is validated by re-reading the framed block, so a magic-shaped byte run in a
       * value cannot fool the resync, and a zero region holds no magic and resolves to end of data.
       */
@@ -230,7 +230,7 @@ index 5447ff1..d623d87 100644
          if (got < (ssize_t)BLOCK_MANAGER_FOOTER_MAGIC_SIZE) break;
  
          for (ssize_t i = 0; i + (ssize_t)BLOCK_MANAGER_FOOTER_MAGIC_SIZE <= got; i++)
-@@ -314,10 +364,14 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+@@ -354,10 +404,14 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
              const uint64_t abs_magic = pos + (uint64_t)i;
              if (abs_magic < BLOCK_MANAGER_SIZE_FIELD_SIZE) continue;
  
@@ -248,7 +248,7 @@ index 5447ff1..d623d87 100644
              if (fsize == 0) continue;
  
              const uint64_t frame =
-@@ -325,28 +379,60 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
+@@ -365,28 +419,60 @@ int block_manager_cursor_resync_past_hole(block_manager_cursor_t *cursor)
              const uint64_t magic_end = abs_magic + BLOCK_MANAGER_FOOTER_MAGIC_SIZE;
              if (magic_end < frame) continue;
              const uint64_t block_start = magic_end - frame;
@@ -260,7 +260,7 @@ index 5447ff1..d623d87 100644
 +            /* validate the whole frame by re-reading it -- the checksum is the gate that rejects a
 +             * false-positive magic */
              uint32_t validated_size = 0;
--            if (bm_read_block_tls(cursor->bm->fd, block_start, extent, 0, &validated_size) &&
+-            if (bm_read_block_tls(cursor->bm->fd, block_start, extent, 0, &validated_size, NULL) &&
 -                validated_size == fsize)
 -            {
 -                cursor->current_pos = block_start;
@@ -322,18 +322,10 @@ index 5447ff1..d623d87 100644
  {
      if (!cursor) return NULL;
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index e8d54df..15d583e 100644
+index 681b7db..9a768d6 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
-@@ -8,6 +8,7 @@
-  */
- #include "sstable/vlog.h"
- 
-+#include <errno.h>
- #include <stdio.h>
- #include <stdlib.h>
- #include <string.h>
-@@ -230,10 +231,40 @@ static int vlog_index_put(vlog_t *v, uint64_t id, uint32_t segment, uint64_t off
+@@ -231,10 +231,40 @@ static int vlog_index_put(vlog_t *v, uint64_t id, uint32_t segment, uint64_t off
      return VLOG_OK;
  }
  
@@ -375,7 +367,7 @@ index e8d54df..15d583e 100644
   * @param v vlog handle
   * @param slot the segment's table slot
   * @param out_max_id raised to the highest id seen
-@@ -245,20 +276,29 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
+@@ -246,20 +276,29 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
      block_manager_t *bm = vlog_segment_ensure_open(v, slot);
      if (!bm || block_manager_get_size(bm, &fsize) != 0) return VLOG_ERR_IO;
  
@@ -415,7 +407,7 @@ index e8d54df..15d583e 100644
          if (block->size >= VLOG_BLK_HDR_SIZE)
          {
              const uint64_t id = decode_uint64_le_compat(block->data);
-@@ -282,19 +322,58 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
+@@ -283,19 +322,58 @@ static int vlog_recover_segment(vlog_t *v, uint32_t slot, uint64_t *out_max_id)
          }
          block_manager_block_free(block);
          if (rc != VLOG_OK) break;
@@ -477,7 +469,7 @@ index e8d54df..15d583e 100644
      uint64_t *numbers = calloc(VLOG_MAX_SEGMENTS, sizeof(*numbers));
      if (!numbers) return VLOG_ERR_MEMORY;
  
-@@ -307,6 +386,12 @@ static int vlog_adopt_segments(vlog_t *v)
+@@ -308,6 +386,12 @@ static int vlog_adopt_segments(vlog_t *v)
          uint32_t slot = 0;
          rc = vlog_segment_open(v, numbers[i], &slot);
          if (rc == VLOG_OK) rc = vlog_recover_segment(v, slot, &max_id);
@@ -490,7 +482,7 @@ index e8d54df..15d583e 100644
      }
      free(numbers);
  
-@@ -347,8 +432,16 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+@@ -348,8 +432,16 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
          return VLOG_ERR_MEMORY;
      }
  
@@ -509,7 +501,7 @@ index e8d54df..15d583e 100644
      {
          /* appends land in a fresh segment rather than extending the newest recovered one, so a
           * segment sealed before a restart stays immutable across it and reclaim never has to
-@@ -357,6 +450,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+@@ -358,6 +450,7 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
          rc = vlog_segment_open(v, atomic_load(&v->next_number), &slot);
          if (rc == VLOG_OK) atomic_store(&v->active_slot, slot);
      }
@@ -518,7 +510,7 @@ index e8d54df..15d583e 100644
      {
          vlog_close(v);
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index dab0e97..be0a738 100644
+index 22af24b..9f8c721 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
 @@ -6,6 +6,7 @@
@@ -529,17 +521,50 @@ index dab0e97..be0a738 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -85,21 +86,39 @@ int vlog_segment_scan_dir(const char *dir, uint64_t *numbers, size_t max, size_t
+@@ -81,9 +82,9 @@ static void vlog_segment_sort(uint64_t *numbers, size_t count)
+ 
+ /* a cursor finding no readable blocks can mean a torn tail. only the exact size and a valid
+  * block-manager header prove that the file never held a value. */
+-static int vlog_segment_remove_empty(const char *path, int *removed)
++static int vlog_segment_holds_nothing(const char *path, int *empty)
+ {
+-    *removed = 0;
++    *empty = 0;
+     struct STAT_STRUCT st;
+     if (STAT_FUNC(path, &st) != 0) return VLOG_ERR_IO;
+     if (st.st_size != BLOCK_MANAGER_HEADER_SIZE) return VLOG_OK;
+@@ -94,30 +95,51 @@ static int vlog_segment_remove_empty(const char *path, int *removed)
+     const int sized = block_manager_get_size(bm, &size);
+     const int closed = block_manager_close(bm);
+     if (sized != 0 || closed != 0) return VLOG_ERR_IO;
+-    if (size != BLOCK_MANAGER_HEADER_SIZE) return VLOG_OK;
+-    if (remove(path) != 0) return VLOG_ERR_IO;
+-    *removed = 1;
++    *empty = size == BLOCK_MANAGER_HEADER_SIZE;
+     return VLOG_OK;
+ }
+ 
++/* remove a segment that holds nothing, by number */
++static int vlog_segment_remove_number(const vlog_t *v, const uint64_t number)
++{
++    char path[VLOG_PATH_MAX];
++    if (vlog_segment_path(v, number, path, sizeof(path)) != VLOG_OK) return VLOG_ERR_INVALID;
++    return remove(path) == 0 ? VLOG_OK : VLOG_ERR_IO;
++}
++
+ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_count)
+ {
+     if (!v || !numbers || !out_count) return VLOG_ERR_INVALID;
      *out_count = 0;
  
-     DIR *d = opendir(dir);
--    if (!d) return VLOG_OK; /* no directory yet is a fresh store, not a failure */
+     DIR *d = opendir(v->dir);
+-    if (!d) return errno == ENOENT ? VLOG_OK : VLOG_ERR_IO;
 +    /* no directory yet is a fresh store, not a failure. one that would not open is not that: taken
 +     * for it, the numbers and ids of the segments in it would be handed out again */
 +    if (!d)
 +    {
 +        if (errno == ENOENT) return VLOG_OK;
-+        TDB_DEBUG_LOG(TDB_LOG_ERROR, "%s could not be listed for segments: %s", dir,
++        TDB_DEBUG_LOG(TDB_LOG_ERROR, "%s could not be listed for segments: %s", v->dir,
 +                      strerror(errno));
 +        return VLOG_ERR_IO;
 +    }
@@ -547,36 +572,74 @@ index dab0e97..be0a738 100644
      size_t count = 0;
      int rc = VLOG_OK;
      struct dirent *ent;
--    while ((ent = readdir(d)) != NULL)
-+    while (rc == VLOG_OK)
++    uint64_t kept = 0, newest_used = 0;
++    int have_kept = 0, have_newest_used = 0;
+     for (;;)
      {
-+        errno = 0;
-+        ent = readdir(d);
-+        if (!ent)
-+        {
+         errno = 0;
+         ent = readdir(d);
+         if (!ent)
+         {
+-            if (errno != 0) rc = VLOG_ERR_IO;
 +            if (errno != 0)
 +            {
-+                TDB_DEBUG_LOG(TDB_LOG_ERROR, "%s could not be listed for segments: %s", dir,
++                TDB_DEBUG_LOG(TDB_LOG_ERROR, "%s could not be listed for segments: %s", v->dir,
 +                              strerror(errno));
 +                rc = VLOG_ERR_IO;
 +            }
-+            break;
-+        }
+             break;
+         }
          uint64_t number = 0;
-         if (!vlog_segment_parse_name(ent->d_name, &number)) continue;
-         if (count >= max)
--        {
-             rc = VLOG_ERR_FULL;
--            break;
--        }
--        numbers[count++] = number;
-+        else
-+            numbers[count++] = number;
-     }
-     closedir(d);
+@@ -137,10 +159,27 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
+             rc = VLOG_ERR_INVALID;
+             break;
+         }
+-        int removed = 0;
+-        rc = vlog_segment_remove_empty(path, &removed);
++        int empty = 0;
++        rc = vlog_segment_holds_nothing(path, &empty);
+         if (rc != VLOG_OK) break;
+-        if (removed) continue;
++        if (empty)
++        {
++            /* the newest segment holding nothing is kept for the open to append to, so an open
++             * that writes no value changes no file (a refused open leaves the directory as it
++             * was); every other one goes */
++            if (have_kept && number < kept)
++            {
++                rc = vlog_segment_remove_number(v, number);
++                if (rc != VLOG_OK) break;
++                continue;
++            }
++            if (have_kept && (rc = vlog_segment_remove_number(v, kept)) != VLOG_OK) break;
++            kept = number;
++            have_kept = 1;
++            continue;
++        }
++        if (!have_newest_used || number > newest_used) newest_used = number;
++        have_newest_used = 1;
  
+         /* apply the slot limit after removing empty files, including in older stores */
+         if (count >= max)
+@@ -151,6 +190,16 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
+         numbers[count++] = number;
+     }
+     if (closedir(d) != 0 && rc == VLOG_OK) rc = VLOG_ERR_IO;
++    /* an empty segment older than one holding values is not one an open would append to */
++    if (rc == VLOG_OK && have_kept)
++    {
++        if (have_newest_used && newest_used > kept)
++            rc = vlog_segment_remove_number(v, kept);
++        else if (count >= max)
++            rc = VLOG_ERR_FULL;
++        else
++            numbers[count++] = kept;
++    }
+ 
+     if (rc != VLOG_OK) return rc;
+     vlog_segment_sort(numbers, count);
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
-index fe11fda..93966a3 100644
+index fb3c27b..3262e1e 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
 @@ -13,6 +13,7 @@
@@ -587,7 +650,7 @@ index fe11fda..93966a3 100644
  #include <stdlib.h>
  
  #include "base/errors.h" /* TDB_SUCCESS, TDB_ERR_BUSY */
-@@ -273,22 +274,42 @@ void tidesdb_l0_aborted_set_free(tidesdb_l0_aborted_set_t *set)
+@@ -278,22 +279,42 @@ void tidesdb_l0_aborted_set_free(tidesdb_l0_aborted_set_t *set)
      set->capacity = 0;
  }
  
@@ -635,7 +698,7 @@ index fe11fda..93966a3 100644
      }
      return rc;
  }
-@@ -470,17 +491,16 @@ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t
+@@ -475,17 +496,16 @@ int tidesdb_l0_replay_wal(tidesdb_l0_t *l0, block_manager_t *wal, const uint64_t
  {
      if (!l0 || !wal) return TDB_ERR_INVALID_ARGS;
  
@@ -1289,7 +1352,7 @@ index 5b75eac..25315f3 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
-index dde90ac..54a7b0b 100644
+index cc23655..291674a 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
 @@ -7,6 +7,9 @@
@@ -1301,8 +1364,82 @@ index dde90ac..54a7b0b 100644
 +#endif
  #include "../src/base/errors.h"
  #include "../src/io/block_manager.h"
- #include "../src/sstable/vlog.h"
-@@ -855,6 +858,203 @@ void test_recover_torn_tail_ignored(void)
+ #include "../src/io/block_manager_fault.h"
+@@ -922,19 +925,20 @@ void test_recover_prunes_header_only_segments_before_adoption(void)
+     make_header_only_segment(7, empty_a, sizeof(empty_a));
+     make_header_only_segment(17, empty_b, sizeof(empty_b));
+ 
+-    /* the fresh successor must be numbered past both removed files */
++    /* the older empty file is removed and the newest one, which holds nothing, takes the appends
++     * (LarderKV: an open that writes no value changes no file) */
+     v = open_store(TDB_COMPRESS_NONE, 0);
+     ASSERT_EQ((int)segment_count(v), 2);
+-    ASSERT_EQ(active_segment_number(v), 18);
++    ASSERT_EQ(active_segment_number(v), 17);
+     ASSERT_TRUE(access(empty_a, F_OK) != 0);
+-    ASSERT_TRUE(access(empty_b, F_OK) != 0);
++    ASSERT_TRUE(access(empty_b, F_OK) == 0);
+     assert_reads(v, saved, value, V_MEDIUM);
+     vlog_close(v);
+ 
+-    /* another idle reopen still leaves only the data segment and its fresh successor */
++    /* another idle reopen still leaves only the data segment and the same empty one */
+     v = open_store(TDB_COMPRESS_NONE, 0);
+     ASSERT_EQ((int)segment_count(v), 2);
+-    ASSERT_EQ(active_segment_number(v), 19);
++    ASSERT_EQ(active_segment_number(v), 17);
+     assert_reads(v, saved, value, V_MEDIUM);
+     free(value);
+     vlog_close(v);
+@@ -949,10 +953,20 @@ void test_recover_cleanup_survives_a_torn_fresh_successor(void)
+     const vlog_id_t saved = put(v, value, V_MEDIUM);
+     vlog_close(v);
+ 
++    /* the data segment is renumbered past the empty file: LarderKV's open appends to the newest
++     * segment when it holds nothing, so only an empty file older than a segment with values is
++     * removed, and only then is a successor made */
++    char data_name[VLOG_SEGMENT_NAME_MAX], data_from[512], data_to[512];
++    ASSERT_EQ(vlog_segment_name(0, data_name, sizeof(data_name)), VLOG_OK);
++    ASSERT_TRUE(snprintf(data_from, sizeof(data_from), "%s%s%s", VDIR, PATH_SEPARATOR, data_name) > 0);
++    ASSERT_EQ(vlog_segment_name(9, data_name, sizeof(data_name)), VLOG_OK);
++    ASSERT_TRUE(snprintf(data_to, sizeof(data_to), "%s%s%s", VDIR, PATH_SEPARATOR, data_name) > 0);
++    ASSERT_EQ(rename(data_from, data_to), 0);
++
+     char empty[512], torn_successor[512];
+     make_header_only_segment(7, empty, sizeof(empty));
+     char name[VLOG_SEGMENT_NAME_MAX];
+-    ASSERT_EQ(vlog_segment_name(8, name, sizeof(name)), VLOG_OK);
++    ASSERT_EQ(vlog_segment_name(10, name, sizeof(name)), VLOG_OK);
+     ASSERT_TRUE(
+         snprintf(torn_successor, sizeof(torn_successor), "%s%s%s", VDIR, PATH_SEPARATOR, name) > 0);
+ 
+@@ -969,9 +983,12 @@ void test_recover_cleanup_survives_a_torn_fresh_successor(void)
+     ASSERT_EQ(STAT_FUNC(torn_successor, &torn_stat), 0);
+     ASSERT_TRUE(torn_stat.st_size < BLOCK_MANAGER_HEADER_SIZE);
+ 
++    /* the torn successor gets its header and, holding nothing, takes the appends (LarderKV) */
+     v = open_store(TDB_COMPRESS_NONE, 0);
+     assert_reads(v, saved, value, V_MEDIUM);
+-    ASSERT_TRUE(active_segment_number(v) > 8);
++    ASSERT_EQ(active_segment_number(v), 10);
++    const vlog_id_t later = put(v, value, V_MEDIUM);
++    assert_reads(v, later, value, V_MEDIUM);
+     free(value);
+     vlog_close(v);
+ }
+@@ -1034,9 +1051,10 @@ void test_recover_prunes_more_than_segment_cap_header_only_files_under_low_fd_li
+     for (uint64_t i = 0; i <= VLOG_MAX_SEGMENTS; i++)
+         make_header_only_segment(i, path, sizeof(path));
+ 
++    /* every empty file but the newest goes; the newest takes the appends (LarderKV) */
+     vlog_t *v = open_store(TDB_COMPRESS_NONE, 0);
+     ASSERT_EQ((int)segment_count(v), 1);
+-    ASSERT_EQ(active_segment_number(v), VLOG_MAX_SEGMENTS + 1);
++    ASSERT_EQ(active_segment_number(v), VLOG_MAX_SEGMENTS);
+     vlog_close(v);
+ 
+     ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved_limit), 0);
+@@ -1090,6 +1108,204 @@ void test_recover_torn_tail_ignored(void)
      vlog_close(v);
  }
  
@@ -1392,8 +1529,9 @@ index dde90ac..54a7b0b 100644
 +
 +#define BARE_ROUNDS 60
 +
-+/* an open that separates no value leaves no segment behind for the next to add to, and one that
-+ * does gets a segment of its own. no id comes twice, whichever of the two came before */
++/* an open that separates no value leaves no segment behind for the next to add to (the next open
++ * removes a segment holding only its header, 0457453), and one that does gets a segment of its own.
++ * no id comes twice, whichever of the two came before */
 +void test_opens_do_not_gather_unused_segments(void)
 +{
 +    fresh_dir();
@@ -1506,9 +1644,9 @@ index dde90ac..54a7b0b 100644
  void test_read_detects_corruption(void)
  {
      fresh_dir();
-@@ -1551,6 +1751,10 @@ int main(int argc, char **argv)
-     RUN_TEST(test_recover_after_reclaim, tests_passed);
-     RUN_TEST(test_recover_appends_to_a_fresh_segment, tests_passed);
+@@ -1843,6 +2059,10 @@ int main(int argc, char **argv)
+              tests_passed);
+ #endif
      RUN_TEST(test_recover_torn_tail_ignored, tests_passed);
 +    RUN_TEST(test_recover_goes_on_past_a_hole_and_a_torn_frame, tests_passed);
 +    RUN_TEST(test_opens_do_not_gather_unused_segments, tests_passed);

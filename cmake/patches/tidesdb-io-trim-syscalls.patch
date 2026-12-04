@@ -1,4 +1,5 @@
 diff --git a/src/base/bg_pool.c b/src/base/bg_pool.c
+index e16a027..d17dbe4 100644
 --- a/src/base/bg_pool.c
 +++ b/src/base/bg_pool.c
 @@ -57,6 +57,8 @@ typedef struct
@@ -20,9 +21,10 @@ diff --git a/src/base/bg_pool.c b/src/base/bg_pool.c
  #endif
  
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
+index 0391cc3..84eb9e7 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -135,6 +135,15 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
+@@ -139,6 +139,15 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
      config->fdm = cx->cf->fdm;
  }
  
@@ -38,7 +40,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
  /* open a fresh klog and builder as the sink's current output under a newly allocated id */
  static int ce_sink_open(ce_sink_t *s)
  {
-@@ -154,9 +163,12 @@ static int ce_sink_open(ce_sink_t *s)
+@@ -158,9 +167,12 @@ static int ce_sink_open(ce_sink_t *s)
       * until it installs, and the builder's closing fsync covers the whole file, so a barrier per
       * block would only slow the merge down. the builder config below still carries the real sync
       * mode, which is what drives that closing barrier */
@@ -54,7 +56,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
          return TDB_ERR_IO;
  
      sstable_builder_config_t config;
-@@ -803,6 +815,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -812,6 +824,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].job = job;
          tasks[i].runs = runs;
          tasks[i].sink.cx = cx;
@@ -62,7 +64,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
          tasks[i].rc = TDB_SUCCESS;
          ce_range_bounds(&tasks[i], job, lo, hi);
          lo = hi;
-@@ -889,6 +902,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -902,6 +915,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      ce_sink_t sink;
      memset(&sink, 0, sizeof(sink));
      sink.cx = cx;
@@ -71,6 +73,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
      range_tombstone_set_t *carried = NULL;
      /* built before anything is written, so a failure to gather what the inputs carry stops the
 diff --git a/src/compaction/compaction_internal.h b/src/compaction/compaction_internal.h
+index dff37a2..01ae82e 100644
 --- a/src/compaction/compaction_internal.h
 +++ b/src/compaction/compaction_internal.h
 @@ -37,6 +37,9 @@ typedef struct
@@ -84,6 +87,7 @@ diff --git a/src/compaction/compaction_internal.h b/src/compaction/compaction_in
  } ce_sink_t;
  
 diff --git a/src/flush/flush.c b/src/flush/flush.c
+index bcbadf1..f5ec6e9 100644
 --- a/src/flush/flush.c
 +++ b/src/flush/flush.c
 @@ -623,9 +623,8 @@ int flush_build(const flush_ctx_t *fx, tidesdb_memtable_t *immutable, flush_job_
@@ -99,6 +103,7 @@ diff --git a/src/flush/flush.c b/src/flush/flush.c
      const int cap = fx->n_cfs > 0 ? fx->n_cfs : 1;
      flush_output_t *outputs = malloc((size_t)cap * sizeof(*outputs));
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index 59013c0..de0e5a3 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -60,6 +60,25 @@
@@ -128,6 +133,7 @@ diff --git a/src/io/block_manager.h b/src/io/block_manager.h
   * reproduces the default 64 MB chunk / 4 MB lowwater ratio for any chunk size */
  #define BLOCK_MANAGER_PREALLOC_LOWWATER_SHIFT 4
 diff --git a/src/platform/platform_runtime.h b/src/platform/platform_runtime.h
+index 6b18263..86ed09c 100644
 --- a/src/platform/platform_runtime.h
 +++ b/src/platform/platform_runtime.h
 @@ -123,10 +123,17 @@ static inline ssize_t tdb_pwritev(int fd, const struct iovec *iov, int iovcnt, o
@@ -159,6 +165,7 @@ diff --git a/src/platform/platform_runtime.h b/src/platform/platform_runtime.h
      sigaddset(&block_set, SIGALRM);
 diff --git a/test/io_trim__tests.c b/test/io_trim__tests.c
 new file mode 100644
+index 0000000..83eee3d
 --- /dev/null
 +++ b/test/io_trim__tests.c
 @@ -0,0 +1,350 @@

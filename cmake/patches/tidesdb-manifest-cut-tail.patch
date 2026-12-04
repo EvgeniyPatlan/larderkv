@@ -1,58 +1,3 @@
-diff --git a/src/engine/engine_backup.c b/src/engine/engine_backup.c
-index 4207391..74cc5b4 100644
---- a/src/engine/engine_backup.c
-+++ b/src/engine/engine_backup.c
-@@ -195,17 +195,17 @@ static int engine_backup_copy_toplevel(tidesdb_t *db, const char *dir)
- 
- /* copy one family's klogs into the backup, each to the exact on-disk size the manifest records so
-  * the preallocated tail of a live file is dropped. the files sit beside each other in the backup
-- * root as they do in the source, their names carrying which family they belong to */
--static int engine_backup_copy_cf(tidesdb_t *db, cf_t *cf, const char *dir)
-+ * root as they do in the source, their names carrying which family they belong to. they are the
-+ * ones the copied manifest names: a table a flush named since is newer than everything that names,
-+ * and no log of the backup holds it, which is what an open takes for a commit its manifest lost */
-+static int engine_backup_copy_cf(tidesdb_manifest_t *copied, const cf_t *cf, const char *dir)
- {
--    const int count = tidesdb_manifest_copy_entries(db->manifest, cf->cf_id, NULL, 0);
-+    const int count = tidesdb_manifest_copy_entries(copied, cf->cf_id, NULL, 0);
-     if (count <= 0) return count == 0 ? TDB_SUCCESS : TDB_ERR_IO;
- 
-     tidesdb_manifest_entry_t *entries = malloc((size_t)count * sizeof(*entries));
-     if (!entries) return TDB_ERR_MEMORY;
--    /* a table landing between the count and the copy is reported but not copied, so only what fit
--     * in the array is read */
--    const int matched = tidesdb_manifest_copy_entries(db->manifest, cf->cf_id, entries, count);
-+    const int matched = tidesdb_manifest_copy_entries(copied, cf->cf_id, entries, count);
-     const int got = matched < count ? matched : count;
- 
-     int rc = TDB_SUCCESS;
-@@ -266,13 +266,23 @@ static int engine_backup_sync(tidesdb_t *db, cf_t *const *cfs, int n)
- /* copy the manifest, then the db's other top-level files, then every family's klogs into dir. the
-  * caller holds every family's compaction claim and the value-log reclaim claim, which between them
-  * are every path that removes a file, so everything the copied manifest names is still there for
-- * the passes that follow it. a flush may still add a klog or a segment meanwhile, which the
-- * manifest taken first does not name and a restore sweeps away */
-+ * the passes that follow it. a flush may still add a klog meanwhile, which is not copied */
- static int engine_backup_copy(tidesdb_t *db, const char *dir, cf_t *const *cfs, int n)
- {
-     int rc = engine_backup_copy_manifest(db, dir);
-     if (rc == TDB_SUCCESS) rc = engine_backup_copy_toplevel(db, dir);
--    for (int i = 0; i < n && rc == TDB_SUCCESS; i++) rc = engine_backup_copy_cf(db, cfs[i], dir);
-+    if (rc != TDB_SUCCESS) return rc;
-+
-+    /* the tables to copy are the ones the copy names, read back from it rather than from the live
-+     * set, which names the flushes landed since */
-+    char path[ENGINE_BACKUP_PATH_MAX];
-+    if (engine_join(path, sizeof(path), dir, engine_basename(db->manifest->path)) != 0)
-+        return TDB_ERR_IO;
-+    tidesdb_manifest_t *copied = tidesdb_manifest_look(path);
-+    if (!copied) return TDB_ERR_IO;
-+    for (int i = 0; i < n && rc == TDB_SUCCESS; i++)
-+        rc = engine_backup_copy_cf(copied, cfs[i], dir);
-+    tidesdb_manifest_close(copied);
-     return rc;
- }
- 
 diff --git a/src/engine/engine_l0.c b/src/engine/engine_l0.c
 index c614494..a366663 100644
 --- a/src/engine/engine_l0.c
@@ -541,10 +486,10 @@ index 6ef6105..bd23cff 100644
   * tidesdb_manifest_replayed_drop
   * whether the replayed log records that a family was dropped. it answers no for one dropped before
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 2f6fb39..6b6f51a 100644
+index b2387d2..8f1deed 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
-@@ -461,6 +461,9 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+@@ -466,6 +466,9 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
      manifest->dropped = NULL;
      manifest->num_dropped = 0;
      manifest->dropped_capacity = 0;
@@ -554,7 +499,7 @@ index 2f6fb39..6b6f51a 100644
      atomic_init(&manifest->active_ops, 0);
      /* the struct is malloc'd, so every field is set here or holds what the allocator left */
      tdb_wait_init(&manifest->commit_wait);
-@@ -642,6 +645,14 @@ int tidesdb_manifest_tail_framed(const tidesdb_manifest_t *manifest)
+@@ -647,6 +650,14 @@ int tidesdb_manifest_tail_framed(const tidesdb_manifest_t *manifest)
      return manifest ? manifest->tail_framed : 0;
  }
  
@@ -569,7 +514,7 @@ index 2f6fb39..6b6f51a 100644
  int tidesdb_manifest_replayed_drop(const tidesdb_manifest_t *manifest, const uint64_t cf_id)
  {
      for (int i = 0; manifest && i < manifest->num_dropped; i++)
-@@ -854,6 +865,7 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
+@@ -872,6 +883,7 @@ void tidesdb_manifest_close(tidesdb_manifest_t *manifest)
      tdb_wprwlock_destroy(&manifest->lock);
      free(manifest->pending);
      free(manifest->dropped);
@@ -640,10 +585,10 @@ index 3cf2862..0e8a362 100644
              return 0;
          }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index a3e08b0..9c9a260 100644
+index 9643ad6..7f54699 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3754,14 +3754,16 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -3978,14 +3978,16 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
  
  /* a crash that cut the last append short is recovered without a rebuild, which would rename the
   * family, and stays recovered once the database has gone on committing: the tables named before the
@@ -662,7 +607,7 @@ index a3e08b0..9c9a260 100644
          engine_manifest_image_t image;
          engine_make_flushed_database(db_path, &image);
          /* the log as it stood when the last flush committed, before the block the close added */
-@@ -3785,7 +3787,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -4009,7 +4011,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
          {
              engine_require_keys(db_path, "kv", 0, survivors);
              engine_require_keys(db_path, "kv", ENGINE_TEST_DAMAGE_LATE_KEY, 1);
@@ -672,7 +617,7 @@ index a3e08b0..9c9a260 100644
          }
      }
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -4584,6 +4587,54 @@ static int engine_takes_failure(_Atomic(int) *left)
+@@ -4808,6 +4811,54 @@ static int engine_takes_failure(_Atomic(int) *left)
      return 1;
  }
  
@@ -727,7 +672,7 @@ index a3e08b0..9c9a260 100644
  static int engine_refuses_commit(const int fd)
  {
      if (atomic_load(&engine_failing_commits) <= 0) return 0;
-@@ -4765,12 +4816,14 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -4989,12 +5040,14 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          errno = EIO;
          return -1;
      }
@@ -742,7 +687,7 @@ index a3e08b0..9c9a260 100644
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
  }
-@@ -4797,7 +4850,9 @@ int fdatasync(int fd)
+@@ -5021,7 +5074,9 @@ int fdatasync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -753,7 +698,7 @@ index a3e08b0..9c9a260 100644
  }
  
  /* listings to fail: every opendir while the first is set, and every readdir once the second has
-@@ -4943,6 +4998,7 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
+@@ -5167,6 +5222,7 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
  }
  
  #define ENGINE_TEST_REBUILD_TTL 2 /* seconds a value outlives its merge by */
@@ -761,7 +706,7 @@ index a3e08b0..9c9a260 100644
  #define ENGINE_TEST_REBUILD_LAPSED                                \
      4000000 /* microseconds, past the ttl and a tick of the clock \
               */
-@@ -4977,6 +5033,9 @@ void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
+@@ -5201,6 +5257,9 @@ void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
      engine_put_flushed(db, cf, "b", "late");
      engine_put_flushed(db, cf, "c", "later");
      ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
@@ -771,7 +716,7 @@ index a3e08b0..9c9a260 100644
      ASSERT_EQ(rename(aside, path), 0);
      engine_damage_manifest_block(damaged);
      usleep(ENGINE_TEST_REBUILD_LAPSED);
-@@ -6500,18 +6559,28 @@ void test_engine_a_rebuild_counts_a_restated_tables_range_deletes(void)
+@@ -6724,18 +6783,28 @@ void test_engine_a_rebuild_counts_a_restated_tables_range_deletes(void)
      ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) >= ENGINE_TEST_CLOCK_RANGE_DELETES);
      const uint64_t newest = (uint64_t)WEXITSTATUS(status);
  
@@ -804,7 +749,7 @@ index a3e08b0..9c9a260 100644
      ASSERT_EQ(tidesdb_manifest_commit(m, ENGINE_TEST_MANIFEST_PATH, 0), 0);
      for (int i = 0; i < 2; i++)
      {
-@@ -6576,6 +6645,9 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
+@@ -6800,6 +6869,9 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
      engine_put_flushed(db, cf, "c", "late");
      engine_put_flushed(db, cf, "d", "later");
      ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
@@ -814,7 +759,7 @@ index a3e08b0..9c9a260 100644
      ASSERT_EQ(rename(aside, path), 0);
      engine_damage_manifest_block(damaged);
  
-@@ -13513,6 +13585,688 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
+@@ -13848,6 +13920,688 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
  #endif
  }
  
@@ -1141,7 +1086,7 @@ index a3e08b0..9c9a260 100644
 +    char path[ENGINE_TEST_PATH_MAX], copy[ENGINE_TEST_PATH_MAX], aside[ENGINE_TEST_PATH_MAX];
 +    engine_klog_path(path, sizeof(path), newer, "");
 +    engine_klog_path(copy, sizeof(copy), ENGINE_TEST_ORPHAN_MERGE_ID, "");
-+    ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++    ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX, 0), 0);
 +    engine_klog_path(path, sizeof(path), older, "");
 +    engine_klog_path(aside, sizeof(aside), older, ".aside");
 +    ASSERT_EQ(rename(path, aside), 0);
@@ -1196,11 +1141,11 @@ index a3e08b0..9c9a260 100644
 +            engine_klog_path(path, sizeof(path), ids[i], "");
 +            snprintf(copy, sizeof(copy), "%s%s%012d.%012d.klog", ENGINE_TEST_DB_DIR, PATH_SEPARATOR,
 +                     1, ENGINE_TEST_ORPHAN_MERGE_ID + i);
-+            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX, 0), 0);
 +        }
 +        engine_klog_path(path, sizeof(path), newest, "");
 +        engine_klog_path(copy, sizeof(copy), ENGINE_TEST_ORPHAN_MERGE_ID, "");
-+        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX, 0), 0);
 +
 +        cfg.refuse_unnamed_rebuild = 1;
 +        ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
@@ -1259,7 +1204,7 @@ index a3e08b0..9c9a260 100644
 +        engine_klog_path(path, sizeof(path), flushed, "");
 +        snprintf(copy, sizeof(copy), "%s%s" ENGINE_TEST_CF0_PREFIX "%012llu.klog",
 +                 ENGINE_TEST_CUT_WHOLE_DIR, PATH_SEPARATOR, (unsigned long long)flushed);
-+        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++        ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX, 0), 0);
 +        engine_copy_database(ENGINE_TEST_CUT_WHOLE_DIR, ENGINE_TEST_DB_DIR);
 +
 +        tidesdb_t *db = NULL;
@@ -1312,7 +1257,7 @@ index a3e08b0..9c9a260 100644
 +            char path[ENGINE_TEST_PATH_MAX], pinned[ENGINE_TEST_PATH_MAX];
 +            engine_klog_path(path, sizeof(path), ids[0], "");
 +            engine_klog_path(pinned, sizeof(pinned), ids[0], ".pinned");
-+            ASSERT_EQ(engine_copy_file(path, pinned, UINT64_MAX), 0);
++            ASSERT_EQ(engine_copy_file(path, pinned, UINT64_MAX, 0), 0);
 +            engine_put_flushed(db, cf, "a", NULL);
 +            engine_merge_family(db, cf);
 +            ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), 0);
@@ -1476,7 +1421,7 @@ index a3e08b0..9c9a260 100644
 +            char path[ENGINE_TEST_PATH_MAX], copy[ENGINE_TEST_PATH_MAX];
 +            engine_klog_path(path, sizeof(path), ids[0], "");
 +            engine_klog_path(copy, sizeof(copy), ENGINE_TEST_ORPHAN_MERGE_ID, "");
-+            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX), 0);
++            ASSERT_EQ(engine_copy_file(path, copy, UINT64_MAX, 0), 0);
 +            engine_put_flushed(db, cf, "a", NULL);
 +            engine_merge_family(db, cf);
 +            _exit(0);
@@ -1503,7 +1448,7 @@ index a3e08b0..9c9a260 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -13718,6 +14472,17 @@ int main(int argc, char **argv)
+@@ -14064,6 +14818,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_key_log_left_behind_hands_out_no_id_again, tests_passed);
      RUN_TEST(test_engine_an_unreadable_table_from_before_the_field_refuses_the_open, tests_passed);
      RUN_TEST(test_engine_old_tables_are_walked_past_a_full_descriptor_budget, tests_passed);

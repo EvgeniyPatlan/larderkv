@@ -1,7 +1,8 @@
 diff --git a/include/db.h b/include/db.h
+index 02b0227..9398beb 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -270,6 +270,12 @@
+@@ -276,6 +276,12 @@ typedef int (*tidesdb_commit_hook_fn)(const tidesdb_commit_op_t *ops, int num_op
   * this build lacks is accepted so a database written elsewhere still opens, and fails when such a
   * node is read
   * @param encoding_count number of entries in the pipeline, at most TDB_ENCODING_PIPELINE_MAX
@@ -11,10 +12,10 @@ diff --git a/include/db.h b/include/db.h
 + * each table by the pipeline in its own footer, so tables of either kind stay readable. 0 and 1
 + * both encode every level, the behaviour before this field existed, and the range is 0 to
 + * TDB_MAX_LEVELS
-  * @param enable_bloom_filter build a partition-range filter for point-get pruning
+  * @param enable_bloom_filter build a partitioned bloom filter for point-get pruning
   * @param bloom_fpr target bloom false-positive rate when the filter is enabled
   * @param default_isolation_level isolation applied to a transaction opened without an explicit
-@@ -293,6 +299,7 @@
+@@ -299,6 +305,7 @@ typedef struct tidesdb_column_family_config_t
      size_t btree_klog_block_size;
      uint8_t encoding_pipeline[TDB_ENCODING_PIPELINE_MAX];
      uint8_t encoding_count;
@@ -23,9 +24,10 @@ diff --git a/include/db.h b/include/db.h
      double bloom_fpr;
      tidesdb_isolation_level_t default_isolation_level;
 diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
+index 785de70..4169d1f 100644
 --- a/src/column_family/cf_config.c
 +++ b/src/column_family/cf_config.c
-@@ -66,6 +66,13 @@
+@@ -66,6 +66,13 @@ void cf_config_warn_layout(const tidesdb_column_family_config_t *cfg, const size
          cfg->name, db_threshold, cfg->btree_klog_block_size, CF_CONFIG_MIN_ENTRIES_PER_BLOCK);
  }
  
@@ -39,7 +41,7 @@ diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
  int cf_config_validate(const tidesdb_column_family_config_t *cfg,
                         const tidesdb_encoding_registry_t *reg)
  {
-@@ -88,6 +95,11 @@
+@@ -88,6 +95,11 @@ int cf_config_validate(const tidesdb_column_family_config_t *cfg,
              if (tidesdb_encoding_find_by_id(reg, cfg->encoding_pipeline[i]) == NULL) return -1;
      }
  
@@ -51,7 +53,7 @@ diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
      /* a bloom filter needs a false-positive rate strictly inside (0, 1) */
      if (cfg->enable_bloom_filter && (cfg->bloom_fpr <= 0.0 || cfg->bloom_fpr >= 1.0)) return -1;
  
-@@ -114,7 +126,8 @@
+@@ -114,7 +126,8 @@ int cf_config_serialize(const tidesdb_column_family_config_t *cfg, uint8_t **out
      if (!cfg || !out || !out_len) return -1;
      if (cfg->encoding_count > TDB_ENCODING_PIPELINE_MAX) return -1;
  
@@ -61,7 +63,7 @@ diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
      uint8_t *buf = malloc(len);
      if (!buf) return -1;
  
-@@ -142,6 +155,8 @@
+@@ -142,6 +155,8 @@ int cf_config_serialize(const tidesdb_column_family_config_t *cfg, uint8_t **out
      off += 8;
      buf[off++] = cfg->encoding_count;
      memcpy(buf + off, cfg->encoding_pipeline, cfg->encoding_count);
@@ -70,7 +72,7 @@ diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
  
      *out = buf;
      *out_len = len;
-@@ -181,6 +196,12 @@
+@@ -181,6 +196,12 @@ int cf_config_deserialize(const uint8_t *data, size_t len, tidesdb_column_family
      if (len < (size_t)CF_CONFIG_BLOB_FIXED_SIZE + encoding_count) return -1;
      out->encoding_count = encoding_count;
      memcpy(out->encoding_pipeline, data + off, encoding_count);
@@ -84,6 +86,7 @@ diff --git a/src/column_family/cf_config.c b/src/column_family/cf_config.c
      /* every field above came off disk, where a torn write or a hostile blob can leave any bit
       * pattern that still passes the version and length checks. the decoded config then reaches the
 diff --git a/src/column_family/cf_config.h b/src/column_family/cf_config.h
+index ccc21b1..64efeaa 100644
 --- a/src/column_family/cf_config.h
 +++ b/src/column_family/cf_config.h
 @@ -19,13 +19,18 @@
@@ -106,10 +109,11 @@ diff --git a/src/column_family/cf_config.h b/src/column_family/cf_config.h
  /* the highest encoding id a pipeline entry may carry, named from the enum it is cast to rather than
   * written as a number so adding an algorithm cannot leave this behind */
  #define CF_CONFIG_MAX_ENCODING_ID TDB_COMPRESS_LZ4_FAST
-@@ -47,6 +52,16 @@
+@@ -46,6 +51,16 @@
+  */
  size_t cf_config_value_threshold(const tidesdb_column_family_config_t *cfg, size_t db_threshold);
  
- /**
++/**
 + * cf_config_encoding_count_for_level
 + * how many entries of the family's encoding pipeline a table written to a level carries: all of
 + * them from compression_start_level on, none below it
@@ -119,14 +123,14 @@ diff --git a/src/column_family/cf_config.h b/src/column_family/cf_config.h
 + */
 +uint8_t cf_config_encoding_count_for_level(const tidesdb_column_family_config_t *cfg, int level);
 +
-+/**
+ /**
   * cf_config_validate
   * check a column family config is well-formed -- name length, encoding pipeline bounds, that every
-  * encoding id names a real algorithm and (when a registry is given) that it is registered, and a
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
+index 84eb9e7..b4bc3dd 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -109,8 +109,9 @@
+@@ -113,8 +113,9 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
  }
  
  /* fill a builder config from the cf's persisted config and the compaction's shared services */
@@ -138,7 +142,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
  {
      /* the caller owns the snapshot because the builder config points into its pipeline array, and
       * that pointer is followed after this returns */
-@@ -128,7 +129,7 @@
+@@ -132,7 +133,7 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
      config->klog_path = klog_path;
      config->encoding_pipeline = cc->encoding_pipeline;
      config->encodings = cx->cf->encodings;
@@ -147,7 +151,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
      config->node_cache = cx->cf->cache;
      config->arena_pool = cx->cf->arena_pool;
      config->now = cx->cf->now;
-@@ -173,7 +174,7 @@
+@@ -177,7 +178,7 @@ static int ce_sink_open(ce_sink_t *s)
  
      sstable_builder_config_t config;
      tidesdb_column_family_config_t cc;
@@ -156,7 +160,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
      config.range_tombstones = s->carried;
      if (sstable_builder_new(&s->cur_builder, s->cur_bm, s->cx->cf->vlog, &config) != TDB_SUCCESS)
      {
-@@ -815,6 +816,7 @@
+@@ -824,6 +825,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].job = job;
          tasks[i].runs = runs;
          tasks[i].sink.cx = cx;
@@ -164,7 +168,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
          tasks[i].sink.prealloc = job->file_max;
          tasks[i].rc = TDB_SUCCESS;
          ce_range_bounds(&tasks[i], job, lo, hi);
-@@ -902,6 +904,7 @@
+@@ -915,6 +917,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      ce_sink_t sink;
      memset(&sink, 0, sizeof(sink));
      sink.cx = cx;
@@ -173,6 +177,7 @@ diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
      /* borrowed by the sink for the length of the merge; every output clones what it is given */
      range_tombstone_set_t *carried = NULL;
 diff --git a/src/compaction/compaction_internal.h b/src/compaction/compaction_internal.h
+index 01ae82e..cd82861 100644
 --- a/src/compaction/compaction_internal.h
 +++ b/src/compaction/compaction_internal.h
 @@ -28,6 +28,8 @@
@@ -185,9 +190,10 @@ diff --git a/src/compaction/compaction_internal.h b/src/compaction/compaction_in
      uint64_t *sizes;
      int n_outputs;
 diff --git a/src/flush/flush.c b/src/flush/flush.c
+index f5ec6e9..9e275dc 100644
 --- a/src/flush/flush.c
 +++ b/src/flush/flush.c
-@@ -97,7 +97,8 @@
+@@ -97,7 +97,8 @@ static void flush_builder_config(const flush_ctx_t *fx, cf_t *cf, uint64_t id,
      config->klog_path = klog_path;
      config->encoding_pipeline = cc->encoding_pipeline;
      config->encodings = cf->encodings;
@@ -199,6 +205,7 @@ diff --git a/src/flush/flush.c b/src/flush/flush.c
      config->now = cf->now;
 diff --git a/test/compression_start_level__tests.c b/test/compression_start_level__tests.c
 new file mode 100644
+index 0000000..593881a
 --- /dev/null
 +++ b/test/compression_start_level__tests.c
 @@ -0,0 +1,312 @@

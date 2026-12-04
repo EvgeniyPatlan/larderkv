@@ -1,8 +1,8 @@
 diff --git a/include/db.h b/include/db.h
-index 86b1cea..aa675e0 100644
+index c9e1ee7..dd752c4 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -1364,6 +1364,49 @@ int tidesdb_iter_new_range(tidesdb_txn_t *txn, tidesdb_column_family_t *cf, cons
+@@ -1387,6 +1387,49 @@ int tidesdb_iter_new_range(tidesdb_txn_t *txn, tidesdb_column_family_t *cf, cons
                             size_t lower_size, const uint8_t *upper, size_t upper_size,
                             tidesdb_iter_t **iter);
  
@@ -53,7 +53,7 @@ index 86b1cea..aa675e0 100644
   * tidesdb_iter_seek
   * position the iterator at the first key >= the given key
 diff --git a/src/column_family/cf_iter.c b/src/column_family/cf_iter.c
-index 2d7e2b8..ac75fc4 100644
+index ec5ca94..2711c0e 100644
 --- a/src/column_family/cf_iter.c
 +++ b/src/column_family/cf_iter.c
 @@ -24,8 +24,8 @@
@@ -75,7 +75,7 @@ index 2d7e2b8..ac75fc4 100644
  };
  
  /* pin the L0 memtables into the iterator, growing the array if a rotation raced the sizing query */
-@@ -224,7 +225,7 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out, int *n_out)
+@@ -226,7 +227,7 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out, int *n_out)
          if (end - i > 1)
          {
              level_merge_source(&it->runs[runs++], &it->ssts[i], &it->iters[i], &it->rt_idx[i],
@@ -84,7 +84,7 @@ index 2d7e2b8..ac75fc4 100644
          }
          else
          {
-@@ -232,7 +233,7 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out, int *n_out)
+@@ -234,7 +235,7 @@ static int cf_iter_table_sources(cf_iter_t *it, merge_source_t *out, int *n_out)
               * it reports a reader budget it cannot honour as busy, which is retryable back
               * pressure and nothing like a read that failed, and a caller told i/o has no way to
               * tell the two apart */
@@ -93,7 +93,7 @@ index 2d7e2b8..ac75fc4 100644
              if (rc != TDB_SUCCESS) return rc;
              sstable_merge_source(it->iters[i], &out[n++]);
          }
-@@ -287,6 +288,12 @@ int cf_iter_new(cf_t *cf, tidesdb_l0_t *l0, uint64_t snapshot, writeset_merge_so
+@@ -289,6 +290,12 @@ int cf_iter_new(cf_t *cf, tidesdb_l0_t *l0, uint64_t snapshot, writeset_merge_so
  int cf_iter_new_bounded(cf_t *cf, tidesdb_l0_t *l0, uint64_t snapshot,
                          writeset_merge_source_t *ws_src, const cf_iter_bounds_t *bounds,
                          cf_iter_t **out)
@@ -106,7 +106,7 @@ index 2d7e2b8..ac75fc4 100644
  {
      if (!cf || !l0 || !out)
      {
-@@ -303,6 +310,7 @@ int cf_iter_new_bounded(cf_t *cf, tidesdb_l0_t *l0, uint64_t snapshot,
+@@ -305,6 +312,7 @@ int cf_iter_new_bounded(cf_t *cf, tidesdb_l0_t *l0, uint64_t snapshot,
      it->cf = cf;
      it->snapshot = snapshot;
      it->l0 = l0;
@@ -147,10 +147,10 @@ index 9c0de9f..454a8c6 100644
   * cf_iter_free
   * free the iterator, closing every cursor and dropping every memtable and sstable pin. safe on NULL
 diff --git a/src/db.c b/src/db.c
-index 980d44e..0c67910 100644
+index fd4bb16..cdd520a 100644
 --- a/src/db.c
 +++ b/src/db.c
-@@ -362,6 +362,19 @@ int tidesdb_iter_new_range(tidesdb_txn_t *txn, tidesdb_column_family_t *cf, cons
+@@ -380,6 +380,19 @@ int tidesdb_iter_new_range(tidesdb_txn_t *txn, tidesdb_column_family_t *cf, cons
          engine_iter_new_range(txn, (cf_t *)cf, lower, lower_size, upper, upper_size, iter));
  }
  
@@ -171,10 +171,10 @@ index 980d44e..0c67910 100644
  {
      if (!iter || !key || key_size == 0) return TDB_ERR_INVALID_ARGS;
 diff --git a/src/engine/engine.h b/src/engine/engine.h
-index 35e58c1..0c0c5b4 100644
+index 63eb081..e3cdd75 100644
 --- a/src/engine/engine.h
 +++ b/src/engine/engine.h
-@@ -827,6 +827,18 @@ int engine_iter_new(tidesdb_txn_t *txn, cf_t *cf, tidesdb_iter_t **out);
+@@ -842,6 +842,18 @@ int engine_iter_new(tidesdb_txn_t *txn, cf_t *cf, tidesdb_iter_t **out);
  int engine_iter_new_range(tidesdb_txn_t *txn, cf_t *cf, const uint8_t *lower, size_t lower_size,
                            const uint8_t *upper, size_t upper_size, tidesdb_iter_t **out);
  
@@ -194,7 +194,7 @@ index 35e58c1..0c0c5b4 100644
   * engine_iter_free
   * free an iterator and release its L0 pins and sstable references. one whose transaction was freed
 diff --git a/src/engine/engine_iter.c b/src/engine/engine_iter.c
-index 27a6fd8..2b90672 100644
+index f5a9457..7966add 100644
 --- a/src/engine/engine_iter.c
 +++ b/src/engine/engine_iter.c
 @@ -119,6 +119,13 @@ int engine_iter_new(tidesdb_txn_t *txn, cf_t *cf, tidesdb_iter_t **out)

@@ -1,8 +1,8 @@
 diff --git a/include/db.h b/include/db.h
-index bc97753..86b1cea 100644
+index 0c208da..c9e1ee7 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -375,6 +375,12 @@ typedef struct tidesdb_column_family_config_t
+@@ -381,6 +381,12 @@ typedef struct tidesdb_column_family_config_t
   * searching it. each memtable's filter takes a sixty-fourth of memtable_write_buffer_size, at least
   * 64 KiB, on top of that budget; it pays off where most point reads miss the memtables. 0, the
   * default, searches every memtable as before
@@ -15,7 +15,7 @@ index bc97753..86b1cea 100644
   */
  typedef struct tidesdb_config_t
  {
-@@ -397,6 +403,7 @@ typedef struct tidesdb_config_t
+@@ -403,6 +409,7 @@ typedef struct tidesdb_config_t
      int memtable_idle_flush_seconds;
      int64_t txn_timeout_seconds;
      int memtable_whole_key_bloom;
@@ -23,7 +23,7 @@ index bc97753..86b1cea 100644
  } tidesdb_config_t;
  
  /* ===== statistics ===== */
-@@ -604,6 +611,8 @@ typedef struct
+@@ -611,6 +618,8 @@ typedef struct
   * @param write_stall_us total microseconds commits were held in L0 admission, dwell plus wait
   * @param write_stall_ceiling_hits commits admitted only because the admission wait ceiling expired;
   * any of these means flush did not keep up with ingestion
@@ -32,7 +32,7 @@ index bc97753..86b1cea 100644
   */
  typedef struct tidesdb_db_stats_t
  {
-@@ -646,6 +655,7 @@ typedef struct tidesdb_db_stats_t
+@@ -653,6 +662,7 @@ typedef struct tidesdb_db_stats_t
      uint64_t writes_blocked;
      uint64_t write_stall_us;
      uint64_t write_stall_ceiling_hits;
@@ -41,7 +41,7 @@ index bc97753..86b1cea 100644
  
  /* ===== defaults ===== */
 diff --git a/src/db.c b/src/db.c
-index 3602c0e..980d44e 100644
+index 7473a0e..fd4bb16 100644
 --- a/src/db.c
 +++ b/src/db.c
 @@ -82,6 +82,7 @@ tidesdb_config_t tidesdb_default_config(void)
@@ -53,7 +53,7 @@ index 3602c0e..980d44e 100644
  }
  
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index 50c9067..fb3ae26 100644
+index 497a5c1..94f69d6 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -293,6 +293,7 @@ static int engine_create_l0(tidesdb_t *db)
@@ -65,10 +65,10 @@ index 50c9067..fb3ae26 100644
      /* none is the mode that asks for nothing at commit, so its appends stop at the ring. interval
       * and full both promise an acknowledged commit has left this process, so they wait for it */
 diff --git a/src/engine/engine.h b/src/engine/engine.h
-index f39fb35..35e58c1 100644
+index 56838a8..63eb081 100644
 --- a/src/engine/engine.h
 +++ b/src/engine/engine.h
-@@ -677,6 +677,14 @@ int engine_range_stats(tidesdb_t *db, cf_t *cf, const uint8_t *key_a, size_t key
+@@ -690,6 +690,14 @@ int engine_range_stats(tidesdb_t *db, cf_t *cf, const uint8_t *key_a, size_t key
  
  /* ===== maintenance operations (src/engine/engine_ops.c) ===== */
  
@@ -108,7 +108,7 @@ index 2d390ce..b4b75de 100644
       * whose commit rotated, so creating the file is device work no commit waits on. a rotation that
       * arrives first opens its own log */
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
-index 328301f..62575c5 100644
+index 80dff5d..03a4855 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
 @@ -389,6 +389,7 @@ int engine_get_db_stats(tidesdb_t *db, tidesdb_db_stats_t *out)

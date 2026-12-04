@@ -153,10 +153,10 @@ index ad92ee9..af67338 100644
 +    return rc;
  }
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index ead0cba..80e01f0 100644
+index 91e224b..8d838b6 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -826,6 +826,9 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -835,6 +835,9 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].sink.cx = cx;
          tasks[i].sink.level = job->target_level;
          tasks[i].sink.prealloc = job->file_max;
@@ -167,7 +167,7 @@ index ead0cba..80e01f0 100644
          ce_range_bounds(&tasks[i], job, lo, hi);
          lo = hi;
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index fb3ae26..0dc4ab7 100644
+index 94f69d6..338dadf 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -489,12 +489,15 @@ static int engine_open_stores(tidesdb_t *db)
@@ -207,10 +207,10 @@ index fb3ae26..0dc4ab7 100644
  
  /**
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index a3c2ca7..f959649 100644
+index 39943c7..13fb74d 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -193,12 +193,13 @@ int engine_replay_superseded(void *ctx, uint32_t cf_index, const uint8_t *key, s
+@@ -201,12 +201,13 @@ int engine_replay_superseded(void *ctx, uint32_t cf_index, const uint8_t *key, s
  
  /**
   * engine_recovered_max_sstable_seq
@@ -302,10 +302,10 @@ index ad5d06e..b02c27d 100644
      }
      closedir(d);
 diff --git a/src/range_tombstone/range_tombstone.c b/src/range_tombstone/range_tombstone.c
-index 4385746..ace227c 100644
+index 0896d1b..40da44f 100644
 --- a/src/range_tombstone/range_tombstone.c
 +++ b/src/range_tombstone/range_tombstone.c
-@@ -445,6 +445,17 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, const size
+@@ -459,6 +459,17 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, const size
      return TDB_SUCCESS;
  }
  
@@ -323,7 +323,7 @@ index 4385746..ace227c 100644
  range_tombstone_set_t *range_tombstone_set_clone(const range_tombstone_set_t *set)
  {
      if (!set) return NULL;
-@@ -734,6 +745,8 @@ static int rt_frag_lo_cmp(const void *a, const void *b)
+@@ -748,6 +759,8 @@ static int rt_frag_lo_cmp(const void *a, const void *b)
   * @param n_active how many fragments active holds
   * @param seqs scratch the covering sequences of one piece are gathered into
   * @param seq_cap capacity of seqs
@@ -332,7 +332,7 @@ index 4385746..ace227c 100644
   */
  typedef struct
  {
-@@ -744,6 +757,7 @@ typedef struct
+@@ -758,6 +771,7 @@ typedef struct
      size_t n_active;
      uint64_t *seqs;
      size_t seq_cap;
@@ -340,7 +340,7 @@ index 4385746..ace227c 100644
  } rt_merge_state_t;
  
  /**
-@@ -932,7 +946,10 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
+@@ -946,7 +960,10 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
          size_t seq_count = 0;
          const int rc = rt_merge_gather(st, &seq_count);
          if (rc != TDB_SUCCESS) return rc;
@@ -352,7 +352,7 @@ index 4385746..ace227c 100644
          if (erc != TDB_SUCCESS) return erc;
  
          /* a piece running to the end of the order is the last one there can be */
-@@ -942,8 +959,17 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
+@@ -956,8 +973,17 @@ static int rt_merge_sweep(rt_merge_state_t *st, range_tombstone_set_t *out)
      }
  }
  
@@ -372,7 +372,7 @@ index 4385746..ace227c 100644
  {
      if (!out) return TDB_ERR_INVALID_ARGS;
      *out = NULL;
-@@ -966,7 +992,8 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
+@@ -980,7 +1006,8 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
                             .active = malloc(total * sizeof(rt_fragment_t *)),
                             .n_active = 0,
                             .seqs = NULL,
@@ -382,7 +382,7 @@ index 4385746..ace227c 100644
      int rc = TDB_ERR_MEMORY;
      if (st.order && st.active)
      {
-@@ -988,3 +1015,15 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
+@@ -1002,3 +1029,15 @@ int range_tombstone_set_merge(const range_tombstone_set_t *const *sets, const si
      *out = merged;
      return TDB_SUCCESS;
  }
@@ -399,7 +399,7 @@ index 4385746..ace227c 100644
 +    return rt_merge_sets(sets, n, 1, out);
 +}
 diff --git a/src/range_tombstone/range_tombstone.h b/src/range_tombstone/range_tombstone.h
-index d310339..de38a06 100644
+index d1fe4f3..e4a5e07 100644
 --- a/src/range_tombstone/range_tombstone.h
 +++ b/src/range_tombstone/range_tombstone.h
 @@ -145,6 +145,20 @@ int range_tombstone_set_append_fragment(range_tombstone_set_t *set, const uint8_
@@ -423,7 +423,7 @@ index d310339..de38a06 100644
  /**
   * range_tombstone_max_covering
   * the newest sequence at or below snapshot_seq whose tombstone covers key -- what a read compares
-@@ -220,6 +234,14 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, size_t i,
+@@ -234,6 +248,14 @@ int range_tombstone_set_fragment_at(const range_tombstone_set_t *set, size_t i,
   */
  size_t range_tombstone_set_bytes(const range_tombstone_set_t *set);
  
@@ -439,7 +439,7 @@ index d310339..de38a06 100644
   * range_tombstone_set_clone
   * deep copy a set, so a writer can build the next version while readers keep using this one
 diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
-index 932195b..fd0b3a0 100644
+index 314b13a..1b6031a 100644
 --- a/src/sstable/sstable.c
 +++ b/src/sstable/sstable.c
 @@ -84,6 +84,12 @@ sstable_t *sstable_alloc_owning_path(uint64_t id, int partition, char *klog_path
@@ -464,11 +464,11 @@ index 932195b..fd0b3a0 100644
      /* resolve the footer's pipeline once, here. a node read cannot afford a registry walk, and a
       * file whose ids do not resolve is unreadable by this build -- reported as corruption, the same
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
-index bfac01c..a4b039f 100644
+index 75a66fd..fd7adff 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -72,7 +72,8 @@ typedef struct
-  * @param bloom_dir_size pr_filter directory size in bytes
+@@ -73,7 +73,8 @@ typedef struct
+  * @param bloom_dir_size partitioned_bloom_filter directory size in bytes
   * @param distinct_key_count number of unique keys, a bloom-sizing and cardinality input
   * @param tombstone_count number of tombstone entries, gates tombstone-gc decisions
 - * @param max_seq the sstable's newest sequence number
@@ -477,7 +477,7 @@ index bfac01c..a4b039f 100644
   * @param total_key_bytes summed length of every key, the input to average-key-size stats
   * @param total_value_bytes summed length of every live value, the input to average-value-size stats
   * @param klog_logical_bytes what the key log's contents amount to before encoding -- keys, the
-@@ -150,7 +151,12 @@ typedef struct
+@@ -151,7 +152,12 @@ typedef struct
   * @param bloom_dir_size cached footer field
   * @param distinct_key_count cached footer field
   * @param tombstone_count cached footer field
@@ -491,7 +491,7 @@ index bfac01c..a4b039f 100644
   * @param total_key_bytes cached footer field, summed length of every key
   * @param total_value_bytes cached footer field, summed length of every live value
   * @param klog_logical_bytes cached footer field, the key log's contents before encoding
-@@ -224,6 +230,7 @@ typedef struct
+@@ -225,6 +231,7 @@ typedef struct
      uint64_t distinct_key_count;
      uint64_t tombstone_count;
      uint64_t max_seq;
@@ -500,10 +500,10 @@ index bfac01c..a4b039f 100644
      uint32_t range_del_size;
      /* the tombstones this table carries, taken from the build or read back at open, owned here */
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
-index 7da1315..356b7da 100644
+index 8d76dbf..9a50dd3 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
-@@ -237,12 +237,25 @@ int sstable_builder_new(sstable_builder_t **out, block_manager_t *klog_bm, vlog_
+@@ -238,12 +238,25 @@ int sstable_builder_new(sstable_builder_t **out, block_manager_t *klog_bm, vlog_
          return TDB_ERR_MEMORY;
      }
  
@@ -515,7 +515,7 @@ index 7da1315..356b7da 100644
 +        b->range_tombstones = range_tombstone_set_clone(config->range_tombstones);
 +        if (!b->range_tombstones)
 +        {
-+            if (b->bloom_builder) pr_filter_builder_free(b->bloom_builder);
++            if (b->bloom_builder) partitioned_bloom_filter_builder_free(b->bloom_builder);
 +            btree_builder_free(b->btree_builder);
 +            free(b->klog_path);
 +            free(b);
@@ -532,7 +532,7 @@ index 7da1315..356b7da 100644
      b->sync_mode = config->sync_mode;
      b->node_cache = config->node_cache;
      b->arena_pool = config->arena_pool;
-@@ -571,6 +584,7 @@ static int sstable_build_handle(sstable_builder_t *builder, const btree_t *tree,
+@@ -573,6 +586,7 @@ static int sstable_build_handle(sstable_builder_t *builder, const btree_t *tree,
      sst->distinct_key_count = builder->distinct_key_count;
      sst->tombstone_count = builder->tombstone_count;
      sst->max_seq = tree->max_seq;
@@ -541,7 +541,7 @@ index 7da1315..356b7da 100644
      sst->total_value_bytes = builder->total_value_bytes;
      sst->btree_node_count = tree->node_count;
 diff --git a/src/sstable/sstable_internal.h b/src/sstable/sstable_internal.h
-index 0358497..9d7c71d 100644
+index 7cbada1..fc1a78e 100644
 --- a/src/sstable/sstable_internal.h
 +++ b/src/sstable/sstable_internal.h
 @@ -20,6 +20,14 @@
@@ -958,7 +958,7 @@ index 9e03c31..62fbe5c 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/compaction_exec__tests.c b/test/compaction_exec__tests.c
-index b36c50d..21c00bc 100644
+index 0911769..a353763 100644
 --- a/test/compaction_exec__tests.c
 +++ b/test/compaction_exec__tests.c
 @@ -12,6 +12,7 @@
@@ -969,7 +969,7 @@ index b36c50d..21c00bc 100644
  #include "../src/flush/flush.h"
  #include "test_utils.h"
  
-@@ -817,6 +818,274 @@ void test_compaction_empty_merge_carries_intervals(void)
+@@ -858,6 +859,274 @@ void test_compaction_empty_merge_carries_intervals(void)
      ce_db_close(&db);
  }
  
@@ -1244,7 +1244,7 @@ index b36c50d..21c00bc 100644
  /* ===== two compactions of one family, running at once against overlapping inputs =====
   *
   * a family's compaction claim is taken for a whole plan rather than for a job, and the plan's jobs
-@@ -1592,6 +1861,8 @@ int main(int argc, char **argv)
+@@ -1675,6 +1944,8 @@ int main(int argc, char **argv)
                               tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_single_delete_above_floor_keeps_both, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_empty_merge_carries_intervals, tests_passed);
@@ -1252,7 +1252,7 @@ index b36c50d..21c00bc 100644
 +    RUN_TEST_HANDLE_BALANCED(test_compaction_union_matches_adding_one_at_a_time, tests_passed);
      RUN_TEST_HANDLE_BALANCED(test_compaction_concurrent_merges_return_every_reference,
                               tests_passed);
-     RUN_TEST_HANDLE_BALANCED(test_compaction_move_relevels_without_rewriting, tests_passed);
+     RUN_TEST_HANDLE_BALANCED(test_compaction_wider_than_fd_budget, tests_passed);
 diff --git a/test/crash_recovery__tests.c b/test/crash_recovery__tests.c
 index 1296bd1..ed436b7 100644
 --- a/test/crash_recovery__tests.c
@@ -1592,10 +1592,10 @@ index 1296bd1..ed436b7 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 5f6b0d1..bfb6753 100644
+index 2af2ceb..d759513 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -107,6 +107,8 @@ static int tests_failed = 0;
+@@ -113,6 +113,8 @@ static int tests_failed = 0;
  #define ENGINE_TEST_IDLE_TICKS         80
  #define ENGINE_TEST_IDLE_STALL_US      100000
  #define ENGINE_TEST_WAL_PIN_ROUNDS     6
@@ -1604,7 +1604,7 @@ index 5f6b0d1..bfb6753 100644
  /* the generation holding the prepare, the active one, and one for the rotation in flight */
  #define ENGINE_TEST_WAL_PIN_ALLOWED 3
  
-@@ -1807,6 +1809,64 @@ static void engine_put(tidesdb_t *db, tidesdb_column_family_t *cf, int i)
+@@ -1846,6 +1848,64 @@ static void engine_put(tidesdb_t *db, tidesdb_column_family_t *cf, int i)
      tidesdb_txn_free(t);
  }
  
@@ -1669,7 +1669,7 @@ index 5f6b0d1..bfb6753 100644
  /* read a key back and require it present with a value of exactly want_len bytes */
  static void engine_assert_present_with_len(tidesdb_t *db, tidesdb_column_family_t *cf,
                                             const char *key, size_t want_len)
-@@ -8048,6 +8108,7 @@ int main(int argc, char **argv)
+@@ -8388,6 +8448,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_klog_encoding_stats_are_per_pipeline, tests_passed);
      RUN_TEST(test_engine_wal_descriptor_accounting_balances, tests_passed);
      RUN_TEST(test_engine_rebuilds_catalogue_from_sstables, tests_passed);

@@ -1,8 +1,8 @@
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index b619dad..b5e27d1 100644
+index ab95a69..b5cd321 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
-@@ -709,6 +709,21 @@ void engine_close(tidesdb_t *db)
+@@ -745,6 +745,21 @@ void engine_close(tidesdb_t *db)
      if (db->threads)
          threadmanager_stop_all(db->threads); /* stops every process and frees the registry */
  
@@ -339,7 +339,7 @@ index 9556758..bd2e22b 100644
      if (flush_empty_log(path) != 0)
      {
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
-index 557f836..c06dcd4 100644
+index 87d1911..0fdf1fb 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -140,6 +140,9 @@ typedef enum
@@ -375,7 +375,7 @@ index 557f836..c06dcd4 100644
  int block_manager_escalate_fsync(block_manager_t *bm);
  
 diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
-index 1423008..fd73753 100644
+index 42e8b51..381823b 100644
 --- a/src/io/block_manager_core.c
 +++ b/src/io/block_manager_core.c
 @@ -303,6 +303,7 @@ static void bm_init_fields(block_manager_t *m, const block_manager_sync_mode_t s
@@ -386,7 +386,7 @@ index 1423008..fd73753 100644
  }
  
  /**
-@@ -663,9 +664,22 @@ int block_manager_escalate_fsync(block_manager_t *bm)
+@@ -667,9 +668,22 @@ int block_manager_escalate_fsync(block_manager_t *bm)
                                                                   memory_order_acquire)) != 0)
          return -1;
  
@@ -502,7 +502,7 @@ index c7586bb..ba210d9 100644
  {
      if (!manifest) return;
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 6b6f51a..c2c21f2 100644
+index 8f1deed..1c54e71 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
 @@ -153,7 +153,7 @@ static size_t manifest_snapshot_size(const tidesdb_manifest_t *manifest)
@@ -527,7 +527,7 @@ index 6b6f51a..c2c21f2 100644
      /* a snapshot emits only the live families, so without this record the high-water would fall
       * back to the largest surviving id and a dropped family's id would become reusable again */
      buf[off] = MANIFEST_OP_CF_SEQ;
-@@ -445,6 +451,8 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
+@@ -450,6 +456,8 @@ static tidesdb_manifest_t *manifest_alloc(const char *path)
      manifest->num_cfs = 0;
      manifest->cfs_capacity = 0;
      atomic_init(&manifest->sequence, 0);
@@ -536,7 +536,7 @@ index 6b6f51a..c2c21f2 100644
      atomic_init(&manifest->next_cf_id, 0);
      manifest->bm = NULL;
      manifest->pending = NULL;
-@@ -560,6 +568,12 @@ static manifest_replay_result_t manifest_read_log(tidesdb_manifest_t *manifest,
+@@ -565,6 +573,12 @@ static manifest_replay_result_t manifest_read_log(tidesdb_manifest_t *manifest,
      if (!manifest->bm) return MANIFEST_REPLAY_DAMAGED;
      uint64_t end = 0;
      const manifest_replay_result_t replay = manifest_replay_locked(manifest, &end);
@@ -549,7 +549,7 @@ index 6b6f51a..c2c21f2 100644
      if (replay != MANIFEST_REPLAY_CLEAN) return replay;
      manifest->blank = end == BLOCK_MANAGER_HEADER_SIZE;
      return manifest_note_torn_tail(manifest, end, quiet) == 0 ? replay : MANIFEST_REPLAY_UNREAD;
-@@ -753,6 +767,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
+@@ -771,6 +785,10 @@ static int manifest_commit_inner(tidesdb_manifest_t *manifest, const char *path,
                                      atomic_load(&manifest->sequence), 0, 0,
                                      MANIFEST_NO_PARTITION) != 0)
          result = -1;
@@ -610,11 +610,11 @@ index 0e8a362..8f2850d 100644
      return 0;
  }
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index 0df59f1..b8f3085 100644
+index 539ed74..437ad50 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -415,6 +415,22 @@ static int vlog_adopt_segments(vlog_t *v, uint32_t *unused, size_t *out_unused,
-     int rc = vlog_segment_scan_dir(v->dir, numbers, VLOG_MAX_SEGMENTS, &count);
+     int rc = vlog_segment_scan_dir(v, numbers, VLOG_MAX_SEGMENTS, &count);
      uint64_t max_id = 0;
  
 +    /* a segment of zeros, header and all, is what a power loss leaves of one nothing had synced,
@@ -661,7 +661,7 @@ index 0df59f1..b8f3085 100644
      pthread_mutex_destroy(&v->sync_mu);
      pthread_rwlock_destroy(&v->index_rw);
      for (uint32_t i = 0; i < VLOG_INDEX_SHARDS; i++) free(v->shards[i].buckets);
-@@ -956,6 +976,15 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
+@@ -969,6 +989,15 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      return vlog_respill_counted(v, id, ids, id_count, NULL, out_id, out_disk_bytes, NULL);
  }
  
@@ -677,7 +677,7 @@ index 0df59f1..b8f3085 100644
  /**
   * vlog_sync_segments
   * fsync the segments a barrier covers: every one, or only those written since they were last
-@@ -972,8 +1001,11 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+@@ -985,8 +1014,11 @@ static int vlog_sync_segments(vlog_t *v, const int all)
  {
      pthread_mutex_lock(&v->sync_mu);
      const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
@@ -691,7 +691,7 @@ index 0df59f1..b8f3085 100644
      {
          if (!all && !atomic_load_explicit(&v->segments[i].unsynced, memory_order_acquire)) continue;
          if (!vlog_segment_acquire(v, i)) continue;
-@@ -987,6 +1019,7 @@ static int vlog_sync_segments(vlog_t *v, const int all)
+@@ -1000,6 +1032,7 @@ static int vlog_sync_segments(vlog_t *v, const int all)
                  if (marked)
                      atomic_store_explicit(&v->segments[i].unsynced, 1, memory_order_release);
                  rc = VLOG_ERR_IO;
@@ -699,7 +699,7 @@ index 0df59f1..b8f3085 100644
              }
          }
          vlog_segment_release(v, i);
-@@ -1001,6 +1034,11 @@ int vlog_sync(vlog_t *v)
+@@ -1014,6 +1047,11 @@ int vlog_sync(vlog_t *v)
      return vlog_sync_segments(v, 1);
  }
  
@@ -712,10 +712,10 @@ index 0df59f1..b8f3085 100644
  {
      if (!v) return VLOG_ERR_INVALID;
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
-index c8d97f5..eafa238 100644
+index b7fd7f5..f876554 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
-@@ -478,6 +478,17 @@ int vlog_sync(vlog_t *vlog);
+@@ -477,6 +477,17 @@ int vlog_sync(vlog_t *vlog);
   */
  int vlog_sync_pending(vlog_t *vlog);
  
@@ -734,7 +734,7 @@ index c8d97f5..eafa238 100644
   * vlog_list_segments
   * snapshots the current segment names and logical lengths, for a caller copying the store. a
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index c5206cc..7a66e43 100644
+index 96c8940..5811127 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
 @@ -218,6 +218,15 @@ typedef struct
@@ -766,9 +766,9 @@ index c5206cc..7a66e43 100644
      vlog_segment_t segments[VLOG_MAX_SEGMENTS];
  
      pthread_rwlock_t index_rw;
-@@ -333,6 +347,54 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
+@@ -334,6 +348,54 @@ int vlog_segment_name(uint64_t number, char *out, size_t out_size);
   */
- int vlog_segment_scan_dir(const char *dir, uint64_t *numbers, size_t max, size_t *out_count);
+ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_count);
  
 +/* the states of the segment made ahead of a roll */
 +#define VLOG_SPARE_NONE      0
@@ -822,10 +822,10 @@ index c5206cc..7a66e43 100644
   * vlog_segment_open
   * opens the segment file with this number into the next free table slot
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 90b67fd..a766e9c 100644
+index 70eb1c0..dcf5f54 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
-@@ -148,17 +148,54 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
+@@ -227,17 +227,54 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
      return VLOG_ERR_FULL;
  }
  
@@ -885,7 +885,7 @@ index 90b67fd..a766e9c 100644
      /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
       * retries rather than failing the store outright */
      block_manager_t *bm = NULL;
-@@ -166,8 +203,33 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -245,8 +282,33 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
          v->fdm ? fd_manager_bm_open(v->fdm, &bm, path, v->sync_mode, FD_LABEL_VLOG_SEGMENT)
                 : block_manager_open(&bm, path, v->sync_mode);
      if (opened != 0) return VLOG_ERR_IO;
@@ -919,12 +919,12 @@ index 90b67fd..a766e9c 100644
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
      v->segments[slot].number = number;
      atomic_store_explicit(&v->segments[slot].rc, VLOG_SEG_BASELINE, memory_order_relaxed);
-@@ -189,11 +251,89 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -268,11 +330,89 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
      {
          /* another opener raised it first; retry only while ours is still higher */
      }
 +}
- 
++
 +int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
 +{
 +    if (!v || !out_slot) return VLOG_ERR_INVALID;
@@ -932,7 +932,7 @@ index 90b67fd..a766e9c 100644
 +    uint32_t slot = 0;
 +    const int claimed = vlog_segment_claim_slot(v, &slot);
 +    if (claimed != VLOG_OK) return claimed;
-+
+ 
 +    block_manager_t *bm = NULL;
 +    const int created = vlog_segment_create(v, number, &bm);
 +    if (created != VLOG_OK) return created;
@@ -1009,7 +1009,7 @@ index 90b67fd..a766e9c 100644
  int vlog_segment_acquire(vlog_t *v, uint32_t slot)
  {
      if (!v || slot >= VLOG_MAX_SEGMENTS) return 0;
-@@ -289,9 +429,33 @@ int vlog_segment_roll(vlog_t *v, uint32_t full_slot)
+@@ -368,9 +508,33 @@ int vlog_segment_roll(vlog_t *v, uint32_t full_slot)
          return VLOG_OK;
      }
  
@@ -1046,10 +1046,10 @@ index 90b67fd..a766e9c 100644
  
      pthread_mutex_unlock(&v->roll_mu);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 8e8a9f7..1e92556 100644
+index aa962a4..32e935a 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4788,6 +4788,56 @@ static void engine_mutation(void)
+@@ -5012,6 +5012,56 @@ static void engine_mutation(void)
      if (engine_at_kill()) (void)kill(getpid(), SIGKILL);
  }
  
@@ -1106,7 +1106,7 @@ index 8e8a9f7..1e92556 100644
  int open(const char *path, int flags, ...)
  {
      va_list args;
-@@ -4832,7 +4882,11 @@ int open(const char *path, int flags, ...)
+@@ -5056,7 +5106,11 @@ int open(const char *path, int flags, ...)
          engine_fail_a_flush(EIO);
          return -1;
      }
@@ -1119,7 +1119,7 @@ index 8e8a9f7..1e92556 100644
  }
  
  /* directory fsyncs that are to fail, counted down; negative fails every one */
-@@ -4893,6 +4947,48 @@ static int engine_is_log(const char *path)
+@@ -5117,6 +5171,48 @@ static int engine_is_log(const char *path)
  /* the key log whose removal fails, by the end of its name; empty for none */
  static char engine_failing_klog[ENGINE_TEST_PATH_MAX] = "";
  
@@ -1168,7 +1168,7 @@ index 8e8a9f7..1e92556 100644
  int remove(const char *path)
  {
      engine_mutation();
-@@ -4903,6 +4999,13 @@ int remove(const char *path)
+@@ -5127,6 +5223,13 @@ int remove(const char *path)
          errno = EIO;
          return -1;
      }
@@ -1182,7 +1182,7 @@ index 8e8a9f7..1e92556 100644
      if (atomic_load(&engine_failing_removes) > 0 && engine_is_log(path) && stat(path, &st) == 0 &&
          st.st_size > BLOCK_MANAGER_HEADER_SIZE && engine_takes_one(&engine_failing_removes))
      {
-@@ -4923,6 +5026,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5147,6 +5250,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          (void)kill(getpid(), SIGKILL);
      }
      engine_count_io(fd, 0);
@@ -1190,7 +1190,7 @@ index 8e8a9f7..1e92556 100644
      struct stat st;
      if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
          (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
-@@ -4939,6 +5043,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5163,6 +5267,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
  ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  {
      engine_count_io(fd, 0);
@@ -1198,7 +1198,7 @@ index 8e8a9f7..1e92556 100644
      engine_kill_at_manifest(fd);
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
-@@ -4965,12 +5070,18 @@ int ftruncate(int fd, off_t len)
+@@ -5189,12 +5294,18 @@ int ftruncate(int fd, off_t len)
  int fdatasync(int fd)
  {
      engine_mutation();
@@ -1217,7 +1217,7 @@ index 8e8a9f7..1e92556 100644
      return rc;
  }
  
-@@ -9068,6 +9179,7 @@ int fsync(int fd)
+@@ -9292,6 +9403,7 @@ int fsync(int fd)
      const int held = engine_sync_starts(fd);
      const int rc = (int)syscall(SYS_fsync, fd);
      engine_sync_returns(fd, held);
@@ -1225,7 +1225,7 @@ index 8e8a9f7..1e92556 100644
      return rc;
  }
  
-@@ -14886,6 +14998,508 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -15221,6 +15333,508 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -1734,7 +1734,7 @@ index 8e8a9f7..1e92556 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15107,6 +15721,15 @@ int main(int argc, char **argv)
+@@ -15453,6 +16067,15 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
@@ -1751,7 +1751,7 @@ index 8e8a9f7..1e92556 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 35b9f30..a99cfd4 100644
+index 2deddf3..d5a9686 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -7,6 +7,7 @@
@@ -1762,7 +1762,7 @@ index 35b9f30..a99cfd4 100644
  #include "test_utils.h"
  
  #ifdef __linux__
-@@ -2687,6 +2688,104 @@ void test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot(void)
+@@ -2764,6 +2765,104 @@ void test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot(void)
  #endif
  }
  
@@ -1867,7 +1867,7 @@ index 35b9f30..a99cfd4 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -2752,6 +2851,7 @@ int main(int argc, char **argv)
+@@ -2835,6 +2934,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_manifest_a_non_durable_unsynced_rename_fails_the_next_durable_commit,
               tests_passed);
      RUN_TEST(test_manifest_an_unsynced_periodic_rollover_owes_a_snapshot, tests_passed);
@@ -1876,7 +1876,7 @@ index 35b9f30..a99cfd4 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
  
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
-index aab4a9c..a24fc71 100644
+index 43304a5..298c486 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
 @@ -8,6 +8,7 @@
@@ -1887,7 +1887,7 @@ index aab4a9c..a24fc71 100644
  #include <sys/resource.h> /* the descriptor limit a store with many segments meets */
  #endif
  #include "../src/base/errors.h"
-@@ -1573,6 +1574,67 @@ void test_list_segments_reports_each(void)
+@@ -1824,6 +1825,67 @@ void test_list_segments_reports_each(void)
      vlog_close(v);
  }
  
@@ -1955,11 +1955,11 @@ index aab4a9c..a24fc71 100644
  void test_sync_succeeds(void)
  {
      fresh_dir();
-@@ -1880,6 +1942,7 @@ int main(int argc, char **argv)
+@@ -2188,6 +2250,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_index_grows_without_holding_readers_out, tests_passed);
      RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
      RUN_TEST(test_list_segments_reports_each, tests_passed);
 +    RUN_TEST(test_a_segment_made_ahead_is_the_one_the_roll_takes, tests_passed);
      RUN_TEST(test_sync_succeeds, tests_passed);
-     RUN_TEST(test_invalid_args, tests_passed);
-     RUN_TEST(test_many_values_stress, tests_passed);
+ #ifdef __linux__
+     RUN_TEST(test_sync_failure_is_sticky_and_keeps_the_resident_segment, tests_passed);

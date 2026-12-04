@@ -1,8 +1,8 @@
 diff --git a/src/txn/cf_source.c b/src/txn/cf_source.c
-index abd49b4..e73e7b0 100644
+index 739885a..a66a11e 100644
 --- a/src/txn/cf_source.c
 +++ b/src/txn/cf_source.c
-@@ -133,6 +133,30 @@ static void cf_source_deleted_at(const uint64_t seq, tidesdb_source_version_t *o
+@@ -133,6 +133,32 @@ static void cf_source_deleted_at(const uint64_t seq, tidesdb_source_version_t *o
      out->deleted = 1;
  }
  
@@ -24,6 +24,8 @@ index abd49b4..e73e7b0 100644
 +{
 +    if (vlog_rc == VLOG_ERR_MEMORY || level_set_generation(cf->levels) != layout_at_entry)
 +        return TDB_SOURCE_BUSY;
++    /* bytes that fail their checksum are damage, reported as such at once (upstream eabe415) */
++    if (vlog_rc == VLOG_ERR_CORRUPTION) return TDB_SOURCE_CORRUPTION;
 +    *out = *found;
 +    out->value = NULL;
 +    out->value_size = 0;
@@ -33,32 +35,34 @@ index abd49b4..e73e7b0 100644
  /* the source's point lookup walks the cf's levels top-down and returns the first level that holds a
   * visible version -- the newest, because a shallower level always carries a seq at least as high as
   * any deeper one for the same key. per-level reads are race-safe against a concurrent compaction
-@@ -202,8 +226,8 @@ static tidesdb_source_result_t cf_source_get(void *ctx, uint32_t cf_index, const
+@@ -202,8 +228,8 @@ static tidesdb_source_result_t cf_source_get(void *ctx, uint32_t cf_index, const
          {
              uint8_t *resolved = NULL;
              size_t resolved_len = 0;
--            if (vlog_read(cf->vlog, vlog_id, &resolved, &resolved_len) != VLOG_OK)
--                return TDB_SOURCE_BUSY;
+-            const int rc = vlog_read(cf->vlog, vlog_id, &resolved, &resolved_len);
+-            if (rc != VLOG_OK) return tidesdb_source_vlog_error(rc);
 +            const int vrc = vlog_read(cf->vlog, vlog_id, &resolved, &resolved_len);
 +            if (vrc != VLOG_OK) return cf_source_unresolved(cf, layout_at_entry, vrc, &best, out);
              best.value = resolved;
              best.value_size = resolved_len;
          }
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
-index 0c2c6f1..44384a6 100644
+index e0e9ce9..63cf35e 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
-@@ -62,8 +62,25 @@ static tidesdb_source_result_t l0_source_get(void *ctx, uint32_t cf_index, const
+@@ -62,12 +62,25 @@ static tidesdb_source_result_t l0_source_get(void *ctx, uint32_t cf_index, const
          {
              uint8_t *resolved = NULL;
              size_t resolved_len = 0;
--            if (!actx->vlog || vlog_read(actx->vlog, vlog_id, &resolved, &resolved_len) != VLOG_OK)
--                return TDB_SOURCE_BUSY;
+-            const int read =
+-                actx->vlog ? vlog_read(actx->vlog, vlog_id, &resolved, &resolved_len) : VLOG_ERR_IO;
+-            if (read != VLOG_OK)
 +            const int vrc = actx->vlog ? vlog_read(actx->vlog, vlog_id, &resolved, &resolved_len)
 +                                       : VLOG_ERR_INVALID;
 +            if (vrc != VLOG_OK)
-+            {
-+                free(value);
+             {
+                 free(value);
+-                return tidesdb_source_vlog_error(read);
 +                /* an allocation failure says nothing about the bytes. anything else failed on the
 +                 * reference the memtable holds, whose segment its value-log floor keeps for as long
 +                 * as L0 can reach it (l0_hold_vlog_floor). the floor goes only once the memtable
@@ -66,51 +70,54 @@ index 0c2c6f1..44384a6 100644
 +                 * retries a lost read with no longer meets it, and finds the table its flush
 +                 * installed */
 +                if (vrc == VLOG_ERR_MEMORY) return TDB_SOURCE_BUSY;
++                if (vrc == VLOG_ERR_CORRUPTION) return TDB_SOURCE_CORRUPTION;
 +                out->seq = seq;
 +                out->value = NULL;
 +                out->value_size = 0;
 +                out->ttl = ttl;
 +                out->deleted = 0;
 +                return TDB_SOURCE_LOST;
-+            }
+             }
              free(value);
              value = resolved;
-             value_size = resolved_len;
 diff --git a/src/txn/source.c b/src/txn/source.c
-index 4ba7ff2..0e70ea3 100644
+index 55a3efa..19a8b37 100644
 --- a/src/txn/source.c
 +++ b/src/txn/source.c
-@@ -51,8 +51,10 @@ tidesdb_source_result_t tidesdb_source_stack_get(const tidesdb_source_t *sources
+@@ -69,7 +69,9 @@ tidesdb_source_result_t tidesdb_source_stack_get(const tidesdb_source_t *sources
  
          /* a hit wins immediately -- newest-first ordering makes it the newest visible version. a
           * busy source short-circuits rather than falling through to an older source and risking a
 -         * stale read, since the busy source might hold a newer version the reader must see */
--        if (r == TDB_SOURCE_FOUND || r == TDB_SOURCE_BUSY) return r;
 +         * stale read, since the busy source might hold a newer version the reader must see. a lost
 +         * value is the newest version too, and an older source answering for it would be a stale
 +         * read of exactly that kind */
-+        if (r != TDB_SOURCE_NOT_FOUND) return r;
+         if (r != TDB_SOURCE_NOT_FOUND) return r;
      }
      return TDB_SOURCE_NOT_FOUND;
- }
-@@ -84,7 +86,8 @@ tidesdb_source_result_t tidesdb_source_stack_has_newer(const tidesdb_source_t *s
+@@ -101,8 +103,9 @@ tidesdb_source_result_t tidesdb_source_stack_has_newer(const tidesdb_source_t *s
+         if (!s->get) continue;
          tidesdb_source_version_t v;
          const tidesdb_source_result_t r = s->get(s->ctx, cf_index, key, key_size, seq_ceiling, &v);
-         if (r == TDB_SOURCE_BUSY) return r;
+-        if (r != TDB_SOURCE_FOUND && r != TDB_SOURCE_NOT_FOUND) return r;
 -        if (r == TDB_SOURCE_FOUND)
++        if (r != TDB_SOURCE_FOUND && r != TDB_SOURCE_NOT_FOUND && r != TDB_SOURCE_LOST) return r;
 +        /* a version whose value is lost is still a version, and its seq is all a conflict needs */
 +        if (r == TDB_SOURCE_FOUND || r == TDB_SOURCE_LOST)
          {
              *newer = v.seq > seq_floor;
              free(v.value);
 diff --git a/src/txn/source.h b/src/txn/source.h
-index 52bc67f..475b95f 100644
+index f1355d3..6f3e90f 100644
 --- a/src/txn/source.h
 +++ b/src/txn/source.h
-@@ -29,12 +29,18 @@
+@@ -30,13 +30,20 @@
   * @param TDB_SOURCE_NOT_FOUND the source holds no version of the key visible at the snapshot
   * @param TDB_SOURCE_FOUND the source holds a visible version, returned in the out version
   * @param TDB_SOURCE_BUSY the source is transiently unavailable (e.g. layout moved mid-scan); retry
+- * @param TDB_SOURCE_CORRUPTION, _IO, _MEMORY terminal value-read failures
++ * @param TDB_SOURCE_CORRUPTION, _IO, _MEMORY terminal failures of a source that does not tell a lost
++ *        value apart (the point lookups of the cf and l0 sources answer TDB_SOURCE_LOST instead)
 + * @param TDB_SOURCE_LOST the source holds a visible version whose separated value could not be read
 + *        back, and nothing moved while it tried -- the layout the version was found in is still the
 + *        one published, so the reference it holds is the current one and its bytes are gone, cut or
@@ -121,26 +128,25 @@ index 52bc67f..475b95f 100644
  {
      TDB_SOURCE_NOT_FOUND = 0,
      TDB_SOURCE_FOUND = 1,
--    TDB_SOURCE_BUSY = 2
-+    TDB_SOURCE_BUSY = 2,
-+    TDB_SOURCE_LOST = 3
- } tidesdb_source_result_t;
- 
- /**
+     TDB_SOURCE_BUSY = 2,
++    TDB_SOURCE_LOST = 3,
+     TDB_SOURCE_CORRUPTION = TDB_ERR_CORRUPTION,
+     TDB_SOURCE_IO = TDB_ERR_IO,
+     TDB_SOURCE_MEMORY = TDB_ERR_MEMORY
 diff --git a/src/txn/txn.c b/src/txn/txn.c
-index d54a804..caef160 100644
+index 208849e..b0bd950 100644
 --- a/src/txn/txn.c
 +++ b/src/txn/txn.c
-@@ -371,6 +371,7 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
+@@ -372,6 +372,7 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
                           const tidesdb_source_t *sources, int num_sources, const uint64_t snapshot,
-                          uint8_t **value, size_t *value_size, int record_read)
+                          uint8_t **value, size_t *value_size, int64_t *ttl, int record_read)
  {
 +    int lost = 0;
      for (int attempt = 0; attempt < TDB_TXN_BUSY_RETRY_MAX; attempt++)
      {
          tidesdb_source_version_t v;
-@@ -406,6 +407,14 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
-             *value_size = v.value_size;
+@@ -413,6 +414,14 @@ static int txn_get_store(tdb_txn_t *txn, uint32_t cf_index, const uint8_t *key,
+             if (ttl) *ttl = v.ttl > 0 ? v.ttl : -1;
              return TDB_SUCCESS;
          }
 +        /* the version is there and its bytes are not. a loss is not contention, so it is walked
@@ -151,9 +157,9 @@ index d54a804..caef160 100644
 +            if (++lost >= TDB_TXN_LOST_WALK_MAX) return TDB_ERR_IO;
 +            continue;
 +        }
+         if (r < 0) return (int)r;
          /* TDB_SOURCE_BUSY -- back off and retry; never surface it */
          if (attempt < TDB_TXN_BUSY_SPIN_THRESHOLD)
-             cpu_pause();
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
 index bc28813..c983002 100644
 --- a/src/txn/txn_internal.h
@@ -173,10 +179,10 @@ index bc28813..c983002 100644
   * txn_leave_registry
   * leave the live-transaction registry once, when the txn reaches a terminal state or is freed, so
 diff --git a/test/cf_source__tests.c b/test/cf_source__tests.c
-index f9bb7cb..8838bff 100644
+index 0ce1237..a5d22c2 100644
 --- a/test/cf_source__tests.c
 +++ b/test/cf_source__tests.c
-@@ -13,6 +13,12 @@
+@@ -14,6 +14,12 @@
  #include "../src/txn/cf_source.h"
  #include "test_utils.h"
  
@@ -189,7 +195,7 @@ index f9bb7cb..8838bff 100644
  /* the cf sstable source reads one column family's on-disk levels as a transaction read source.
   * these tests build a real cf, flush sstables into it, and drive cf_source directly: snapshot
   * visibility, highest-seq-wins across overlapping L1 files, tombstones, spilled-value resolution
-@@ -248,6 +254,111 @@ void test_cf_source_spilled_value(void)
+@@ -256,6 +262,111 @@ void test_cf_source_spilled_value(void)
      cs_db_close(&db);
  }
  
@@ -301,7 +307,7 @@ index f9bb7cb..8838bff 100644
  /* a newer version flushed to L1 shadows an older one sitting at L2, and a snapshot below the L1
   * version still sees the L2 version -- top-down with per-level snapshot filtering */
  void test_cf_source_top_down_levels(void)
-@@ -560,6 +671,10 @@ int main(int argc, char **argv)
+@@ -716,6 +827,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_cf_source_snapshot_visibility, tests_passed);
      RUN_TEST(test_cf_source_tombstone, tests_passed);
      RUN_TEST(test_cf_source_spilled_value, tests_passed);
@@ -313,10 +319,10 @@ index f9bb7cb..8838bff 100644
      RUN_TEST(test_cf_source_l1_shadows_a_newer_l2, tests_passed);
      RUN_TEST(test_cf_source_a_move_into_an_empty_level_never_hides_the_newer_version, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 1e92556..fce47f7 100644
+index 32e935a..dd35106 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3804,8 +3804,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -4028,8 +4028,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
   * library's calls, and the rest go on to the kernel */
  static _Atomic(uint64_t) engine_bad_inode = 0;
  
@@ -348,7 +354,7 @@ index 1e92556..fce47f7 100644
      const uint64_t inode = atomic_load(&engine_bad_inode);
      struct stat st;
      if (inode != 0 && offset + (int64_t)count > ENGINE_TEST_BAD_PAGE &&
-@@ -10704,6 +10727,96 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
+@@ -10928,6 +10951,96 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -445,7 +451,7 @@ index 1e92556..fce47f7 100644
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -15668,6 +15781,9 @@ int main(int argc, char **argv)
+@@ -16008,6 +16121,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_vlog_gc, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_an_iterator_reads, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names, tests_passed);

@@ -1,7 +1,8 @@
 diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
+index 04b7d79..8d76dbf 100644
 --- a/src/sstable/sstable_builder.c
 +++ b/src/sstable/sstable_builder.c
-@@ -66,6 +66,11 @@
+@@ -66,6 +66,11 @@ struct sstable_builder
      sstable_vlog_ref_t *vlog_refs;
      uint32_t vlog_ref_count;
      uint32_t vlog_ref_cap;
@@ -13,7 +14,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
  };
  
  /**
-@@ -76,6 +81,9 @@
+@@ -76,6 +81,9 @@ struct sstable_builder
   * @param vlog_id the value's logical id
   * @return TDB_SUCCESS, or TDB_ERR_MEMORY when the histogram could not grow
   */
@@ -23,7 +24,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
  static int sstable_builder_note_value(sstable_builder_t *builder, uint64_t vlog_id)
  {
      uint64_t segment = 0;
-@@ -86,7 +94,21 @@
+@@ -86,7 +94,21 @@ static int sstable_builder_note_value(sstable_builder_t *builder, uint64_t vlog_
           * there is nothing to attribute. a read of it would fail the same way */
          return TDB_SUCCESS;
      }
@@ -45,7 +46,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
      size_t lo = 0;
      size_t hi = builder->vlog_ref_count;
      while (lo < hi)
-@@ -336,12 +358,18 @@
+@@ -337,12 +359,18 @@ int sstable_builder_add_reference(sstable_builder_t *builder, const uint8_t *key
      {
          /* copied rather than decoded and re-encoded when its chain is the family's, so the rewrite
           * costs a read and an append rather than two codec passes per value */
@@ -68,7 +69,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
              if (noted != TDB_SUCCESS) return noted;
              return sstable_builder_emit(builder, key, key_size, NULL, value_size, new_id, seq, ttl,
                                          flags);
-@@ -605,6 +633,11 @@
+@@ -607,6 +635,11 @@ int sstable_builder_finish(sstable_builder_t *builder, sstable_t **out, uint64_t
  {
      if (!builder || !out) return TDB_ERR_INVALID_ARGS;
  
@@ -80,7 +81,7 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
      btree_t *tree = NULL;
      if (btree_builder_finish(builder->btree_builder, &tree) != 0) return TDB_ERR_MEMORY;
      btree_builder_free(builder->btree_builder);
-@@ -661,6 +694,9 @@
+@@ -663,6 +696,9 @@ int sstable_builder_finish(sstable_builder_t *builder, sstable_t **out, uint64_t
  void sstable_builder_free(sstable_builder_t *builder)
  {
      if (!builder) return;
@@ -91,9 +92,10 @@ diff --git a/src/sstable/sstable_builder.c b/src/sstable/sstable_builder.c
       * left to the caller on an unfinished build, or already moved into the sstable on a finished
       * one */
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index f36cdba..681b7db 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
-@@ -655,8 +655,77 @@
+@@ -669,8 +669,77 @@ static int vlog_respill_decoded(vlog_t *v, const vlog_id_t id, const uint8_t *id
      return rc;
  }
  
@@ -172,7 +174,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  {
      if (!v || id == VLOG_ID_INVALID || !out_id || id_count < 0 ||
          id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
-@@ -703,7 +772,12 @@
+@@ -717,7 +786,12 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
       * so it is decoded and encoded afresh, as a respill always was */
      if (stored_count != id_count ||
          (id_count > 0 && memcmp(src + VLOG_BLK_HDR_SIZE, ids, (size_t)id_count) != 0))
@@ -186,7 +188,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  
      /* the same chain, so the stored bytes are already what an encode would produce: the block is
       * copied under a fresh id and the codec is not run at all. a merge rewriting the values of a
-@@ -714,21 +788,25 @@
+@@ -728,21 +802,25 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
      memcpy(payload, src, payload_len);
      const uint64_t new_id = atomic_fetch_add(&v->next_id, 1);
      encode_uint64_le_compat(payload, new_id);
@@ -220,7 +222,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
      if (out_disk_bytes) *out_disk_bytes = disk;
      if (rc == VLOG_OK && v)
      {
-@@ -740,6 +818,20 @@
+@@ -754,6 +832,20 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      return rc;
  }
  
@@ -242,9 +244,10 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  {
      if (!v) return VLOG_ERR_INVALID;
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index 2791653..d7c4d60 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
-@@ -338,6 +338,66 @@
+@@ -337,6 +337,66 @@ int vlog_should_respill(vlog_t *vlog, vlog_id_t id);
  int vlog_respill(vlog_t *vlog, vlog_id_t id, const uint8_t *ids, int id_count,
                   vlog_id_t *out_id, uint64_t *out_disk_bytes);
  
@@ -312,9 +315,10 @@ diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
   * vlog_evict_idle_segments
   * gives back the descriptors of sealed segments nothing is reading, leaving the segments usable --
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index 56db761..cc23655 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
-@@ -346,6 +346,71 @@
+@@ -448,6 +448,71 @@ void test_respill_copies_a_block_under_its_own_chain(void)
      vlog_close(v);
  }
  
@@ -386,9 +390,9 @@ diff --git a/test/vlog__tests.c b/test/vlog__tests.c
  void test_compression_compressible(void)
  {
      fresh_dir();
-@@ -1503,6 +1568,7 @@
-     RUN_TEST(test_concurrent_reads_writes_and_reclaim, tests_passed);
-     RUN_TEST(test_reclaim_never_retires_a_segment_a_roll_is_publishing, tests_passed);
+@@ -1801,6 +1866,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_vlog_failed_write_rolls_to_a_fresh_segment, tests_passed);
+ #endif
      RUN_TEST(test_respill_copies_a_block_under_its_own_chain, tests_passed);
 +    RUN_TEST(test_respill_batched_publishes_on_flush, tests_passed);
      PRINT_TEST_RESULTS(tests_passed, tests_failed);

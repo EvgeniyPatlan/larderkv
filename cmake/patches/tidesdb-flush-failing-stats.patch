@@ -1,5 +1,5 @@
 diff --git a/doc/04-reference/statistics.md b/doc/04-reference/statistics.md
-index c03025e..d6501a6 100644
+index 6489ab3..2a43838 100644
 --- a/doc/04-reference/statistics.md
 +++ b/doc/04-reference/statistics.md
 @@ -198,6 +198,20 @@ staging ring. That is worth knowing when reading them, because the two look diff
@@ -24,10 +24,10 @@ index c03025e..d6501a6 100644
  any live transaction holds, at repeatable read and stronger, and it is what gates tombstone
  reclamation — a long-running transaction holds it back and keeps garbage alive. A read-committed
 diff --git a/include/db.h b/include/db.h
-index 0a7d545..84dfb98 100644
+index 7e5f065..f048cce 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -678,6 +678,14 @@ typedef struct
+@@ -685,6 +685,14 @@ typedef struct
   * any of these means flush did not keep up with ingestion
   * @param immutable_memtable_bytes memory the immutables awaiting flush held when they were sealed,
   * the figure memtable_l0_queue_max_bytes is compared against
@@ -42,7 +42,7 @@ index 0a7d545..84dfb98 100644
   */
  typedef struct tidesdb_db_stats_t
  {
-@@ -741,6 +749,10 @@ typedef struct tidesdb_db_stats_t
+@@ -748,6 +756,10 @@ typedef struct tidesdb_db_stats_t
      uint64_t write_stall_us;
      uint64_t write_stall_ceiling_hits;
      size_t immutable_memtable_bytes;
@@ -54,7 +54,7 @@ index 0a7d545..84dfb98 100644
  
  /* ===== defaults ===== */
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index d9861d9..5616682 100644
+index e434639..4ae14c3 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -629,6 +629,9 @@ static int engine_open_threads(tidesdb_t *db)
@@ -111,7 +111,7 @@ index a366663..57635ae 100644
      if (rc == TDB_SUCCESS) return was_stuck ? ENGINE_FLUSH_AGAIN : ENGINE_FLUSH_NOTHING_NEW;
      if (rc == TDB_ERR_BUSY) return was_held ? ENGINE_FLUSH_NOTHING_NEW : ENGINE_FLUSH_HELD;
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
-index 47f77db..4c4e16e 100644
+index 218cade..ca94120 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
 @@ -463,6 +463,13 @@ int engine_get_db_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
@@ -154,10 +154,10 @@ index 0fd09ff..3488033 100644
      int flush_retry_after;
  
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 9c9a260..f67346f 100644
+index 7f54699..52654c8 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -13095,6 +13095,123 @@ void test_engine_a_held_flush_is_logged_once(void)
+@@ -13430,6 +13430,123 @@ void test_engine_a_held_flush_is_logged_once(void)
  #endif
  }
  
@@ -281,7 +281,7 @@ index 9c9a260..f67346f 100644
  /* value-log ids at open: a store whose segments lost values that tables or logs still name */
  #define ENGINE_TEST_IDS_KEYS  120
  #define ENGINE_TEST_IDS_BYTES 3000
-@@ -14466,6 +14583,7 @@ int main(int argc, char **argv)
+@@ -14812,6 +14929,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
      RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
      RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);

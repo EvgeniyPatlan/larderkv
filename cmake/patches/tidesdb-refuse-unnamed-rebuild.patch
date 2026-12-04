@@ -1,5 +1,5 @@
 diff --git a/doc/03-administration/troubleshooting.md b/doc/03-administration/troubleshooting.md
-index 52d0e51..9f955b1 100644
+index b8a2175..40a61b9 100644
 --- a/doc/03-administration/troubleshooting.md
 +++ b/doc/03-administration/troubleshooting.md
 @@ -180,14 +180,25 @@ If the rate is high enough to hurt:
@@ -137,7 +137,7 @@ index e84f4d7..0e60eda 100644
  
  The manifest commit is the **publication point**, and everything else is arranged around it:
 diff --git a/doc/06-appendix/configuration.md b/doc/06-appendix/configuration.md
-index 776285f..71b8b56 100644
+index d384f5c..13f76ec 100644
 --- a/doc/06-appendix/configuration.md
 +++ b/doc/06-appendix/configuration.md
 @@ -33,6 +33,7 @@ by the call that takes them and may be freed immediately after.
@@ -149,18 +149,19 @@ index 776285f..71b8b56 100644
  | `memtable_l0_queue_stall_threshold` | 16 | Sealed-memtable queue depth at which ingest is paced; writers throttle in a band below it and are held at it, always with a ceiling. It also sets the L1 tier's marks — dwell from half of it, wait at it — so it governs **two of three** admission signals. The staging ring is the third and paces independently on `memtable_write_buffer_size`, so raising this may still not reduce stalling |
  | `txn_timeout_seconds` | 0 (no timeout) | How long a transaction may stay active before the next operation on it expires it. An unresolved transaction holds its snapshot and its reservations, which keeps the reclamation floor down, so bound this if callers may leak transactions. A single transaction overrides it with [`tidesdb_txn_set_timeout`](/reference/transaction#tidesdb_txn_set_timeout) |
 diff --git a/doc/06-appendix/error-codes.md b/doc/06-appendix/error-codes.md
-index dad2188..ad56abf 100644
+index a0f6659..30f439f 100644
 --- a/doc/06-appendix/error-codes.md
 +++ b/doc/06-appendix/error-codes.md
-@@ -32,6 +32,7 @@ Every public function returns `TDB_SUCCESS` (0) or one of these. They are negati
+@@ -32,6 +32,8 @@ Every public function returns `TDB_SUCCESS` (0) or one of these. They are negati
  | `TDB_ERR_NO_SPACE` | -15 | The device or filesystem is out of space |
  | `TDB_ERR_TXN_ABORTED` | -16 | Another thread aborted the transaction through `tidesdb_txn_request_abort` |
  | `TDB_ERR_TOO_OLD` | -17 | The sequence asked for is older than the oldest reconstructable point in time |
-+| `TDB_ERR_NAMES_LOST` | -18 | The manifest lost the names of families that have data, and the open was asked to refuse that |
++| `TDB_ERR_ROOT_EXECUTION` | -18 | The engine was opened as root; database files would be owned by root |
++| `TDB_ERR_NAMES_LOST` | -19 | The manifest lost the names of families that have data, and the open was asked to refuse that |
  
  ## The two that mean "ask again"
  
-@@ -93,6 +94,7 @@ Retry with a short backoff.
+@@ -95,6 +97,7 @@ Retry with a short backoff.
  | `TDB_ERR_TXN_EXPIRED` | The first operation on a transaction whose timeout has passed. Only when a timeout was set, by `txn_timeout_seconds` or `tidesdb_txn_set_timeout`; it is reported once and the transaction is then aborted |
  | `TDB_ERR_TXN_ABORTED` | Every operation on a transaction after another thread called `tidesdb_txn_request_abort` on it, the commit included. Distinct from `TDB_ERR_CONFLICT` on purpose: a conflict is the engine's own verdict between two writers, where this says an outside authority ruled and the engine never weighed in |
  | `TDB_ERR_TOO_OLD` | `tidesdb_txn_begin_at_seq` for a sequence a collection has already run below. It is not a transient condition and retrying never clears it -- the versions that point named are gone, and the boundary only moves further away. Hold a snapshot in advance for a point in time you know you will want |
@@ -169,21 +170,21 @@ index dad2188..ad56abf 100644
  | `TDB_ERR_TOO_LARGE` | `tidesdb_recover_prepared` when the buffer is too small, and `tidesdb_create_column_family` when the family id space is spent |
  | `TDB_ERR_CORRUPTION` | Open and read paths, on undecodable on-disk data |
 diff --git a/include/db.h b/include/db.h
-index 8c3b9e1..0a7d545 100644
+index 591e019..7e5f065 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -163,6 +163,10 @@ typedef enum
-  * whatever survived instead of what was true */
- #define TDB_ERR_TOO_OLD -17
+@@ -169,6 +169,10 @@ typedef enum
+  */
+ #define TDB_ERR_ROOT_EXECUTION -18
  
 +/* the manifest lost the names of families that have data, and the open was asked to refuse that
 + * (refuse_unnamed_rebuild). nothing was changed */
-+#define TDB_ERR_NAMES_LOST -18
++#define TDB_ERR_NAMES_LOST -19
 +
  /**
   * tidesdb_strerror
   * a short human-readable description of a result code, for logging and error messages
-@@ -381,6 +385,14 @@ typedef struct tidesdb_column_family_config_t
+@@ -387,6 +391,14 @@ typedef struct tidesdb_column_family_config_t
   * a host may have; this bounds the bytes beside it. writers dwell from three quarters of it and
   * wait at it, as they do at the count, and a wait is bounded the same way. an immutable is weighed
   * as it was sealed, skip list and range deletes; its whole-key bloom is not counted
@@ -198,7 +199,7 @@ index 8c3b9e1..0a7d545 100644
   */
  typedef struct tidesdb_config_t
  {
-@@ -404,6 +416,7 @@ typedef struct tidesdb_config_t
+@@ -410,6 +422,7 @@ typedef struct tidesdb_config_t
      int64_t txn_timeout_seconds;
      int memtable_whole_key_bloom;
      size_t memtable_l0_queue_max_bytes;
@@ -206,7 +207,7 @@ index 8c3b9e1..0a7d545 100644
  } tidesdb_config_t;
  
  /* ===== statistics ===== */
-@@ -779,7 +792,8 @@ long tidesdb_raise_open_file_limit(long desired);
+@@ -786,7 +799,8 @@ long tidesdb_raise_open_file_limit(long desired);
   * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS on a bad argument or an unformattable path,
   * TDB_ERR_LOCKED when another handle already holds the directory -- a second open from this
   * process or from any other -- TDB_ERR_MEMORY, TDB_ERR_IO if the directory, manifest, value log or
@@ -217,20 +218,20 @@ index 8c3b9e1..0a7d545 100644
  int tidesdb_open(const tidesdb_config_t *config, tidesdb_t **db);
  
 diff --git a/src/base/errors.c b/src/base/errors.c
-index 5a594ee..fead09a 100644
+index 2adab87..c3523ed 100644
 --- a/src/base/errors.c
 +++ b/src/base/errors.c
-@@ -50,6 +50,8 @@ const char *tidesdb_strerror(const int code)
-             return "transaction aborted by another thread";
-         case TDB_ERR_TOO_OLD:
+@@ -52,6 +52,8 @@ const char *tidesdb_strerror(const int code)
              return "sequence is older than the oldest reconstructable point in time";
+         case TDB_ERR_ROOT_EXECUTION:
+             return "cannot open as root; database files would be owned by root";
 +        case TDB_ERR_NAMES_LOST:
 +            return "the manifest lost the names of families that have data";
          default:
              return "unknown error";
      }
 diff --git a/src/db.c b/src/db.c
-index 0c67910..d059fb4 100644
+index cdd520a..5504c59 100644
 --- a/src/db.c
 +++ b/src/db.c
 @@ -83,6 +83,7 @@ tidesdb_config_t tidesdb_default_config(void)
@@ -242,7 +243,7 @@ index 0c67910..d059fb4 100644
  }
  
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index fe283e5..23b5d99 100644
+index c1abacc..6f03bd8 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -466,6 +466,8 @@ static int engine_open_stores(tidesdb_t *db)
@@ -254,7 +255,7 @@ index fe283e5..23b5d99 100644
      db->manifest = tidesdb_manifest_open(path);
      if (!db->manifest) return TDB_ERR_IO;
  
-@@ -716,6 +718,8 @@ void engine_close(tidesdb_t *db)
+@@ -752,6 +754,8 @@ void engine_close(tidesdb_t *db)
      /* an unresolved prepared batch is durable in the log, so dropping the staged copy here loses
       * nothing -- the next open stages it again from the same records */
      tdb_prepare_stage_free(db->prepared);
@@ -264,10 +265,10 @@ index fe283e5..23b5d99 100644
      engine_close_wal(db, db->wal_bm);
      if (db->flush_queue) queue_free(db->flush_queue);
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index f959649..a946a7c 100644
+index 13fb74d..3d4a889 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -168,6 +168,18 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
+@@ -176,6 +176,18 @@ int engine_collect_sstables(tidesdb_t *db, sstable_t ***out);
   */
  int engine_sweep_orphan_sstables(tidesdb_t *db);
  
@@ -641,7 +642,7 @@ index 2cc94e8..6ef6105 100644
   * tidesdb_manifest_add_cf
   * registers a column family (or updates its name and config) in the manifest registry
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index 4d18705..2f6fb39 100644
+index d4e2d00..b2387d2 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
 @@ -112,9 +112,11 @@ static manifest_replay_result_t manifest_replay_locked(tidesdb_manifest_t *manif
@@ -671,7 +672,7 @@ index 4d18705..2f6fb39 100644
      manifest->torn_tail = 1;
      return 0;
  }
-@@ -542,6 +545,54 @@ static int manifest_open_log(tidesdb_manifest_t *manifest)
+@@ -547,6 +550,54 @@ static int manifest_open_log(tidesdb_manifest_t *manifest)
      return 0;
  }
  
@@ -726,7 +727,7 @@ index 4d18705..2f6fb39 100644
  tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
  {
      if (!path) return NULL;
-@@ -557,14 +608,7 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
+@@ -562,14 +613,7 @@ tidesdb_manifest_t *tidesdb_manifest_open(const char *path)
          return NULL;
      }
  
@@ -743,10 +744,10 @@ index 4d18705..2f6fb39 100644
       * hid would have the caller sweep what they name, and healing would rewrite a log that may well
       * be whole */
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
-index 93966a3..18e78a7 100644
+index 3262e1e..8a84aad 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
-@@ -295,6 +295,15 @@ int tidesdb_wal_next_block(block_manager_t *wal, tidesdb_wal_pos_t *at, block_ma
+@@ -300,6 +300,15 @@ int tidesdb_wal_next_block(block_manager_t *wal, tidesdb_wal_pos_t *at, block_ma
      return TDB_SUCCESS;
  }
  
@@ -762,7 +763,7 @@ index 93966a3..18e78a7 100644
  int tidesdb_l0_scan_aborts(block_manager_t *wal, tidesdb_l0_aborted_set_t *out)
  {
      if (!wal || !out) return TDB_ERR_INVALID_ARGS;
-@@ -304,10 +313,7 @@ int tidesdb_l0_scan_aborts(block_manager_t *wal, tidesdb_l0_aborted_set_t *out)
+@@ -309,10 +318,7 @@ int tidesdb_l0_scan_aborts(block_manager_t *wal, tidesdb_l0_aborted_set_t *out)
      block_manager_block_t *block;
      while ((rc = tidesdb_wal_next_block(wal, &at, &block)) == TDB_SUCCESS && block)
      {
@@ -1093,31 +1094,24 @@ index fe3d907..fde6d18 100644
      RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
 diff --git a/test/base_errors__tests.c b/test/base_errors__tests.c
-index 8ba281a..4d79277 100644
+index 25cda67..558b11e 100644
 --- a/test/base_errors__tests.c
 +++ b/test/base_errors__tests.c
-@@ -60,11 +60,11 @@ void test_strerror_distinct_messages(void)
-  * someone reads a log and finds an error that will not say what it is */
- void test_strerror_covers_every_public_code(void)
- {
--    static const int codes[] = {TDB_SUCCESS,          TDB_ERR_MEMORY,      TDB_ERR_INVALID_ARGS,
--                                TDB_ERR_NOT_FOUND,    TDB_ERR_IO,          TDB_ERR_CORRUPTION,
--                                TDB_ERR_EXISTS,       TDB_ERR_CONFLICT,    TDB_ERR_TOO_LARGE,
--                                TDB_ERR_MEMORY_LIMIT, TDB_ERR_INVALID_DB,  TDB_ERR_LOCKED,
--                                TDB_ERR_READONLY,     TDB_ERR_TXN_EXPIRED, TDB_ERR_NO_SPACE};
-+    static const int codes[] = {
-+        TDB_SUCCESS,       TDB_ERR_MEMORY,       TDB_ERR_INVALID_ARGS, TDB_ERR_NOT_FOUND,
-+        TDB_ERR_IO,        TDB_ERR_CORRUPTION,   TDB_ERR_EXISTS,       TDB_ERR_CONFLICT,
-+        TDB_ERR_TOO_LARGE, TDB_ERR_MEMORY_LIMIT, TDB_ERR_INVALID_DB,   TDB_ERR_LOCKED,
-+        TDB_ERR_READONLY,  TDB_ERR_TXN_EXPIRED,  TDB_ERR_NO_SPACE,     TDB_ERR_NAMES_LOST};
+@@ -64,7 +64,8 @@ void test_strerror_covers_every_public_code(void)
+         TDB_SUCCESS,       TDB_ERR_MEMORY,       TDB_ERR_INVALID_ARGS, TDB_ERR_NOT_FOUND,
+         TDB_ERR_IO,        TDB_ERR_CORRUPTION,   TDB_ERR_EXISTS,       TDB_ERR_CONFLICT,
+         TDB_ERR_TOO_LARGE, TDB_ERR_MEMORY_LIMIT, TDB_ERR_INVALID_DB,   TDB_ERR_LOCKED,
+-        TDB_ERR_READONLY,  TDB_ERR_TXN_EXPIRED,  TDB_ERR_NO_SPACE,     TDB_ERR_ROOT_EXECUTION};
++        TDB_ERR_READONLY,  TDB_ERR_TXN_EXPIRED,  TDB_ERR_NO_SPACE,     TDB_ERR_ROOT_EXECUTION,
++        TDB_ERR_NAMES_LOST};
  
      for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++)
      {
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 580c547..ea0e9c8 100644
+index 726c3fd..968cda2 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -118,11 +118,15 @@ static int tests_failed = 0;
+@@ -124,11 +124,15 @@ static int tests_failed = 0;
  /* the generation holding the prepare, the active one, and one for the rotation in flight */
  #define ENGINE_TEST_WAL_PIN_ALLOWED 3
  
@@ -1133,7 +1127,7 @@ index 580c547..ea0e9c8 100644
      return cfg;
  }
  
-@@ -4501,6 +4505,10 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4725,6 +4729,10 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -1144,7 +1138,7 @@ index 580c547..ea0e9c8 100644
  /* the call that changes a file or the directory at which this process is killed, counted down to
   * it; 0 for none. with engine_kill_torn a write there is made as far as its middle first */
  static _Atomic(int) engine_kill_at = 0;
-@@ -4509,6 +4517,10 @@ static _Atomic(int) engine_kill_torn = 0;
+@@ -4733,6 +4741,10 @@ static _Atomic(int) engine_kill_torn = 0;
  /* the file the next write to fails, by inode; 0 for none */
  static _Atomic(uint64_t) engine_unwritable_inode = 0;
  
@@ -1155,7 +1149,7 @@ index 580c547..ea0e9c8 100644
  static int engine_at_kill(void)
  {
      return atomic_load(&engine_kill_at) > 0 && atomic_fetch_sub(&engine_kill_at, 1) == 1;
-@@ -4526,7 +4538,21 @@ int open(const char *path, int flags, ...)
+@@ -4750,7 +4762,21 @@ int open(const char *path, int flags, ...)
      const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
      va_end(args);
      if ((flags & O_CREAT) && access(path, F_OK) != 0) engine_mutation();
@@ -1177,7 +1171,7 @@ index 580c547..ea0e9c8 100644
      if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
          strcmp(path + len - tail, engine_failing_open) == 0)
      {
-@@ -5692,6 +5718,7 @@ static int engine_crash_round(char *db_path, const int sync_mode, const int nth,
+@@ -5916,6 +5942,7 @@ static int engine_crash_round(char *db_path, const int sync_mode, const int nth,
  
      tidesdb_t *db = NULL;
      tidesdb_config_t cfg = engine_test_config(db_path);
@@ -1185,7 +1179,7 @@ index 580c547..ea0e9c8 100644
      const int rc = tidesdb_open(&cfg, &db);
      const int healed = rc == TDB_SUCCESS ? tidesdb_manifest_self_healed(db->manifest) : -1;
      if (healed != 0)
-@@ -5845,6 +5872,44 @@ void test_engine_a_heal_brings_back_nothing_without_writes(void)
+@@ -6069,6 +6096,44 @@ void test_engine_a_heal_brings_back_nothing_without_writes(void)
  #endif
  }
  
@@ -1230,7 +1224,7 @@ index 580c547..ea0e9c8 100644
  /* a record that names a family no database could have is not followed, its checksum
   * notwithstanding: registered, it would leave a flush no room for the families beside it, whose
   * writes go */
-@@ -6549,6 +6614,672 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
+@@ -6773,6 +6838,672 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
  #endif
  }
  
@@ -1903,7 +1897,7 @@ index 580c547..ea0e9c8 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -11049,6 +11780,7 @@ int main(int argc, char **argv)
+@@ -11389,6 +12120,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_damaged_last_block_keeps_the_family_it_named, tests_passed);
      RUN_TEST(test_engine_no_ordinary_crash_heals, tests_passed);
      RUN_TEST(test_engine_a_heal_brings_back_nothing_without_writes, tests_passed);
@@ -1911,7 +1905,7 @@ index 580c547..ea0e9c8 100644
      RUN_TEST(test_engine_a_heal_refuses_a_forged_family_id, tests_passed);
      RUN_TEST(test_engine_a_heal_finds_a_name_that_is_free, tests_passed);
      RUN_TEST(test_engine_a_heal_that_fails_changes_nothing, tests_passed);
-@@ -11062,6 +11794,16 @@ int main(int argc, char **argv)
+@@ -11402,6 +12134,16 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_an_empty_manifest_is_only_believed_without_tables, tests_passed);
      RUN_TEST(test_engine_zeroes_after_the_manifest_lose_nothing, tests_passed);
      RUN_TEST(test_engine_a_heal_hands_out_no_implausible_id, tests_passed);

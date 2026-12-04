@@ -1,5 +1,5 @@
 diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
-index 5490f78..c6bb409 100644
+index 3c8c373..ae5e56e 100644
 --- a/doc/05-internals/invariants.md
 +++ b/doc/05-internals/invariants.md
 @@ -50,6 +50,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
@@ -394,10 +394,10 @@ index 04f4da2..f13d245 100644
  }
  
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 7170953..9204b7e 100644
+index 9171c8b..5e5a816 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4674,6 +4674,9 @@ static _Atomic(int) engine_dir_fsync_failures = 0;
+@@ -4898,6 +4898,9 @@ static _Atomic(int) engine_dir_fsync_failures = 0;
  /* renames onto a path that ends this way fail with EIO while it is set */
  static char engine_failing_rename[ENGINE_TEST_PATH_MAX];
  
@@ -407,7 +407,7 @@ index 7170953..9204b7e 100644
  /* the file synced last, by inode, and whether that was the file the manifest was last replaced by.
   * -1 while nothing has replaced it */
  static _Atomic(uint64_t) engine_synced_inode = 0;
-@@ -4694,6 +4697,13 @@ int rename(const char *from, const char *to)
+@@ -4918,6 +4921,13 @@ int rename(const char *from, const char *to)
          errno = EIO;
          return -1;
      }
@@ -421,7 +421,7 @@ index 7170953..9204b7e 100644
      struct stat st;
      if (strcmp(to, ENGINE_TEST_MANIFEST_PATH) == 0 && stat(from, &st) == 0)
          atomic_store(&engine_manifest_synced,
-@@ -4701,9 +4711,29 @@ int rename(const char *from, const char *to)
+@@ -4925,9 +4935,29 @@ int rename(const char *from, const char *to)
      return (int)syscall(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to);
  }
  
@@ -451,7 +451,7 @@ index 7170953..9204b7e 100644
      if (syscall(SYS_unlinkat, AT_FDCWD, path, 0) == 0) return 0;
      if (errno != EISDIR && errno != EPERM) return -1;
      return (int)syscall(SYS_unlinkat, AT_FDCWD, path, AT_REMOVEDIR);
-@@ -4737,6 +4767,18 @@ ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
+@@ -4961,6 +4991,18 @@ ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  int ftruncate(int fd, off_t len)
  {
      engine_mutation();
@@ -470,7 +470,7 @@ index 7170953..9204b7e 100644
      return (int)syscall(SYS_ftruncate, fd, len);
  }
  
-@@ -12372,6 +12414,402 @@ void test_engine_flushes_that_fail_at_random_keep_their_order(void)
+@@ -12707,6 +12749,402 @@ void test_engine_flushes_that_fail_at_random_keep_their_order(void)
  #endif
  }
  
@@ -873,7 +873,7 @@ index 7170953..9204b7e 100644
  #ifdef __linux__
  static void engine_wait_creates(const int n)
  {
-@@ -12725,6 +13163,11 @@ int main(int argc, char **argv)
+@@ -13071,6 +13509,11 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_close_that_cannot_flush_leaks_nothing, tests_passed);
      RUN_TEST(test_engine_a_lasting_flush_failure_is_recovered_from, tests_passed);
      RUN_TEST(test_engine_flushes_that_fail_at_random_keep_their_order, tests_passed);

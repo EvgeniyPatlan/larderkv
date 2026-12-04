@@ -1,4 +1,5 @@
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
+index de0e5a3..71c48f6 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -129,8 +129,14 @@ typedef enum
@@ -27,6 +28,7 @@ diff --git a/src/io/block_manager.h b/src/io/block_manager.h
      pthread_cond_t buf_work_cv;
      pthread_cond_t buf_durable_cv;
 diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
+index 4b4fd67..d13638a 100644
 --- a/src/io/block_manager_core.c
 +++ b/src/io/block_manager_core.c
 @@ -218,6 +218,8 @@ static int bm_truncate_and_reset(block_manager_t *bm, uint64_t size)
@@ -48,9 +50,10 @@ diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
      m->sync_mode = sync_mode;
      atomic_init(&m->sync_full_cached, sync_mode == BLOCK_MANAGER_SYNC_FULL);
 diff --git a/src/io/block_manager_internal.h b/src/io/block_manager_internal.h
+index 70926bf..a5d173d 100644
 --- a/src/io/block_manager_internal.h
 +++ b/src/io/block_manager_internal.h
-@@ -44,6 +44,18 @@
+@@ -47,6 +47,18 @@
  #define BM_BUF_DEFAULT_RING (8ull * 1024 * 1024)
  #define BM_BUF_MIN_RING     (1ull * 1024 * 1024)
  
@@ -70,6 +73,7 @@ diff --git a/src/io/block_manager_internal.h b/src/io/block_manager_internal.h
   * bm_note_write_failure
   * record the errno of a failed write or sync on the handle so block_manager_last_errno can tell a
 diff --git a/src/io/block_manager_write.c b/src/io/block_manager_write.c
+index 77b1920..c0e3e4d 100644
 --- a/src/io/block_manager_write.c
 +++ b/src/io/block_manager_write.c
 @@ -86,11 +86,11 @@ block_manager_block_t *block_manager_block_create_from_buffer(const uint64_t siz
@@ -331,7 +335,7 @@ diff --git a/src/io/block_manager_write.c b/src/io/block_manager_write.c
      return (int64_t)off;
  }
  
-@@ -742,6 +858,7 @@ int block_manager_block_write_batch(block_manager_t *bm, block_manager_block_t *
+@@ -747,6 +863,7 @@ int block_manager_block_write_batch(block_manager_t *bm, block_manager_block_t *
      if (bm->buffered)
      {
          size_t staged = 0;
@@ -339,7 +343,7 @@ diff --git a/src/io/block_manager_write.c b/src/io/block_manager_write.c
          for (size_t i = 0; i < count; i++)
          {
              if (!blocks[i])
-@@ -754,11 +871,14 @@ int block_manager_block_write_batch(block_manager_t *bm, block_manager_block_t *
+@@ -759,11 +876,14 @@ int block_manager_block_write_batch(block_manager_t *bm, block_manager_block_t *
                  bm_buffered_append(bm, blocks[i]->data, (uint32_t)blocks[i]->size, 0);
              if (off < 0) return -1;
              offsets[i] = off;
@@ -359,6 +363,7 @@ diff --git a/src/io/block_manager_write.c b/src/io/block_manager_write.c
  
 diff --git a/test/wal_flusher__tests.c b/test/wal_flusher__tests.c
 new file mode 100644
+index 0000000..08d7501
 --- /dev/null
 +++ b/test/wal_flusher__tests.c
 @@ -0,0 +1,464 @@

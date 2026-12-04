@@ -1,8 +1,8 @@
 diff --git a/doc/05-internals/block-manager.md b/doc/05-internals/block-manager.md
-index f5054a6..71e9316 100644
+index c25ee29..8fe1470 100644
 --- a/doc/05-internals/block-manager.md
 +++ b/doc/05-internals/block-manager.md
-@@ -228,8 +228,10 @@ database costs nothing while a busy one still reacts on the signal rather than t
+@@ -245,8 +245,10 @@ database costs nothing while a busy one still reacts on the signal rather than t
  
  ## Recovery
  
@@ -115,10 +115,10 @@ index 33fed6b..8d11325 100644
  
  void cf_free(cf_t *cf)
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index 0dc4ab7..fe283e5 100644
+index 338dadf..c1abacc 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
-@@ -927,7 +927,14 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
+@@ -963,7 +963,14 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
          tidesdb_manifest_commit(db->manifest, db->manifest->path, engine_durable_writes(db)) != 0)
          result = TDB_ERR_IO;
  
@@ -134,7 +134,7 @@ index 0dc4ab7..fe283e5 100644
  
      /* deferred rather than freed here. the family is out of the published view so nothing new can
       * reach it, but a view published before the removal still names it and a flush holds one of
-@@ -936,8 +943,9 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
+@@ -972,8 +979,9 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name)
      cf_registry_retire_cf(db->cfs, cf, engine_cf_reclaim);
  
      /* the manifest no longer names them, so a file left behind here is unreachable rather than
@@ -267,7 +267,7 @@ index 7afb0a1..2d388a9 100644
      {
          /* a commit that fails drops the records it was carrying but keeps the live set it already
 diff --git a/src/io/block_manager.h b/src/io/block_manager.h
-index b4370dc..26fb24f 100644
+index 71c48f6..f77407a 100644
 --- a/src/io/block_manager.h
 +++ b/src/io/block_manager.h
 @@ -717,11 +717,61 @@ int block_manager_cursor_at_second(block_manager_cursor_t *cursor);
@@ -334,7 +334,7 @@ index b4370dc..26fb24f 100644
   * convert_sync_mode
   * converts TidesDB sync mode enum values to block manager sync mode enum values
 diff --git a/src/io/block_manager_core.c b/src/io/block_manager_core.c
-index 677fbd5..9c4d0df 100644
+index d13638a..7b7e627 100644
 --- a/src/io/block_manager_core.c
 +++ b/src/io/block_manager_core.c
 @@ -89,28 +89,29 @@ int write_header(const int fd)
@@ -496,7 +496,7 @@ index 677fbd5..9c4d0df 100644
           * warn_unused_result, hence the explicit if. */
          if (ftruncate(bm->fd, (off_t)valid_size) != 0)
          {
-@@ -659,14 +685,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
+@@ -663,14 +689,22 @@ int block_manager_open(block_manager_t **bm, const char *file_path, const int sy
  {
      if (!bm || !file_path) return -1;
      return block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
@@ -521,7 +521,7 @@ index 677fbd5..9c4d0df 100644
  }
  
  int block_manager_open_buffered(block_manager_t **bm, const char *file_path, const int sync_mode,
-@@ -674,7 +708,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
+@@ -678,7 +712,7 @@ int block_manager_open_buffered(block_manager_t **bm, const char *file_path, con
  {
      if (!bm || !file_path) return -1;
      int rc = block_manager_open_internal(bm, file_path, convert_sync_mode(sync_mode),
@@ -531,10 +531,10 @@ index 677fbd5..9c4d0df 100644
      block_manager_t *b = *bm;
  
 diff --git a/src/io/block_manager_internal.h b/src/io/block_manager_internal.h
-index 9b60745..e55fca4 100644
+index a5d173d..0ac6625 100644
 --- a/src/io/block_manager_internal.h
 +++ b/src/io/block_manager_internal.h
-@@ -56,6 +56,19 @@
+@@ -59,6 +59,19 @@
  #define BM_FLUSH_PARKED    1 /* waiting for the frontier record; any completing appender wakes it */
  #define BM_FLUSH_GATHERING 2 /* gathering; only an urgent appender (watermark, waiter) wakes it */
  
@@ -849,10 +849,10 @@ index b9fd7b1..e723be5 100644
 +    return BLOCK_MANAGER_READ_OK;
 +}
 diff --git a/src/io/block_manager_util.c b/src/io/block_manager_util.c
-index 8877fa2..f63cab9 100644
+index 170b86b..cf12152 100644
 --- a/src/io/block_manager_util.c
 +++ b/src/io/block_manager_util.c
-@@ -139,3 +139,22 @@ uint32_t block_manager_checksum(const void *data, const size_t size)
+@@ -148,3 +148,22 @@ uint32_t block_manager_checksum(const void *data, const size_t size)
  {
      return compute_checksum(data, size);
  }
@@ -927,10 +927,10 @@ index fe60024..c7586bb 100644
  {
      if (!manifest || !name || !out_id) return -1;
 diff --git a/src/manifest/manifest_log.c b/src/manifest/manifest_log.c
-index e57c054..ff75f5d 100644
+index 9bfaa8d..e89cad8 100644
 --- a/src/manifest/manifest_log.c
 +++ b/src/manifest/manifest_log.c
-@@ -415,33 +415,30 @@ static void manifest_free_unopened(tidesdb_manifest_t *manifest)
+@@ -420,33 +420,30 @@ static void manifest_free_unopened(tidesdb_manifest_t *manifest)
   */
  static int manifest_discard_empty_file(const char *path)
  {
@@ -978,7 +978,7 @@ index e57c054..ff75f5d 100644
      TDB_DEBUG_LOG(TDB_LOG_WARN, "manifest unreadable header in %s self-healing to a fresh log",
                    manifest->path[0] ? manifest->path : "(unknown)");
 diff --git a/src/sstable/sstable.c b/src/sstable/sstable.c
-index fd0b3a0..190782c 100644
+index 1b6031a..6bae2af 100644
 --- a/src/sstable/sstable.c
 +++ b/src/sstable/sstable.c
 @@ -8,6 +8,7 @@
@@ -1162,10 +1162,10 @@ index fd0b3a0..190782c 100644
              return TDB_ERR_CORRUPTION;
          }
 diff --git a/src/sstable/sstable.h b/src/sstable/sstable.h
-index a4b039f..21ae6cc 100644
+index fd7adff..21c549f 100644
 --- a/src/sstable/sstable.h
 +++ b/src/sstable/sstable.h
-@@ -324,7 +324,8 @@ int sstable_klog_filename(const tidesdb_manifest_entry_t *entry, char *out, size
+@@ -325,7 +325,8 @@ int sstable_klog_filename(const tidesdb_manifest_entry_t *entry, char *out, size
   * @param now borrowed db-wide clock the ticker publishes the current second to, read instead
   * of calling time(NULL) on every entry, or NULL to read the clock directly
   * @return TDB_SUCCESS, TDB_ERR_INVALID_ARGS, TDB_ERR_IO on an open or read failure,
@@ -1362,7 +1362,7 @@ index 62fbe5c..67d578b 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/block_manager__tests.c b/test/block_manager__tests.c
-index 18364db..950adb9 100644
+index d163aea..12e4b21 100644
 --- a/test/block_manager__tests.c
 +++ b/test/block_manager__tests.c
 @@ -13,8 +13,13 @@
@@ -1379,7 +1379,7 @@ index 18364db..950adb9 100644
  
  static int tests_passed = 0;
  static int tests_failed = 0;
-@@ -2156,6 +2161,138 @@ void test_block_manager_validate_zero_size_file(void)
+@@ -2186,6 +2191,138 @@ void test_block_manager_validate_zero_size_file(void)
      remove("test_zero.db");
  }
  
@@ -1518,7 +1518,7 @@ index 18364db..950adb9 100644
  void test_block_manager_footer_corruption_mid_file(void)
  {
      (void)remove("test_mid_corrupt.db");
-@@ -3337,6 +3474,7 @@ int main(int argc, char **argv)
+@@ -3419,6 +3556,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_block_manager_goto_last_after_reopen, tests_passed);
      RUN_TEST(test_block_manager_concurrent_file_extension, tests_passed);
      RUN_TEST(test_block_manager_open_safety, tests_passed);

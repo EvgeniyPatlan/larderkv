@@ -1,8 +1,8 @@
 diff --git a/include/db.h b/include/db.h
-index 5b31af7..bc97753 100644
+index d25ede9..0c208da 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -370,6 +370,11 @@ typedef struct tidesdb_column_family_config_t
+@@ -376,6 +376,11 @@ typedef struct tidesdb_column_family_config_t
   * snapshot and its write reservations, which keeps the reclamation floor down and stops compaction
   * dropping old versions, so a caller that may leak transactions should bound them. a single
   * transaction can override this with tidesdb_txn_set_timeout
@@ -14,7 +14,7 @@ index 5b31af7..bc97753 100644
   */
  typedef struct tidesdb_config_t
  {
-@@ -391,6 +396,7 @@ typedef struct tidesdb_config_t
+@@ -397,6 +402,7 @@ typedef struct tidesdb_config_t
      int memtable_l0_queue_stall_threshold;
      int memtable_idle_flush_seconds;
      int64_t txn_timeout_seconds;
@@ -23,7 +23,7 @@ index 5b31af7..bc97753 100644
  
  /* ===== statistics ===== */
 diff --git a/src/db.c b/src/db.c
-index 232504d..3602c0e 100644
+index c38f3a2..7473a0e 100644
 --- a/src/db.c
 +++ b/src/db.c
 @@ -81,6 +81,7 @@ tidesdb_config_t tidesdb_default_config(void)
@@ -35,10 +35,10 @@ index 232504d..3602c0e 100644
  }
  
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index 69d2ae1..a3c2ca7 100644
+index 77798fd..39943c7 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -73,6 +73,14 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name);
+@@ -81,6 +81,14 @@ int engine_drop_cf_locked(tidesdb_t *db, const char *name);
   */
  int engine_durable_sync_mode(int sync_mode);
  

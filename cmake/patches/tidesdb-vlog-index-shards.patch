@@ -1,8 +1,8 @@
 diff --git a/include/db.h b/include/db.h
-index 84dfb98..eb0b546 100644
+index f048cce..34cb6ca 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -657,11 +657,14 @@ typedef struct
+@@ -664,11 +664,14 @@ typedef struct
   * @param vlog_respill_us time spent rewriting them, lifetime
   * @param vlog_respill_read_us, vlog_respill_append_us, vlog_respill_lock_us that time's parts:
   * reading the stored block, appending the copy, and waiting for the index lock to index it
@@ -22,7 +22,7 @@ index 84dfb98..eb0b546 100644
   * @param vlog_purge_us_max longest purge from start to finish
   * @param vlog_purge_hold_us_max longest single hold of the index lock by a purge
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
-index a47742c..6c77394 100644
+index 2c7d22e..a028ab1 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
 @@ -29,94 +29,112 @@ static inline uint64_t vlog_hash_id(uint64_t id)
@@ -355,7 +355,7 @@ index a47742c..6c77394 100644
      free(v);
  }
  
-@@ -697,20 +726,19 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
+@@ -703,23 +732,22 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
      if (!v || id == VLOG_ID_INVALID || !out_value || !out_len) return VLOG_ERR_INVALID;
  
      pthread_rwlock_rdlock(&v->index_rw);
@@ -376,14 +376,18 @@ index a47742c..6c77394 100644
 +        value_len = vlog_entry_value_len(e);
 +        disk_len = vlog_entry_disk_len(e);
      }
+     /* reclaim takes the write lock to purge this id before reusing its slot. pin the resolved
+      * file here, then release the lock before reopening the descriptor or reading data. */
+-    const int pinned = found != SIZE_MAX && vlog_segment_acquire(v, slot);
++    const int pinned = e != NULL && vlog_segment_acquire(v, slot);
      pthread_rwlock_unlock(&v->index_rw);
  
 -    if (found == SIZE_MAX) return VLOG_ERR_NOT_FOUND;
 +    if (!e) return VLOG_ERR_NOT_FOUND;
+     if (!pinned) return VLOG_ERR_BUSY;
  
-     /* the reference is what keeps the segment's file open across the read; a reclaim draining it
-      * concurrently waits for this to drop before it unlinks anything */
-@@ -826,18 +854,18 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
+     /* the first pread asks for the block's payload as stored. value_len is the decoded length, so
+@@ -839,18 +867,18 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
          return VLOG_ERR_INVALID;
  
      pthread_rwlock_rdlock(&v->index_rw);
@@ -409,7 +413,7 @@ index a47742c..6c77394 100644
      if (!vlog_segment_acquire(v, slot)) return VLOG_ERR_NOT_FOUND;
  
      /* read as vlog_read does, but keep the stored bytes: the block is copied, not decoded */
-@@ -1027,7 +1055,7 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
+@@ -1040,7 +1068,7 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
      out->stored_bytes = v->stored_bytes;
      out->value_count = v->bucket_count;
      out->index_capacity = v->bucket_cap;
@@ -418,7 +422,7 @@ index a47742c..6c77394 100644
      out->index_resizes = v->index_resizes;
      out->index_resize_us_max = v->index_resize_us_max;
      out->purge_passes = v->purge_passes;
-@@ -1116,14 +1144,14 @@ int vlog_segment_of(vlog_t *v, vlog_id_t id, uint64_t *out_number, uint64_t *out
+@@ -1129,14 +1157,14 @@ int vlog_segment_of(vlog_t *v, vlog_id_t id, uint64_t *out_number, uint64_t *out
      if (!v || id == VLOG_ID_INVALID || !out_number) return VLOG_ERR_INVALID;
  
      pthread_rwlock_rdlock(&v->index_rw);
@@ -438,7 +442,7 @@ index a47742c..6c77394 100644
      }
      pthread_rwlock_unlock(&v->index_rw);
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
-index 3f81b8e..7ed4c95 100644
+index 7faa1a9..165ef7d 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
 @@ -154,9 +154,11 @@ typedef struct
@@ -457,7 +461,7 @@ index 3f81b8e..7ed4c95 100644
   * @param purge_us_max longest purge from start to finish, the gaps it yields the lock in included
   * @param purge_hold_us_max longest single hold of the index lock by a purge
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
-index ff7a5ec..6402622 100644
+index 590d13d..db2f799 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
 @@ -59,15 +59,42 @@
@@ -632,7 +636,7 @@ index ff7a5ec..6402622 100644
      uint64_t index_resizes;
      uint64_t index_resize_us_max;
      uint64_t purge_passes;
-@@ -350,34 +410,31 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+@@ -351,34 +411,31 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
                          uint64_t *out_offset);
  
  /**
@@ -808,8 +812,27 @@ index 2704c66..f1ecffc 100644
      pthread_rwlock_unlock(&v->index_rw);
      return draining;
  }
+diff --git a/test/txn_api__tests.c b/test/txn_api__tests.c
+index b0db1b2..27bc26c 100644
+--- a/test/txn_api__tests.c
++++ b/test/txn_api__tests.c
+@@ -79,10 +79,10 @@ static void txnapi_corrupt_vlog_value(tidesdb_t *db, vlog_id_t id)
+ {
+     vlog_t *vlog = db->vlog;
+     pthread_rwlock_rdlock(&vlog->index_rw);
+-    const size_t bucket = vlog_index_locate(vlog, id, NULL);
+-    ASSERT_TRUE(bucket != SIZE_MAX);
+-    const uint32_t slot = vlog->buckets[bucket].segment;
+-    const uint64_t offset = vlog->buckets[bucket].offset;
++    const vlog_index_entry_t *e = vlog_index_find(vlog, id);
++    ASSERT_TRUE(e != NULL);
++    const uint32_t slot = vlog_entry_segment(e);
++    const uint64_t offset = vlog_entry_offset(e);
+     const uint64_t segment = vlog->segments[slot].number;
+     pthread_rwlock_unlock(&vlog->index_rw);
+ 
 diff --git a/test/vlog__tests.c b/test/vlog__tests.c
-index 1962bac..aab4a9c 100644
+index 9109c44..43304a5 100644
 --- a/test/vlog__tests.c
 +++ b/test/vlog__tests.c
 @@ -11,6 +11,7 @@
@@ -818,9 +841,9 @@ index 1962bac..aab4a9c 100644
  #include "../src/base/errors.h"
 +#include "../src/base/waitstat.h" /* tdb_monotonic_us, for the growth test */
  #include "../src/io/block_manager.h"
+ #include "../src/io/block_manager_fault.h"
  #include "../src/sstable/vlog.h"
- #include "../src/sstable/vlog_internal.h" /* the segment table, for the retire guard test */
-@@ -1238,7 +1239,7 @@ void test_stats_report_the_index_and_its_purges(void)
+@@ -1489,7 +1490,7 @@ void test_stats_report_the_index_and_its_purges(void)
      ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
      ASSERT_EQ(st.index_capacity, v->bucket_cap);
      ASSERT_EQ(st.value_count, (uint64_t)V_INDEX_VALUES);
@@ -829,7 +852,7 @@ index 1962bac..aab4a9c 100644
      ASSERT_EQ(st.purge_passes, 0);
  
      reclaim_keeping(v, ids + V_INDEX_VALUES - 10, 10);
-@@ -1344,6 +1345,97 @@ void test_reclaim_purges_many_segments_across_chunks(void)
+@@ -1595,6 +1596,97 @@ void test_reclaim_purges_many_segments_across_chunks(void)
      vlog_close(v);
  }
  
@@ -927,7 +950,7 @@ index 1962bac..aab4a9c 100644
  void test_reclaim_of_an_all_dead_segment_moves_nothing(void)
  {
      fresh_dir();
-@@ -1785,6 +1877,7 @@ int main(int argc, char **argv)
+@@ -2093,6 +2185,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_stats_report_the_index_and_its_purges, tests_passed);
      RUN_TEST(test_reclaim_purges_many_segments_across_chunks, tests_passed);
      RUN_TEST(test_purge_without_tombstones_keeps_every_kept_value_reachable, tests_passed);

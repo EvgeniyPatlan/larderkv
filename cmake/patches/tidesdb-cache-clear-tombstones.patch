@@ -334,7 +334,7 @@ index 12eabc2..f812020 100644
  }
  
 diff --git a/src/cache/cache.h b/src/cache/cache.h
-index e2ceac0..9d8c400 100644
+index 4d8d693..cdd151e 100644
 --- a/src/cache/cache.h
 +++ b/src/cache/cache.h
 @@ -64,6 +64,8 @@ typedef struct

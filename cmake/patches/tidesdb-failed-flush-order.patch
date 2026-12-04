@@ -1,8 +1,8 @@
 diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
-index fa9d90b..5490f78 100644
+index 90382e4..3c8c373 100644
 --- a/doc/05-internals/invariants.md
 +++ b/doc/05-internals/invariants.md
-@@ -72,7 +72,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
+@@ -76,7 +76,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
  | The log a rotation installs is opened before the rotation, off the lock | [Memtable and WAL](/internals/memtable-and-wal) | **Unguarded** — nothing asserts a rotation does no file creation, and opening one inline costs a file creation and a flush thread with every committer stopped -- a cost set by the filesystem, not by the engine, and on a slow one it dwarfs the rest of the rotation. The engine logs a slow prepare separately from a slow rotation, and times the log open on its own inside both, so a rotation that overran can be read as the open or as the rest rather than as one number covering both |
  | The rotation lock is never held across a wait or a device barrier | [Memtable and WAL](/internals/memtable-and-wal) | **Unguarded** — no test measures lock hold time. Two of the three violations found were caught only by capturing stalled commits' stacks under load; the third was the fullness re-check itself, which measured the memtable while holding the lock and so took the memtable's pin and its range tombstone lock, both of which wait. That one was found from a CI stall breakdown showing a rotation far longer than every phase timed inside it, and is why the re-check now compares a rotation marker instead of measuring anything. A reviewer adding a wait under this lock would still see nothing fail |
  | Rotation enqueues the sealed memtable before swapping the active slot | [Memtable and WAL](/internals/memtable-and-wal) | `fuzz_conc`; `test_l0_rotate_and_read` covers rotation but not the ordering window |
@@ -12,7 +12,7 @@ index fa9d90b..5490f78 100644
  | An sstable holds only decided versions | [Life of a write](/internals/life-of-a-write) | `test_flush_waits_for_the_watermark_and_drops_an_abandoned_batch` -- a flush waits for the watermark to pass the memtable's highest sequence before it builds, and a batch abandoned after rotation is dropped rather than written |
  | An abandoned sequence is remembered exactly as long as a memtable could hold it | [Memtable and WAL](/internals/memtable-and-wal) | `test_l0_forgets_abandoned_sequences_once_their_memtables_retire` -- the record carries the generation active at the abandon and is forgotten when that generation retires, so the table cannot fill under a working flush |
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index 23b5d99..0797aa7 100644
+index 6f03bd8..7ebe0fa 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
 @@ -619,6 +619,8 @@ static int engine_open_threads(tidesdb_t *db)
@@ -25,10 +25,10 @@ index 23b5d99..0797aa7 100644
      db->flush_queue = queue_new();
      if (!db->flush_queue) return TDB_ERR_MEMORY;
 diff --git a/src/engine/engine_internal.h b/src/engine/engine_internal.h
-index a946a7c..b66e68e 100644
+index 3d4a889..5740a03 100644
 --- a/src/engine/engine_internal.h
 +++ b/src/engine/engine_internal.h
-@@ -133,6 +133,15 @@ void engine_unlink_wal(tidesdb_t *db, block_manager_t *wal);
+@@ -141,6 +141,15 @@ void engine_unlink_wal(tidesdb_t *db, block_manager_t *wal);
   */
  void engine_flush_worker(void *item, void *ctx);
  
@@ -338,10 +338,10 @@ index 62bbced..08a7cba 100644
  }
  
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 29d7715..0d8dd38 100644
+index b898214..dfb1d81 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -30,6 +30,7 @@
+@@ -31,6 +31,7 @@
  #include <stdarg.h>
  #include <sys/mman.h>
  #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
@@ -349,7 +349,7 @@ index 29d7715..0d8dd38 100644
  #include <unistd.h>
  #endif
  
-@@ -4534,6 +4535,60 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4758,6 +4759,60 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -410,7 +410,7 @@ index 29d7715..0d8dd38 100644
  /* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
  static _Atomic(int) engine_flip_at_open = 0;
  static off_t engine_flip_offset = 0;
-@@ -4589,6 +4644,13 @@ int open(const char *path, int flags, ...)
+@@ -4813,6 +4868,13 @@ int open(const char *path, int flags, ...)
          errno = EIO;
          return -1;
      }
@@ -424,7 +424,7 @@ index 29d7715..0d8dd38 100644
      return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
  }
  
-@@ -4648,9 +4710,16 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -4872,9 +4934,16 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          errno = EIO;
          return -1;
      }
@@ -441,7 +441,7 @@ index 29d7715..0d8dd38 100644
  int ftruncate(int fd, off_t len)
  {
      engine_mutation();
-@@ -5804,11 +5873,35 @@ void test_engine_no_ordinary_crash_heals(void)
+@@ -6028,11 +6097,35 @@ void test_engine_no_ordinary_crash_heals(void)
  }
  
  #ifdef __linux__
@@ -481,7 +481,7 @@ index 29d7715..0d8dd38 100644
      DIR *d = opendir(ENGINE_TEST_DB_DIR);
      ASSERT_TRUE(d != NULL);
      const struct dirent *e;
-@@ -5821,14 +5914,39 @@ static void engine_forge_record(const uint8_t kind, const uint8_t *xid, const si
+@@ -6045,14 +6138,39 @@ static void engine_forge_record(const uint8_t kind, const uint8_t *xid, const si
              ASSERT_TRUE(snprintf(path, sizeof(path), "%s%s%.200s", ENGINE_TEST_DB_DIR,
                                   PATH_SEPARATOR, e->d_name) < (int)sizeof(path));
              ASSERT_EQ(stat(path, &st), 0);
@@ -524,7 +524,7 @@ index 29d7715..0d8dd38 100644
      block_manager_cursor_t cursor;
      ASSERT_EQ(block_manager_cursor_init_stack(&cursor, bm), 0);
      block_manager_block_t *block = NULL;
-@@ -11755,6 +11873,415 @@ void test_engine_prepare_pins_the_active_log_while_a_spare_waits(void)
+@@ -12090,6 +12208,415 @@ void test_engine_prepare_pins_the_active_log_while_a_spare_waits(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -940,10 +940,10 @@ index 29d7715..0d8dd38 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -11939,6 +12466,11 @@ int main(int argc, char **argv)
-     RUN_TEST(test_engine_scan_footprint_refuses_a_phantom, tests_passed);
-     RUN_TEST(test_engine_abandoned_prepares_keep_their_keys_held, tests_passed);
-     RUN_TEST(test_engine_raise_open_file_limit, tests_passed);
+@@ -12285,6 +12812,11 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_copy_file_rejects_aliases, tests_passed);
+     RUN_TEST(test_engine_copy_file_reports_a_failed_sync, tests_passed);
+ #endif
 +    RUN_TEST(test_engine_a_newer_flush_waits_for_a_failed_older_one, tests_passed);
 +    RUN_TEST(test_engine_a_failed_flush_keeps_an_abandoned_commit_hidden, tests_passed);
 +    RUN_TEST(test_engine_a_failed_flush_keeps_the_log_that_cancels, tests_passed);

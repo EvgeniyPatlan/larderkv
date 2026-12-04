@@ -1,10 +1,11 @@
 diff --git a/include/db.h b/include/db.h
+index d333859..e7d0fa5 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -457,6 +457,23 @@
-  * key. the filter bit arrays themselves are not counted here: those are fetched per probe and live
-  * in the cache, where block_cache_size already bounds them. a directory is built on a table's first
-  * probe, so this reads zero for a family nothing has read from yet and rises as tables are touched
+@@ -464,6 +464,23 @@ typedef struct tidesdb_config_t
+  * live in the cache, where block_cache_size already bounds them. a directory is built on a table's
+  * first probe, so this reads zero for a family nothing has read from yet and rises as tables are
+  * touched
 + * @param sched_compacting 1 while a compaction of this family is claimed, queued or running
 + * @param sched_claim_age_us how long the current background plan has held the claim, 0 when none
 + * @param sched_claims scheduler ticks that claimed this family to plan it
@@ -25,7 +26,7 @@ diff --git a/include/db.h b/include/db.h
   */
  typedef struct tidesdb_cf_stats_t
  {
-@@ -486,6 +503,20 @@
+@@ -493,6 +510,20 @@ typedef struct tidesdb_cf_stats_t
      uint64_t compaction_count;
      uint64_t unflushed_key_count;
      uint64_t filter_resident_bytes;
@@ -46,7 +47,7 @@ diff --git a/include/db.h b/include/db.h
  } tidesdb_cf_stats_t;
  
  /**
-@@ -614,6 +645,12 @@
+@@ -621,6 +652,12 @@ typedef struct
   * @param vlog_purge_passes index purges, one per reclaim that retired a segment
   * @param vlog_purge_us_max longest purge from start to finish
   * @param vlog_purge_hold_us_max longest single hold of the index lock by a purge
@@ -59,7 +60,7 @@ diff --git a/include/db.h b/include/db.h
   * @param writes_throttled commits the L0 admission policy made dwell before admitting
   * @param writes_blocked commits the L0 admission policy made wait for the flush queue to drain
   * @param write_stall_us total microseconds commits were held in L0 admission, dwell plus wait
-@@ -666,6 +703,12 @@
+@@ -673,6 +710,12 @@ typedef struct tidesdb_db_stats_t
      uint64_t vlog_purge_passes;
      uint64_t vlog_purge_us_max;
      uint64_t vlog_purge_hold_us_max;
@@ -73,9 +74,10 @@ diff --git a/include/db.h b/include/db.h
      uint64_t writes_blocked;
      uint64_t write_stall_us;
 diff --git a/src/column_family/column_family.c b/src/column_family/column_family.c
+index 269ffab..33fed6b 100644
 --- a/src/column_family/column_family.c
 +++ b/src/column_family/column_family.c
-@@ -128,6 +128,19 @@
+@@ -128,6 +128,19 @@ static void cf_init_counters(cf_t *cf)
      atomic_init(&cf->compaction_bytes_written, 0);
      atomic_init(&cf->compaction_bytes_read, 0);
      atomic_init(&cf->compaction_count, 0);
@@ -96,6 +98,7 @@ diff --git a/src/column_family/column_family.c b/src/column_family/column_family
      atomic_init(&cf->commit_hook_ctx, NULL);
  }
 diff --git a/src/column_family/column_family.h b/src/column_family/column_family.h
+index 8910fde..a19d818 100644
 --- a/src/column_family/column_family.h
 +++ b/src/column_family/column_family.h
 @@ -81,6 +81,10 @@
@@ -109,7 +112,7 @@ diff --git a/src/column_family/column_family.h b/src/column_family/column_family
   * @param commit_hook_fn the live post-commit callback, set at runtime, NULL when none; read on the
   *                       commit path and swapped by the setter, so it is atomic
   * @param commit_hook_ctx the user context passed to commit_hook_fn, atomic for the same reason
-@@ -120,6 +124,22 @@
+@@ -120,6 +124,22 @@ typedef struct cf
      _Atomic(uint64_t) compaction_bytes_written;
      _Atomic(uint64_t) compaction_bytes_read;
      _Atomic(uint64_t) compaction_count;
@@ -133,6 +136,7 @@ diff --git a/src/column_family/column_family.h b/src/column_family/column_family
      _Atomic(void *) commit_hook_ctx;
      _Atomic(int64_t) unflushed_key_count;
 diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
+index 39c901f..b464732 100644
 --- a/src/engine/engine_compaction.c
 +++ b/src/engine/engine_compaction.c
 @@ -12,6 +12,7 @@
@@ -143,7 +147,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
  #include "column_family/level/level_set.h"
  #include "compaction/compaction_exec.h"
  #include "compaction/compaction_job.h"
-@@ -68,6 +69,20 @@
+@@ -68,6 +69,20 @@ typedef struct
      int job_index;
  } engine_compaction_work_t;
  
@@ -164,7 +168,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
  /* pay one job's share of a group and tear it down when the last is out. both the worker that ran a
   * job and a unit discarded by a drain go through here, or a drain would leave the plan leaked and
   * the family claimed for the life of the process */
-@@ -76,6 +91,7 @@
+@@ -76,6 +91,7 @@ static void engine_job_group_release(engine_job_group_t *group)
      if (!group) return;
      if (atomic_fetch_sub_explicit(&group->remaining, 1, memory_order_acq_rel) != 1) return;
      compaction_plan_free(group->plan);
@@ -172,7 +176,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
      atomic_store_explicit(&group->cf->compacting, 0, memory_order_release);
      free(group);
  }
-@@ -188,6 +204,7 @@
+@@ -188,6 +204,7 @@ static void engine_schedule_claimed_cf(tidesdb_t *db, cf_t *cf)
      const uint64_t gc_floor = tidesdb_txn_registry_min_snapshot(db->txn_registry);
      if (generation == cf->planned_generation && gc_floor == cf->planned_gc_floor)
      {
@@ -180,7 +184,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
          atomic_store_explicit(&cf->compacting, 0, memory_order_release);
          return;
      }
-@@ -208,6 +225,7 @@
+@@ -208,6 +225,7 @@ static void engine_schedule_claimed_cf(tidesdb_t *db, cf_t *cf)
       * permanent retirement reached through a path nothing would report */
      if (plan && n == 0)
      {
@@ -188,7 +192,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
          cf->planned_generation = generation;
          cf->planned_gc_floor = gc_floor;
          TDB_DEBUG_LOG(TDB_LOG_TRACE, "compaction planned nothing for cf %s at generation %llu",
-@@ -221,6 +239,9 @@
+@@ -221,6 +239,9 @@ static void engine_schedule_claimed_cf(tidesdb_t *db, cf_t *cf)
              group->plan = plan;
              group->cf = cf;
              atomic_init(&group->remaining, n);
@@ -198,7 +202,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
  
              /* enqueued after the group is fully built, so a worker that dequeues the first unit
               * never reads a half-initialized group */
-@@ -238,6 +259,7 @@
+@@ -238,6 +259,7 @@ static void engine_schedule_claimed_cf(tidesdb_t *db, cf_t *cf)
                      free(unit);
                      break;
                  }
@@ -206,7 +210,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
                  queued++;
              }
              if (queued == n) return;
-@@ -281,7 +303,13 @@
+@@ -281,7 +303,13 @@ static void engine_compaction_scheduler_tick(void *ctx)
          if (depth > deepest_tier) deepest_tier = depth;
          if (!claimed) continue;
          int expected = 0;
@@ -221,7 +225,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
      }
      cf_registry_view_leave(db->cfs, view);
  
-@@ -480,7 +508,11 @@
+@@ -480,7 +508,11 @@ static void engine_maybe_enqueue_vlog_gc(tidesdb_t *db)
          w->cf = NULL;
          w->group = NULL;
          w->job_index = 0;
@@ -234,7 +238,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
          free(w);
      }
      atomic_store_explicit(&db->vlog_gc_active, 0, memory_order_release);
-@@ -497,15 +529,35 @@
+@@ -497,15 +529,35 @@ static void engine_compaction_worker(void *item, void *ctx)
  
      if (w->kind == ENGINE_WORK_VLOG_GC)
      {
@@ -273,6 +277,7 @@ diff --git a/src/engine/engine_compaction.c b/src/engine/engine_compaction.c
  
      /* the last job out frees the plan and releases the claim, so a family stays claimed for as long
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+index f2397cf..52bd9ba 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
 @@ -11,6 +11,7 @@
@@ -283,7 +288,7 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
  #include "cache/cache.h"
  #include "column_family/level/level_set.h"
  #include "datastructures/queue.h"
-@@ -167,6 +168,35 @@
+@@ -167,6 +168,35 @@ static void engine_cf_copy_counters(const cf_t *cf, tidesdb_cf_stats_t *out)
      out->compaction_count = atomic_load_explicit(&cf->compaction_count, memory_order_relaxed);
  }
  
@@ -319,7 +324,7 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
  int engine_get_cf_stats(cf_t *cf, tidesdb_cf_stats_t *out)
  {
      if (!cf || !out) return TDB_ERR_INVALID_ARGS;
-@@ -184,6 +214,7 @@
+@@ -184,6 +214,7 @@ int engine_get_cf_stats(cf_t *cf, tidesdb_cf_stats_t *out)
  
      engine_cf_finalize(out, &acc);
      engine_cf_copy_counters(cf, out);
@@ -327,7 +332,7 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
      /* the counter can dip transiently negative if a flush's decrement is observed before the
       * matching apply increment, so clamp it to a sane unsigned figure */
      const int64_t unflushed = atomic_load_explicit(&cf->unflushed_key_count, memory_order_relaxed);
-@@ -417,6 +448,14 @@
+@@ -417,6 +448,14 @@ int engine_get_db_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
      out->txn_commits = atomic_load_explicit(&db->txn_commits, memory_order_relaxed);
      out->txn_conflicts = atomic_load_explicit(&db->txn_conflicts, memory_order_relaxed);
      engine_db_vlog_stats(db, out);
@@ -343,9 +348,10 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
  }
  
 diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
+index 6246463..50b4c3d 100644
 --- a/src/engine/engine_types.h
 +++ b/src/engine/engine_types.h
-@@ -154,6 +154,8 @@
+@@ -154,6 +154,8 @@ typedef struct
   * against txn_commits it is the retry rate the levels above read committed are paying
   * @param vlog_gc_active set while a value-log reclaim job is queued or running, so at most one runs
   * at a time
@@ -354,7 +360,7 @@ diff --git a/src/engine/engine_types.h b/src/engine/engine_types.h
   * @param opened set once open fully succeeds, so close persists the clock only for a built engine
   * @param owns_log_sink whether this handle installed the process-wide log sink, so only it closes
   * it
-@@ -230,6 +232,14 @@
+@@ -230,6 +232,14 @@ struct tidesdb_t
      _Atomic(uint64_t) txn_commits;
      _Atomic(uint64_t) txn_conflicts;
      _Atomic(int) vlog_gc_active;

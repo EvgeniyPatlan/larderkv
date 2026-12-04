@@ -1,7 +1,7 @@
 include(FetchContent)
 find_package(Threads REQUIRED)
 
-# --- TidesDB (pinned: v10.1.1) ---
+# --- TidesDB (pinned: v10.2.2) ---
 set(TIDESDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TIDESDB_WARN_STRICT OFF CACHE BOOL "" FORCE)
 set(TIDESDB_WITH_SNAPPY OFF CACHE BOOL "" FORCE)
@@ -9,22 +9,21 @@ set(TIDESDB_WITH_LZ4 ${LARDERKV_COMPRESSION} CACHE BOOL "" FORCE)
 set(TIDESDB_WITH_ZSTD ${LARDERKV_COMPRESSION} CACHE BOOL "" FORCE)
 # Applied in order by cmake/apply-patch-chain.sh, which skips what a re-run finds applied already, so a
 # tree that holds only the first few patches gets the rest.
-#  1. A planner loop: with only the largest level over its capacity, 10.1.1 merges into a smaller level
-#     that fits, leaves the largest level full, and repeats that merge forever on an idle family.
-#  2. That level is added by moving the largest level's files down instead of rewriting the whole family
-#     into it (6.8 GB of writes for a 60M-key strings family).
-#  3. The block cache turns eviction tombstones back into empty buckets, and rebuilds a shard's table once
+#  1. When the largest level is full, a level is added by moving the largest level's files down instead
+#     of rewriting the whole family into it (6.8 GB of writes for a 60M-key strings family). The planner
+#     loop this chain fixed first (only the largest level over capacity, a merge into a smaller level,
+#     forever) is fixed upstream since v10.2.0 (f9c5b6d), so that patch is gone.
+#  2. The block cache turns eviction tombstones back into empty buckets, and rebuilds a shard's table once
 #     they pass a quarter of it. Without that, after enough churn a miss probes the whole table.
-#  4. A compaction reads each input level below L1 as one merge source instead of one per file, and the
+#  3. A compaction reads each input level below L1 as one merge source instead of one per file, and the
 #     merge stops scanning every source for read failures after every entry.
-#  5. Point reads fetch only what they ask for: every file is opened with readahead off
+#  4. Point reads fetch only what they ask for: every file is opened with readahead off
 #     (POSIX_FADV_RANDOM, RocksDB's advise_random_on_open), and the scans that read in order --
 #     recovery, compaction, iteration -- prefetch the ranges ahead of them instead of switching the
 #     shared descriptor to sequential. A value-log read also asks for the value's stored length rather
 #     than its decoded one. A cold 256 KiB GET read ~450 KiB from disk and now reads ~245 KiB; one
 #     stored lz4 in ~110 KiB read ~380 KiB and now reads ~107 KiB.
 set(TIDESDB_PATCHES
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-deepen-when-largest-level-full.patch"
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-deepen-by-moving-the-largest-level.patch"
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-cache-clear-tombstones.patch"
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-compaction-merge-level-runs.patch"
@@ -101,7 +100,9 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-failed-commit-snapshot.patch"
   # a durable manifest rollover fails when its rename cannot be made durable, instead of letting merges
   # unlink their inputs on it; failed clones and refused groups remove the files nothing names; and a
-  # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn
+  # flush retract skips families dropped meanwhile, so the other families' outputs stay withdrawn.
+  # v10.2.2 instead fails every later commit once a rename's directory sync failed, until a reopen;
+  # this patch replaces that with the retry above, which the self-heal rebuild relies on
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-groups-followup.patch"
   # the sequence clock recovered from the tables counts the range deletes they carry, not their keys alone:
   # after a kill -9 that left FLUSHDBs as the newest flushed writes, the deleted keys were back and later
@@ -116,7 +117,8 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-table.patch"
   # the same for logs and value log segments: a failed read, allocation or directory listing was taken
   # for their end, and what lay past it was lost. A torn tail still ends a log as before. And a start
-  # reuses a value log segment with nothing in it instead of adding one each time
+  # reuses a value log segment with nothing in it instead of adding one each time (so a refused open
+  # changes no file); v10.2.2 removes the older empty segments, and keeps the newest for the appends
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch"
   # a damaged manifest block that valid blocks follow self-heals instead of passing for a torn tail, whose
   # sweep deleted the tables named after it; nothing is appended past a real torn tail; and a block that cannot
@@ -172,7 +174,7 @@ set(TIDESDB_PATCHES
   # table the readable blocks took out is set aside, not adopted, and a flush commit records the newest
   # sequence it names, so a copy a failed flush left is never taken for a lost commit. under sync interval
   # a flush syncs its log before it builds tables, so a power loss leaves none unaccounted. a backup copies
-  # only the tables its copied manifest names
+  # only the tables its copied manifest names (upstream since v10.2.0, whose backup is kept as it is)
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-manifest-cut-tail.patch"
   # the db stats say whether flushes fail, for how long, how often and with what (flush_failing, _us, flush_failures,
   # flush_last_error): a failed flush keeps its memtable and log and so does every newer one, and the server refuses
@@ -204,7 +206,9 @@ set(TIDESDB_PATCHES
   # get retried busy 100000 times, re-reading the value log each time: 50 ms per GET of a lost key in a
   # release build, past the test client's timeout under TSan. a source now answers lost when nothing moved
   # while it read (the level-set generation for a table, the memtable's value-log floor for L0), and a get
-  # fails with TDB_ERR_IO after 3 walks; a read that failed across a publish is still retried as busy
+  # fails with TDB_ERR_IO after 3 walks; a read that failed across a publish is still retried as busy.
+  # v10.2.2 fails such reads at once too, but with no retry across a publish; a value that fails its
+  # checksum fails the get with TDB_ERR_CORRUPTION at once, as v10.2.2 has it
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-lost-value-fails-fast.patch"
   # the segment made ahead, followed up: a segment file shorter than a header, which a crash leaves of one being
   # made, has the header an open writes into it synced, with its directory, before it takes appends; no segment is
@@ -228,7 +232,7 @@ string(SHA256 TIDESDB_PATCH_CHAIN_SHA256 "${TIDESDB_PATCH_HASHES}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TIDESDB_PATCHES})
 FetchContent_Declare(tidesdb
   GIT_REPOSITORY https://github.com/tidesdb/tidesdb.git
-  GIT_TAG 6d1fb731e6ea1bff0de1c290041bdeacbc1267e6
+  GIT_TAG 35a474ec4d2b99b0dea027c55fa33b86848f7700 # v10.2.2
   # one argument per patch: each list element stays whole even if its path has spaces
   PATCH_COMMAND sh "${CMAKE_CURRENT_LIST_DIR}/apply-patch-chain.sh"
                 "--chain-sha256=${TIDESDB_PATCH_CHAIN_SHA256}" ${TIDESDB_PATCHES})

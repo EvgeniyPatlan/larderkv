@@ -1,7 +1,8 @@
 diff --git a/include/db.h b/include/db.h
+index f775b26..d25ede9 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -1483,8 +1483,8 @@ void tidesdb_iter_free(tidesdb_iter_t *iter);
+@@ -1516,8 +1516,8 @@ void tidesdb_iter_free(tidesdb_iter_t *iter);
   * merge that can run for minutes -- and in that case the work asked for is usually already under
   * way. tidesdb_backup claims every family the same way, and reports locked if any one of them will
   * not come free. tidesdb_flush_memtable, and tidesdb_checkpoint through it, instead wait a bounded
@@ -12,7 +13,7 @@ diff --git a/include/db.h b/include/db.h
  
  /**
   * tidesdb_compact
-@@ -1518,11 +1518,12 @@ int tidesdb_compact_range(tidesdb_t *db, tidesdb_column_family_t *cf, const uint
+@@ -1551,11 +1551,12 @@ int tidesdb_compact_range(tidesdb_t *db, tidesdb_column_family_t *cf, const uint
  
  /**
   * tidesdb_flush_memtable
@@ -30,9 +31,10 @@ diff --git a/include/db.h b/include/db.h
  int tidesdb_flush_memtable(tidesdb_t *db);
  
 diff --git a/src/engine/engine.h b/src/engine/engine.h
+index e47647d..56838a8 100644
 --- a/src/engine/engine.h
 +++ b/src/engine/engine.h
-@@ -722,11 +722,11 @@ int engine_sync_wal(tidesdb_t *db);
+@@ -735,11 +735,11 @@ int engine_sync_wal(tidesdb_t *db);
  
  /**
   * engine_flush_memtable
@@ -49,6 +51,7 @@ diff --git a/src/engine/engine.h b/src/engine/engine.h
  int engine_flush_memtable(tidesdb_t *db);
  
 diff --git a/src/engine/engine_ops.c b/src/engine/engine_ops.c
+index cb68c5f..e5235b4 100644
 --- a/src/engine/engine_ops.c
 +++ b/src/engine/engine_ops.c
 @@ -16,8 +16,9 @@
@@ -99,6 +102,7 @@ diff --git a/src/engine/engine_ops.c b/src/engine/engine_ops.c
  
  /* fsync every resident klog across all families, so a checkpoint lands the just-flushed L1 data
 diff --git a/src/memtable/l0_immutable.c b/src/memtable/l0_immutable.c
+index 88227bd..7970b04 100644
 --- a/src/memtable/l0_immutable.c
 +++ b/src/memtable/l0_immutable.c
 @@ -140,6 +140,39 @@ size_t tidesdb_l0_queue_depth(const tidesdb_l0_t *l0)
@@ -142,6 +146,7 @@ diff --git a/src/memtable/l0_immutable.c b/src/memtable/l0_immutable.c
  {
      if (!mt) return;
 diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
+index d65ddf3..9bdd9df 100644
 --- a/src/memtable/memtable.c
 +++ b/src/memtable/memtable.c
 @@ -701,9 +701,7 @@ int tidesdb_l0_wal_append_one(tidesdb_l0_t *l0, const uint8_t *batch, size_t siz
@@ -167,6 +172,7 @@ diff --git a/src/memtable/memtable.c b/src/memtable/memtable.c
      pthread_mutex_lock(&l0->aborted_lock);
      const int n = atomic_load_explicit(&l0->aborted_count, memory_order_relaxed);
 diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
+index e649555..48a2a4e 100644
 --- a/src/memtable/memtable.h
 +++ b/src/memtable/memtable.h
 @@ -614,6 +614,26 @@ void tidesdb_l0_release_immutable(tidesdb_l0_t *l0, tidesdb_memtable_t *mt);
@@ -198,6 +204,7 @@ diff --git a/src/memtable/memtable.h b/src/memtable/memtable.h
   * the memory the active memtable occupies, the figure the rotation threshold is compared against,
 diff --git a/test/flush_wait__tests.c b/test/flush_wait__tests.c
 new file mode 100644
+index 0000000..d08d2a4
 --- /dev/null
 +++ b/test/flush_wait__tests.c
 @@ -0,0 +1,276 @@

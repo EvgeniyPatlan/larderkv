@@ -1,7 +1,8 @@
 diff --git a/include/db.h b/include/db.h
+index e7d0fa5..20fcd6e 100644
 --- a/include/db.h
 +++ b/include/db.h
-@@ -637,6 +637,13 @@
+@@ -644,6 +644,13 @@ typedef struct
   * tables referencing them would free most of a file. read against vlog_dead_bytes this says how
   * much of the garbage is currently actionable, and a figure that stays high is reclamation falling
   * behind
@@ -15,7 +16,7 @@ diff --git a/include/db.h b/include/db.h
   * @param vlog_index_capacity buckets in the value log's in-memory id index, each 48 bytes. it holds
   * vlog_value_count entries, dead values in a segment not yet retired included
   * @param vlog_index_tombstones index buckets a retired segment's entries left deleted
-@@ -696,6 +703,13 @@
+@@ -703,6 +710,13 @@ typedef struct tidesdb_db_stats_t
      uint64_t vlog_reclaim_passes;
      uint64_t vlog_segments_retired;
      uint64_t vlog_segments_drainable;
@@ -30,9 +31,10 @@ diff --git a/include/db.h b/include/db.h
      uint64_t vlog_index_tombstones;
      uint64_t vlog_index_resizes;
 diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
+index 52bd9ba..218cade 100644
 --- a/src/engine/engine_stats.c
 +++ b/src/engine/engine_stats.c
-@@ -309,6 +309,13 @@
+@@ -309,6 +309,13 @@ static void engine_db_vlog_stats(tidesdb_t *db, tidesdb_db_stats_t *out)
          out->vlog_reclaim_passes = vs.reclaim_passes;
          out->vlog_segments_retired = vs.segments_retired;
          out->vlog_segments_drainable = vs.segments_drainable;
@@ -47,9 +49,10 @@ diff --git a/src/engine/engine_stats.c b/src/engine/engine_stats.c
          out->vlog_index_tombstones = vs.index_tombstones;
          out->vlog_index_resizes = vs.index_resizes;
 diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index f3b8d64..f36cdba 100644
 --- a/src/sstable/vlog.c
 +++ b/src/sstable/vlog.c
-@@ -471,19 +471,30 @@
+@@ -472,19 +472,30 @@ static int vlog_frame_payload(const vlog_t *v, uint64_t id, const uint8_t *value
  
  /* append a framed payload under id, index it, and account for it; frees nothing, the caller owns
   * the payload */
@@ -83,7 +86,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
      }
      if (rc == VLOG_OK)
      {
-@@ -494,6 +505,14 @@
+@@ -495,6 +506,14 @@ static int vlog_append_indexed(vlog_t *v, const uint64_t id, const uint8_t *payl
      return rc;
  }
  
@@ -98,7 +101,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  int vlog_write(vlog_t *v, const uint8_t *value, size_t value_len, const uint8_t *ids,
                 const int id_count, vlog_id_t *out_id, uint64_t *out_disk_bytes)
  {
-@@ -636,8 +655,8 @@
+@@ -650,8 +669,8 @@ static int vlog_respill_decoded(vlog_t *v, const vlog_id_t id, const uint8_t *id
      return rc;
  }
  
@@ -109,7 +112,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  {
      if (!v || id == VLOG_ID_INVALID || !out_id || id_count < 0 ||
          id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
-@@ -659,6 +678,7 @@
+@@ -673,6 +692,7 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      if (!vlog_segment_acquire(v, slot)) return VLOG_ERR_NOT_FOUND;
  
      /* read as vlog_read does, but keep the stored bytes: the block is copied, not decoded */
@@ -117,16 +120,16 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
      const uint64_t framing = block_manager_framed_size(0);
      const uint32_t hint = (uint32_t)(disk_len > framing ? disk_len - framing
                                                          : VLOG_BLK_HDR_SIZE + value_len);
-@@ -666,6 +686,8 @@
+@@ -680,6 +700,8 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      const uint8_t *src = block_manager_borrow_block_data_at_offset(
-         vlog_segment_ensure_open(v, slot), offset, hint, &payload_len);
+         vlog_segment_ensure_open(v, slot), offset, hint, &payload_len, NULL);
      vlog_segment_release(v, slot);
 +    atomic_fetch_add_explicit(&v->respill_read_us, tdb_monotonic_us() - read_started,
 +                              memory_order_relaxed);
      if (!src) return VLOG_ERR_IO;
      if (payload_len < VLOG_BLK_HDR_SIZE || decode_uint64_le_compat(src) != id)
          return VLOG_ERR_CORRUPTION;
-@@ -692,12 +714,32 @@
+@@ -706,12 +728,32 @@ int vlog_respill(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id_count, vlog
      memcpy(payload, src, payload_len);
      const uint64_t new_id = atomic_fetch_add(&v->next_id, 1);
      encode_uint64_le_compat(payload, new_id);
@@ -161,7 +164,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  int vlog_sync(vlog_t *v)
  {
      if (!v) return VLOG_ERR_INVALID;
-@@ -775,15 +817,21 @@
+@@ -789,15 +831,21 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
      if (!v || !out) return VLOG_ERR_INVALID;
  
      const uint32_t high = atomic_load_explicit(&v->seg_high, memory_order_acquire);
@@ -186,7 +189,7 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
          segments++;
          vlog_segment_release(v, i);
      }
-@@ -810,6 +858,13 @@
+@@ -824,6 +872,13 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
      out->reclaim_passes = atomic_load_explicit(&v->reclaim_passes, memory_order_relaxed);
      out->segments_retired = atomic_load_explicit(&v->segments_retired, memory_order_relaxed);
      out->segments_drainable = drainable;
@@ -201,9 +204,10 @@ diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
  }
  
 diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index bcd07a9..2791653 100644
 --- a/src/sstable/vlog.h
 +++ b/src/sstable/vlog.h
-@@ -143,6 +143,14 @@
+@@ -143,6 +143,14 @@ typedef struct
   * @param segments_drainable sealed segments holding so little live data that rewriting the tables
   *        referencing them would free most of a file, as of the last reclaim. dead_bytes says how
   *        much there is to reclaim and this says how much of it is currently actionable
@@ -218,7 +222,7 @@ diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
   * @param index_capacity buckets in the id index, each sizeof(vlog_index_entry_t) bytes of memory.
   *        value_count of them hold an entry, live or not: an entry stays until its whole segment is
   *        retired, so a dead value in a segment that still holds a live one keeps its bucket
-@@ -167,6 +175,13 @@
+@@ -167,6 +175,13 @@ typedef struct
      uint64_t reclaim_passes;
      uint64_t segments_retired;
      uint64_t segments_drainable;
@@ -233,9 +237,10 @@ diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
      uint64_t index_tombstones;
      uint64_t index_resizes;
 diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+index 7d9af4a..590d13d 100644
 --- a/src/sstable/vlog_internal.h
 +++ b/src/sstable/vlog_internal.h
-@@ -179,6 +179,10 @@
+@@ -179,6 +179,10 @@ typedef struct
   *        drains every segment worth draining, so this counts calls and segments_retired
   *        counts what they freed
   * @param segments_retired segment files unlinked by a reclaim, lifetime
@@ -246,7 +251,7 @@ diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
   * @param build_floors one slot per builder in flight, holding the lowest segment number that
   * builder may have written a value into, or VLOG_BUILD_FLOOR_NONE when the slot is free. a segment
   * at or above the lowest floor held cannot be reclaimed, since a builder may have put a value in it
-@@ -227,6 +231,12 @@
+@@ -227,6 +231,12 @@ struct vlog
      _Atomic(uint64_t) reclaim_calls;
      _Atomic(uint64_t) reclaim_passes;
      _Atomic(uint64_t) segments_retired;
