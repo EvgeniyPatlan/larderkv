@@ -43,19 +43,23 @@ inline size_t CutValueLogTail(const std::filesystem::path& root, size_t blocks) 
   return blocks;
 }
 
-// Flips one payload byte of the last frame of the newest non-empty value log segment under `root`, so
-// that value fails its checksum while its frame stays whole. Returns whether a frame was damaged.
-inline bool FlipValueLogLastValue(const std::filesystem::path& root) {
+// Flips one payload byte of frame `frame` (0 = the first) of the newest non-empty value log segment
+// under `root`, so that value fails its checksum while every frame stays whole. Done while the store is
+// open, a read of that value then fails on the checksum; an open after it would find the damaged frame
+// first and drop it from the index, and the value would read as missing rather than damaged. Returns
+// whether a frame was damaged.
+inline bool FlipValueLogFrame(const std::filesystem::path& root, size_t frame) {
   std::filesystem::path newest;
   for (const auto& e : std::filesystem::recursive_directory_iterator(root)) {
     if (e.path().extension() != ".vlog" || e.file_size() <= 8) continue;
+    if (VlogFrameOffsets(e.path()).empty()) continue;
     if (newest.empty() || e.path().string() > newest.string()) newest = e.path();
   }
   if (newest.empty()) return false;
   const std::vector<uint64_t> offs = VlogFrameOffsets(newest);
-  if (offs.empty()) return false;
+  if (offs.size() <= frame) return false;
   std::fstream f(newest, std::ios::binary | std::ios::in | std::ios::out);
-  const auto at = static_cast<std::streamoff>(offs.back() + 16 + 1);  // past the frame header
+  const auto at = static_cast<std::streamoff>(offs[frame] + 16 + 20);  // inside the stored value
   f.seekg(at);
   char byte = 0;
   if (!f.get(byte)) return false;
