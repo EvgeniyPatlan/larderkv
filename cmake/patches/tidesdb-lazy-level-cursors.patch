@@ -104,10 +104,10 @@ index 452272c..ec5ca94 100644
      free(it->ssts);
      free(it->levels);
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 187a985..91e224b 100644
+index a4c7ae5..337bf81 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -673,23 +673,28 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
+@@ -671,23 +671,28 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
      sstable_iter_t **iters = calloc((size_t)runs->n, sizeof(*iters));
      merge_source_t *sources = calloc((size_t)runs->n_runs, sizeof(*sources));
      level_merge_source_t *levels = calloc((size_t)runs->n_runs, sizeof(*levels));
@@ -139,7 +139,7 @@ index 187a985..91e224b 100644
          else
              sstable_merge_source(iters[at], &sources[r]);
      }
-@@ -706,6 +711,7 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
+@@ -704,6 +709,7 @@ static int ce_merge_inputs(const compaction_ctx_t *cx, const compaction_job_t *j
      free(iters);
      free(sources);
      free(levels);

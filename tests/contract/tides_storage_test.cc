@@ -738,7 +738,9 @@ void WriteThenLoseTheTail(const TempDir& dir, int total, int lost) {
     ASSERT_TRUE((*txn)->Commit().ok());
     ASSERT_TRUE(s->Checkpoint().ok());
   }
-  ASSERT_EQ(CutValueLogTail(dir.path(), static_cast<size_t>(lost)), static_cast<size_t>(lost));
+  if (lost > 0) {
+    ASSERT_EQ(CutValueLogTail(dir.path(), static_cast<size_t>(lost)), static_cast<size_t>(lost));
+  }
 }
 
 TEST(TidesStorageLostValue, GetSaysTheValueIsLostAndNotThatTheKeyIsMissingOrFailed) {
@@ -772,6 +774,22 @@ TEST(TidesStorageLostValue, GetSaysTheValueIsLostAndNotThatTheKeyIsMissingOrFail
   EXPECT_EQ(*(*txn)->Get(ColumnFamily::kMeta, "k109"), "replaced");  // its own write is not lost
   ASSERT_TRUE((*txn)->Commit().ok());
   EXPECT_EQ(*(*view)->Get(ColumnFamily::kMeta, "k109"), "replaced");
+}
+
+// A separated value whose bytes fail their checksum is lost too: TidesDB 10.2 answers its get with
+// TDB_ERR_CORRUPTION rather than TDB_ERR_IO, and the key is still there.
+TEST(TidesStorageLostValue, GetSaysADamagedValueIsLost) {
+  TempDir dir;
+  WriteThenLoseTheTail(dir, 10, 0);
+  ASSERT_TRUE(FlipValueLogLastValue(dir.path()));
+  auto s = MustOpen(OptionsFor(dir));
+  ASSERT_NE(s, nullptr);
+  auto view = s->BeginRead();
+  ASSERT_TRUE(view.ok());
+  EXPECT_EQ(*(*view)->Get(ColumnFamily::kMeta, "k100"), BigValue(0));
+  auto damaged = (*view)->Get(ColumnFamily::kMeta, "k109");
+  ASSERT_FALSE(damaged.ok());
+  EXPECT_EQ(damaged.status().code(), StatusCode::kValueLost) << damaged.status().ToString();
 }
 
 TEST(TidesStorageLostValue, AnIteratorReportsALostValueUnlessToldToTolerateIt) {

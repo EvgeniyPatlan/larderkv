@@ -21,10 +21,10 @@ index e16a027..d17dbe4 100644
  #endif
  
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 0391cc3..84eb9e7 100644
+index 4603104..7bb816b 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -139,6 +139,15 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
+@@ -137,6 +137,15 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
      config->fdm = cx->cf->fdm;
  }
  
@@ -40,7 +40,7 @@ index 0391cc3..84eb9e7 100644
  /* open a fresh klog and builder as the sink's current output under a newly allocated id */
  static int ce_sink_open(ce_sink_t *s)
  {
-@@ -158,9 +167,12 @@ static int ce_sink_open(ce_sink_t *s)
+@@ -156,9 +165,12 @@ static int ce_sink_open(ce_sink_t *s)
       * until it installs, and the builder's closing fsync covers the whole file, so a barrier per
       * block would only slow the merge down. the builder config below still carries the real sync
       * mode, which is what drives that closing barrier */
@@ -56,7 +56,7 @@ index 0391cc3..84eb9e7 100644
          return TDB_ERR_IO;
  
      sstable_builder_config_t config;
-@@ -812,6 +824,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -810,6 +822,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].job = job;
          tasks[i].runs = runs;
          tasks[i].sink.cx = cx;
@@ -64,7 +64,7 @@ index 0391cc3..84eb9e7 100644
          tasks[i].rc = TDB_SUCCESS;
          ce_range_bounds(&tasks[i], job, lo, hi);
          lo = hi;
-@@ -902,6 +915,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -900,6 +913,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      ce_sink_t sink;
      memset(&sink, 0, sizeof(sink));
      sink.cx = cx;

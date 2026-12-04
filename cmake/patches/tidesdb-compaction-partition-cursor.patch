@@ -1,8 +1,8 @@
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index f8e045e..0391cc3 100644
+index 8203000..4603104 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -226,10 +226,14 @@ static int ce_sink_seal(ce_sink_t *s)
+@@ -224,10 +224,14 @@ static int ce_sink_seal(ce_sink_t *s)
      return TDB_SUCCESS;
  }
  
@@ -21,7 +21,7 @@ index f8e045e..0391cc3 100644
      while (p < job->n_boundaries &&
             tdb_key_cmp(key, key_size, job->boundaries[p], job->boundary_sizes[p]) >= 0)
          p++;
-@@ -240,14 +244,17 @@ static int ce_partition_of(const compaction_job_t *job, const uint8_t *key, size
+@@ -238,14 +242,17 @@ static int ce_partition_of(const compaction_job_t *job, const uint8_t *key, size
  static int ce_sink_maybe_roll(ce_sink_t *s, const compaction_job_t *job, const uint8_t *key,
                                size_t key_size)
  {

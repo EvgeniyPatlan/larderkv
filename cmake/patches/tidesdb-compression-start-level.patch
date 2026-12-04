@@ -127,10 +127,10 @@ index ccc21b1..64efeaa 100644
   * cf_config_validate
   * check a column family config is well-formed -- name length, encoding pipeline bounds, that every
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 84eb9e7..b4bc3dd 100644
+index 7bb816b..e01d0a4 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -113,8 +113,9 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
+@@ -111,8 +111,9 @@ static int ce_resolve_inputs(const compaction_ctx_t *cx, const compaction_job_t
  }
  
  /* fill a builder config from the cf's persisted config and the compaction's shared services */
@@ -142,7 +142,7 @@ index 84eb9e7..b4bc3dd 100644
  {
      /* the caller owns the snapshot because the builder config points into its pipeline array, and
       * that pointer is followed after this returns */
-@@ -132,7 +133,7 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
+@@ -130,7 +131,7 @@ static void ce_builder_config(const compaction_ctx_t *cx, uint64_t id, const cha
      config->klog_path = klog_path;
      config->encoding_pipeline = cc->encoding_pipeline;
      config->encodings = cx->cf->encodings;
@@ -151,7 +151,7 @@ index 84eb9e7..b4bc3dd 100644
      config->node_cache = cx->cf->cache;
      config->arena_pool = cx->cf->arena_pool;
      config->now = cx->cf->now;
-@@ -177,7 +178,7 @@ static int ce_sink_open(ce_sink_t *s)
+@@ -175,7 +176,7 @@ static int ce_sink_open(ce_sink_t *s)
  
      sstable_builder_config_t config;
      tidesdb_column_family_config_t cc;
@@ -160,7 +160,7 @@ index 84eb9e7..b4bc3dd 100644
      config.range_tombstones = s->carried;
      if (sstable_builder_new(&s->cur_builder, s->cur_bm, s->cx->cf->vlog, &config) != TDB_SUCCESS)
      {
-@@ -824,6 +825,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -822,6 +823,7 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].job = job;
          tasks[i].runs = runs;
          tasks[i].sink.cx = cx;
@@ -168,7 +168,7 @@ index 84eb9e7..b4bc3dd 100644
          tasks[i].sink.prealloc = job->file_max;
          tasks[i].rc = TDB_SUCCESS;
          ce_range_bounds(&tasks[i], job, lo, hi);
-@@ -915,6 +917,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
+@@ -913,6 +915,7 @@ int compaction_exec(const compaction_ctx_t *cx, const compaction_job_t *job)
      ce_sink_t sink;
      memset(&sink, 0, sizeof(sink));
      sink.cx = cx;

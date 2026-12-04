@@ -186,7 +186,9 @@ Result<std::string> TxnGet(tidesdb_txn_t* txn, tidesdb_column_family_t* cf, std:
     v.size = 0;
     return tidesdb_txn_get(txn, cf, Bytes(key), key.size(), &v.data, &v.size);
   });
-  if (rc == TDB_ERR_IO && KeyListed(txn, cf, key)) return LostValue("get");
+  // TidesDB answers a value whose bytes are gone with TDB_ERR_IO, and one that fails its checksum with
+  // TDB_ERR_CORRUPTION; either way the key is there and its value is lost.
+  if ((rc == TDB_ERR_IO || rc == TDB_ERR_CORRUPTION) && KeyListed(txn, cf, key)) return LostValue("get");
   if (rc != TDB_SUCCESS) return FromTdb(rc, "get");
   return std::string(v.view());
 }

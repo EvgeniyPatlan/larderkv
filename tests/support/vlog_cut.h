@@ -43,4 +43,25 @@ inline size_t CutValueLogTail(const std::filesystem::path& root, size_t blocks) 
   return blocks;
 }
 
+// Flips one payload byte of the last frame of the newest non-empty value log segment under `root`, so
+// that value fails its checksum while its frame stays whole. Returns whether a frame was damaged.
+inline bool FlipValueLogLastValue(const std::filesystem::path& root) {
+  std::filesystem::path newest;
+  for (const auto& e : std::filesystem::recursive_directory_iterator(root)) {
+    if (e.path().extension() != ".vlog" || e.file_size() <= 8) continue;
+    if (newest.empty() || e.path().string() > newest.string()) newest = e.path();
+  }
+  if (newest.empty()) return false;
+  const std::vector<uint64_t> offs = VlogFrameOffsets(newest);
+  if (offs.empty()) return false;
+  std::fstream f(newest, std::ios::binary | std::ios::in | std::ios::out);
+  const auto at = static_cast<std::streamoff>(offs.back() + 16 + 1);  // past the frame header
+  f.seekg(at);
+  char byte = 0;
+  if (!f.get(byte)) return false;
+  f.seekp(at);
+  f.put(static_cast<char>(byte ^ 0x5a));
+  return static_cast<bool>(f.flush());
+}
+
 }  // namespace larderkv::test

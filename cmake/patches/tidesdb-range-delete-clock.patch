@@ -153,10 +153,10 @@ index ad92ee9..af67338 100644
 +    return rc;
  }
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index 91e224b..8d838b6 100644
+index 337bf81..499f68a 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -835,6 +835,9 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
+@@ -833,6 +833,9 @@ static int ce_merge_subdivided(const compaction_ctx_t *cx, const compaction_job_
          tasks[i].sink.cx = cx;
          tasks[i].sink.level = job->target_level;
          tasks[i].sink.prealloc = job->file_max;

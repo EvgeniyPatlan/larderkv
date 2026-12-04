@@ -1,8 +1,8 @@
 diff --git a/src/compaction/compaction_exec.c b/src/compaction/compaction_exec.c
-index b4bc3dd..187a985 100644
+index e01d0a4..a4c7ae5 100644
 --- a/src/compaction/compaction_exec.c
 +++ b/src/compaction/compaction_exec.c
-@@ -134,6 +134,8 @@ static void ce_builder_config(const compaction_ctx_t *cx, int level, uint64_t id
+@@ -132,6 +132,8 @@ static void ce_builder_config(const compaction_ctx_t *cx, int level, uint64_t id
      config->encoding_pipeline = cc->encoding_pipeline;
      config->encodings = cx->cf->encodings;
      config->encoding_count = cf_config_encoding_count_for_level(cc, level);
