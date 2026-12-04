@@ -20,12 +20,17 @@ TEST(FromTdb, MapsEngineCodes) {
   EXPECT_EQ(FromTdb(-13, "op").code(), StatusCode::kIOError);         // READONLY
   EXPECT_EQ(FromTdb(-14, "op").code(), StatusCode::kConflict);        // TXN_EXPIRED
   EXPECT_EQ(FromTdb(-17, "op").code(), StatusCode::kBusy);            // TOO_OLD
+  EXPECT_EQ(FromTdb(-18, "op").code(), StatusCode::kInvalidArgument);  // ROOT_EXECUTION
   EXPECT_EQ(FromTdb(-1, "op").code(), StatusCode::kInternal);
   EXPECT_EQ(FromTdb(-99, "op").code(), StatusCode::kInternal);
 }
 
 TEST(FromTdb, MessageNamesOperationAndCode) {
   EXPECT_EQ(FromTdb(-4, "commit").message(), "commit: tidesdb error -4");
+}
+
+TEST(FromTdb, RootRefusalSaysToRunUnprivileged) {
+  EXPECT_NE(FromTdb(-18, "open").message().find("unprivileged user"), std::string::npos);
 }
 
 }  // namespace
