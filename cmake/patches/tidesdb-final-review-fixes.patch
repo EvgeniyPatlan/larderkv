@@ -1046,7 +1046,7 @@ index 70eb1c0..dcf5f54 100644
  
      pthread_mutex_unlock(&v->roll_mu);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index aa962a4..32e935a 100644
+index aa962a4..eef8f80 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -5012,6 +5012,56 @@ static void engine_mutation(void)
@@ -1225,7 +1225,7 @@ index aa962a4..32e935a 100644
      return rc;
  }
  
-@@ -15221,6 +15333,508 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -15221,6 +15333,536 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -1647,6 +1647,20 @@ index aa962a4..32e935a 100644
 +/* a checkpoint and a backup record the clock too, after their flush: a write that commits in
 + * between is flushed later into a table no newer than that record. a cut that takes that table's
 + * commit, whose log is gone, must not cost its key */
++/* a write of "late" made from its own thread */
++typedef struct
++{
++    tidesdb_t *db;
++    tidesdb_column_family_t *cf;
++} engine_late_put_t;
++
++static void *engine_run_late_put(void *arg)
++{
++    const engine_late_put_t *late = arg;
++    engine_put_value(late->db, late->cf, "late", "late");
++    return NULL;
++}
++
 +void test_engine_a_checkpoint_or_backup_keeps_a_later_table_past_a_cut(void)
 +{
 +#ifdef __linux__
@@ -1678,8 +1692,22 @@ index aa962a4..32e935a 100644
 +        for (int i = 0; i < ENGINE_TEST_VSYNC_WAIT && !atomic_load(&engine_vlog_sync_held); i++)
 +            usleep(1000);
 +        ASSERT_EQ(atomic_load(&engine_vlog_sync_held), 1);
-+        engine_put_value(db, cf, "late", "late");
-+        atomic_store(&engine_hold_vlog_sync, 0);
++        if (!backup)
++        {
++            engine_put_value(db, cf, "late", "late");
++            atomic_store(&engine_hold_vlog_sync, 0);
++        }
++        else
++        {
++            /* v10.2's backup parks every commit drawn after its cut until it has captured its
++             * files, so the write waits for the held sync and lands just past the backup */
++            engine_late_put_t late = {.db = db, .cf = cf};
++            pthread_t writer;
++            ASSERT_EQ(pthread_create(&writer, NULL, engine_run_late_put, &late), 0);
++            usleep(20000);
++            atomic_store(&engine_hold_vlog_sync, 0);
++            ASSERT_EQ(pthread_join(writer, NULL), 0);
++        }
 +        ASSERT_EQ(pthread_join(th, NULL), 0);
 +        ASSERT_EQ(op.rc, TDB_SUCCESS);
 +
@@ -1734,7 +1762,7 @@ index aa962a4..32e935a 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15453,6 +16067,15 @@ int main(int argc, char **argv)
+@@ -15453,6 +16095,15 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);

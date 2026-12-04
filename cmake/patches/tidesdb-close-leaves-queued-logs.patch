@@ -205,7 +205,7 @@ index afaff54..92dc824 100644
 +    free(imms);
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index d2022ce..c5fe245 100644
+index e502327..778ec8c 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -15933,16 +15933,16 @@ static void *engine_release_hold_at_close(void *arg)
@@ -365,7 +365,7 @@ index d2022ce..c5fe245 100644
  typedef struct
  {
      tidesdb_t *db;
-@@ -16329,7 +16434,8 @@ int main(int argc, char **argv)
+@@ -16357,7 +16462,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
      RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
      RUN_TEST(test_engine_a_segment_the_tick_cannot_make_is_said_once, tests_passed);
