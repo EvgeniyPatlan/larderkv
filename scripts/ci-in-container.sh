@@ -3,6 +3,7 @@
 # /src is the read-only checkout, logs go to /logs. Builds happen in a copy of the tracked files.
 set -u
 git config --global --add safe.directory /src
+# /work is made by the image, owned by the unprivileged user the jobs run as (TidesDB refuses root)
 mkdir -p /work
 git -C /src ls-files -z | (cd /src && xargs -0 cp --parents -t /work)
 cd /work
@@ -53,5 +54,6 @@ for k in "${!R[@]}"; do
   echo "$k: ${R[$k]}"
   [[ ${R[$k]} == PASS ]] || rc=1
 done
-[[ -n "${HOST_UID:-}" ]] && chown -R "$HOST_UID" /logs
+# as root (an older image) the logs are handed to the host user; as that user they are its already
+[[ -n "${HOST_UID:-}" && $(id -u) == 0 ]] && chown -R "$HOST_UID" /logs
 exit $rc
