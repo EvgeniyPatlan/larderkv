@@ -1592,7 +1592,7 @@ index 1296bd1..ed436b7 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 2af2ceb..d759513 100644
+index e5d455d..5745862 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -113,6 +113,8 @@ static int tests_failed = 0;
@@ -1669,7 +1669,7 @@ index 2af2ceb..d759513 100644
  /* read a key back and require it present with a value of exactly want_len bytes */
  static void engine_assert_present_with_len(tidesdb_t *db, tidesdb_column_family_t *cf,
                                             const char *key, size_t want_len)
-@@ -8388,6 +8448,7 @@ int main(int argc, char **argv)
+@@ -8486,6 +8546,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_klog_encoding_stats_are_per_pipeline, tests_passed);
      RUN_TEST(test_engine_wal_descriptor_accounting_balances, tests_passed);
      RUN_TEST(test_engine_rebuilds_catalogue_from_sstables, tests_passed);

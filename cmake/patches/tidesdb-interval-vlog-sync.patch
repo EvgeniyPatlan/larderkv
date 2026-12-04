@@ -676,10 +676,10 @@ index 5ae941b..92ce334 100644
              }
      }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 52654c8..aa962a4 100644
+index 6e1cfd4..7b7d056 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4872,6 +4872,120 @@ static int engine_refuses_commit(const int fd)
+@@ -4969,6 +4969,120 @@ static int engine_refuses_commit(const int fd)
      return 1;
  }
  
@@ -800,7 +800,7 @@ index 52654c8..aa962a4 100644
  /* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
  static _Atomic(int) engine_flip_at_open = 0;
  static off_t engine_flip_offset = 0;
-@@ -5032,6 +5146,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5129,6 +5243,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          if (atomic_load(&engine_kill_torn)) (void)syscall(SYS_pwrite64, fd, buf, count / 2, offset);
          (void)kill(getpid(), SIGKILL);
      }
@@ -808,7 +808,7 @@ index 52654c8..aa962a4 100644
      struct stat st;
      if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
          (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
-@@ -5047,6 +5162,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5144,6 +5259,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
  
  ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  {
@@ -816,7 +816,7 @@ index 52654c8..aa962a4 100644
      engine_kill_at_manifest(fd);
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
-@@ -5074,7 +5190,10 @@ int fdatasync(int fd)
+@@ -5171,7 +5287,10 @@ int fdatasync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -827,7 +827,7 @@ index 52654c8..aa962a4 100644
      if (rc == 0) engine_note_log_sync(fd);
      return rc;
  }
-@@ -9158,6 +9277,7 @@ int fsync(int fd)
+@@ -9255,6 +9374,7 @@ int fsync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -835,7 +835,7 @@ index 52654c8..aa962a4 100644
      struct stat st;
      if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
      {
-@@ -9169,7 +9289,10 @@ int fsync(int fd)
+@@ -9266,7 +9386,10 @@ int fsync(int fd)
          errno = EIO;
          return -1;
      }
@@ -847,7 +847,7 @@ index 52654c8..aa962a4 100644
  }
  
  #define ENGINE_TEST_HEAL_TABLES 3
-@@ -13555,10 +13678,16 @@ void test_engine_stats_say_that_flushes_fail(void)
+@@ -13652,10 +13775,16 @@ void test_engine_stats_say_that_flushes_fail(void)
  /* a descriptor budget smaller than the value-log segments an open keeps */
  #define ENGINE_TEST_IDS_SMALL_BUDGET 8
  
@@ -865,7 +865,7 @@ index 52654c8..aa962a4 100644
      cfg.vlog_segment_size = ENGINE_TEST_VLOG_SEGMENT_SIZE;
      cfg.value_separation_threshold = ENGINE_TEST_IDS_BYTES / 2;
      return cfg;
-@@ -13592,7 +13721,8 @@ static void engine_ids_flush(tidesdb_t *db)
+@@ -13689,7 +13818,8 @@ static void engine_ids_flush(tidesdb_t *db)
      ASSERT_TRUE(engine_wait_queued(db, 0));
  }
  
@@ -875,7 +875,7 @@ index 52654c8..aa962a4 100644
  static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const char prefix)
  {
      static char want[ENGINE_TEST_IDS_BYTES + 1];
-@@ -13609,7 +13739,7 @@ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const ch
+@@ -13706,7 +13836,7 @@ static int engine_ids_check(tidesdb_t *db, tidesdb_column_family_t *cf, const ch
          const int rc = tidesdb_txn_get(t, cf, (const uint8_t *)key, strlen(key), &value, &size);
          tidesdb_txn_rollback(t);
          tidesdb_txn_free(t);
@@ -884,7 +884,7 @@ index 52654c8..aa962a4 100644
          if (rc != TDB_SUCCESS)
          {
              failed++;
-@@ -13772,14 +13902,17 @@ void test_engine_a_cut_value_log_hands_out_no_id_again(void)
+@@ -13869,14 +13999,17 @@ void test_engine_a_cut_value_log_hands_out_no_id_again(void)
  
  /* the same with the values named by a log alone: a process that ended without a close. and once
   * more with every value cut and an open that only flushed the log before the one that writes: the
@@ -905,7 +905,7 @@ index 52654c8..aa962a4 100644
          (void)remove_directory(ENGINE_TEST_DB_DIR);
          tidesdb_config_t cfg = engine_ids_config(db_path);
          fflush(NULL);
-@@ -13807,61 +13940,77 @@ void test_engine_a_replayed_log_hands_out_no_id_again(void)
+@@ -13904,61 +14037,77 @@ void test_engine_a_replayed_log_hands_out_no_id_again(void)
          }
          engine_ids_write_and_read(db_path, flushed_first ? ENGINE_TEST_IDS_KEYS : 1);
      }
@@ -1022,7 +1022,7 @@ index 52654c8..aa962a4 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
  }
-@@ -14719,6 +14868,359 @@ void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
+@@ -14816,6 +14965,359 @@ void test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit(void)
  }
  #endif
  
@@ -1382,7 +1382,7 @@ index 52654c8..aa962a4 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -14947,6 +15449,10 @@ int main(int argc, char **argv)
+@@ -15045,6 +15547,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_power_loss_before_a_flush_commit_heals_nothing, tests_passed);
      RUN_TEST(test_engine_a_copy_of_a_table_merged_away_is_no_lost_commit, tests_passed);
  #endif

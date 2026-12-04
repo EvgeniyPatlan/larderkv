@@ -612,7 +612,7 @@ index 21c549f..77c17c8 100644
      uint32_t range_del_size;
      /* the tombstones this table carries, taken from the build or read back at open, owned here */
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 43ba503..5b5e86b 100644
+index fa0c9da..8affc88 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -24,6 +24,8 @@
@@ -624,7 +624,7 @@ index 43ba503..5b5e86b 100644
  #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
  #include <unistd.h>
  #endif
-@@ -3877,15 +3879,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
+@@ -3974,15 +3976,23 @@ static void engine_make_flushed_database(char *db_path, engine_manifest_image_t
      ASSERT_TRUE(image->blocks >= ENGINE_TEST_DAMAGE_TABLES + 1);
  }
  
@@ -652,7 +652,7 @@ index 43ba503..5b5e86b 100644
      ASSERT_TRUE(cf != NULL);
      for (int i = first; i < first + count; i++)
      {
-@@ -3906,6 +3916,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -4003,6 +4013,8 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
      engine_make_flushed_database(db_path, &image);
      const int damaged[] = {0, 1, image.blocks - 2};
      const size_t payload = BLOCK_MANAGER_BLOCK_HEADER_SIZE;
@@ -661,7 +661,7 @@ index 43ba503..5b5e86b 100644
  
      int cases = 0, lost = 0;
      for (size_t b = 0; b < sizeof(damaged) / sizeof(damaged[0]); b++)
-@@ -3935,7 +3947,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -4032,7 +4044,10 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
                  lost++;
                  continue;
              }
@@ -673,7 +673,7 @@ index 43ba503..5b5e86b 100644
                                  ENGINE_TEST_DAMAGE_TABLES);
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), ENGINE_TEST_DAMAGE_TABLES);
          }
-@@ -3975,8 +3990,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -4072,8 +4087,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
  
          for (int open = 0; open < 2; open++)
          {
@@ -684,7 +684,7 @@ index 43ba503..5b5e86b 100644
              ASSERT_EQ(engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR), survivors + 1);
          }
      }
-@@ -4064,7 +4079,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
+@@ -4161,7 +4176,7 @@ void test_engine_a_bad_manifest_page_unlinks_no_table(void)
      ASSERT_EQ(engine_read_whole(ENGINE_TEST_MANIFEST_PATH, after, sizeof(after)), len);
      ASSERT_EQ(memcmp(before, after, len), 0);
  
@@ -693,7 +693,7 @@ index 43ba503..5b5e86b 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
  }
-@@ -4123,10 +4138,808 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
+@@ -4220,10 +4235,808 @@ void test_engine_a_failed_open_leaves_a_damaged_last_block_alone(void)
  
      (void)remove(klog); /* what the failed open made in its place */
      ASSERT_EQ(rename(aside, klog), 0);
@@ -1503,7 +1503,7 @@ index 43ba503..5b5e86b 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -8721,6 +9534,17 @@ int main(int argc, char **argv)
+@@ -8819,6 +9632,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table, tests_passed);
      RUN_TEST(test_engine_commits_after_a_torn_manifest_tail_are_kept, tests_passed);
      RUN_TEST(test_engine_a_bad_manifest_page_unlinks_no_table, tests_passed);

@@ -154,10 +154,10 @@ index 0fd09ff..3488033 100644
      int flush_retry_after;
  
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 7f54699..52654c8 100644
+index 6a6e280..6e1cfd4 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -13430,6 +13430,123 @@ void test_engine_a_held_flush_is_logged_once(void)
+@@ -13527,6 +13527,123 @@ void test_engine_a_held_flush_is_logged_once(void)
  #endif
  }
  
@@ -281,7 +281,7 @@ index 7f54699..52654c8 100644
  /* value-log ids at open: a store whose segments lost values that tables or logs still name */
  #define ENGINE_TEST_IDS_KEYS  120
  #define ENGINE_TEST_IDS_BYTES 3000
-@@ -14812,6 +14929,7 @@ int main(int argc, char **argv)
+@@ -14910,6 +15027,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
      RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
      RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);

@@ -575,6 +575,96 @@ index da28a34..fb3c27b 100644
      out->ctx = ctx;
  }
  
+diff --git a/src/txn/mvcc.c b/src/txn/mvcc.c
+index 48a6af1..6f9edfd 100644
+--- a/src/txn/mvcc.c
++++ b/src/txn/mvcc.c
+@@ -741,9 +741,8 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit,
+     return held;
+ }
+ 
+-uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
++static uint64_t mvcc_draw_unparked(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
+ {
+-    if (!m) return 0;
+     /* room in the ring is waited for before anything is announced. the committer holding the
+      * lowest undecided sequence is the one whose decision makes the room, and it may be validating
+      * against this commit's claims, spinning on the announcement to learn where this commit lands.
+@@ -776,11 +775,40 @@ uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
+     }
+     tidesdb_mvcc_mark(m, seq, 0);
+     if (commit) atomic_store_explicit(&commit->seq, seq, memory_order_release);
++    return seq;
++}
++
++uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
++{
++    if (!m) return 0;
++    const uint64_t seq = mvcc_draw_unparked(m, commit);
+     if (mvcc_backup_wait(m, seq) == 0) return seq;
+     tidesdb_mvcc_mark_aborted(m, seq);
+     return 0;
+ }
+ 
++uint64_t tidesdb_mvcc_draw_admitted(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit,
++                                    int *out_excluded)
++{
++    *out_excluded = 0;
++    if (!m) return 0;
++    const uint64_t before = commit ? atomic_load_explicit(&commit->seq, memory_order_acquire) : 0;
++    const uint64_t seq = mvcc_draw_unparked(m, commit);
++    const uint64_t bound = atomic_load_explicit(&m->backup_bound, memory_order_seq_cst);
++    if (bound != TDB_MVCC_BACKUP_STARTING && (bound == 0 || seq < bound)) return seq;
++    /* a backup's cut excludes the sequence. it is spent, and the record reads again as it did
++     * before the draw -- a later draw takes a higher sequence, which is what that says */
++    tidesdb_mvcc_mark_aborted(m, seq);
++    if (commit) atomic_store_explicit(&commit->seq, before, memory_order_release);
++    *out_excluded = 1;
++    return seq;
++}
++
++int tidesdb_mvcc_backup_park(tidesdb_mvcc_t *m, const uint64_t seq)
++{
++    return m ? mvcc_backup_wait(m, seq) : 0;
++}
++
+ void tidesdb_mvcc_commit_prepared(tidesdb_mvcc_commit_t *commit)
+ {
+     if (!commit) return;
+diff --git a/src/txn/mvcc.h b/src/txn/mvcc.h
+index 6b62e78..de60c16 100644
+--- a/src/txn/mvcc.h
++++ b/src/txn/mvcc.h
+@@ -333,6 +333,29 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit, u
+  */
+ uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit);
+ 
++/**
++ * tidesdb_mvcc_draw_admitted
++ * draw as tidesdb_mvcc_draw does, but never wait on a backup. a sequence a backup's cut excludes is
++ * marked aborted at once, the record is put back as it was before the draw, and out_excluded is set:
++ * the caller leaves whatever it holds that the backup's cut may wait on (the commit gate), parks in
++ * tidesdb_mvcc_backup_park, and draws again
++ * @param m the clock
++ * @param commit the record, or NULL
++ * @param out_excluded set to 1 when the drawn sequence was excluded and spent, else 0
++ * @return the drawn sequence (spent when out_excluded is set)
++ */
++uint64_t tidesdb_mvcc_draw_admitted(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit,
++                                    int *out_excluded);
++
++/**
++ * tidesdb_mvcc_backup_park
++ * wait until no backup excludes seq, up to the same bound the draw parks for
++ * @param m the clock
++ * @param seq a sequence a backup excluded
++ * @return 0 once admitted, -1 when the backup outlasted the bound
++ */
++int tidesdb_mvcc_backup_park(tidesdb_mvcc_t *m, uint64_t seq);
++
+ /**
+  * tidesdb_mvcc_commit_prepared
+  * mark a commit's claims and intervals as belonging to a prepared batch, whose commit will come at
 diff --git a/src/txn/txn.h b/src/txn/txn.h
 index 6f63336..3466682 100644
 --- a/src/txn/txn.h
@@ -601,10 +691,10 @@ index 6f63336..3466682 100644
      void *ctx;
  } tdb_txn_backend_t;
 diff --git a/src/txn/txn_commit.c b/src/txn/txn_commit.c
-index 3bbe5c2..959e371 100644
+index 3bbe5c2..1e82afb 100644
 --- a/src/txn/txn_commit.c
 +++ b/src/txn/txn_commit.c
-@@ -748,6 +748,12 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -748,10 +748,15 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
          return rc;
      }
  
@@ -612,12 +702,17 @@ index 3bbe5c2..959e371 100644
 +     * fall between this commit's log record and its apply, nor between its draw and an apply of a
 +     * lower sequence (memtable/commit_gate.h). entered after the pacing and claims, which may wait
 +     */
-+    txn_gate_enter(backend);
-+
      /* draw the commit sequence and mark it in progress -- invisible until marked committed. the
-      * validation follows, since it orders this commit against the claims it meets by that sequence
+-     * validation follows, since it orders this commit against the claims it meets by that sequence
++     * validation follows, since it orders this commit against the claims it meets by that sequence.
++     * a zero comes back with the gate already left (txn_gate_draw)
       */
-@@ -788,6 +794,7 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+-    const uint64_t seq = tidesdb_mvcc_draw(txn->clock, &txn->commit);
++    const uint64_t seq = txn_gate_draw(txn, backend);
+     if (seq == 0)
+     {
+         txn_release_claims(txn);
+@@ -788,6 +793,7 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
           * aborted is what lets the watermark pass it */
          txn_release_claims(txn);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -625,7 +720,7 @@ index 3bbe5c2..959e371 100644
          txn->state = TDB_TXN_ABORTED;
          txn_leave_registry(txn);
          free(entries);
-@@ -836,6 +843,7 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -836,6 +842,7 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
  
          txn_release_claims(txn);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -633,7 +728,7 @@ index 3bbe5c2..959e371 100644
          txn->state = TDB_TXN_ABORTED;
          txn_leave_registry(txn);
          free(entries);
-@@ -843,6 +851,9 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -843,6 +850,9 @@ int tdb_txn_commit(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
      }
  
      tidesdb_mvcc_mark(txn->clock, seq, 1);
@@ -644,7 +739,7 @@ index 3bbe5c2..959e371 100644
      txn->commit_seq = seq;
  
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
-index 4605d6b..bc28813 100644
+index 4605d6b..496e0de 100644
 --- a/src/txn/txn_internal.h
 +++ b/src/txn/txn_internal.h
 @@ -141,9 +141,10 @@ void txn_release_claims(tdb_txn_t *txn);
@@ -661,7 +756,7 @@ index 4605d6b..bc28813 100644
   * @param txn the transaction
   * @param backend the injected commit backend
   * @param sources the source stack conflict detection reads
-@@ -161,4 +162,17 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -161,4 +162,36 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
                      const uint8_t *xid, size_t xid_size, tidesdb_wal_entry_t **out_entries,
                      int *out_count, uint64_t *out_seq);
  
@@ -678,9 +773,28 @@ index 4605d6b..bc28813 100644
 +    if (backend->commit_leave) backend->commit_leave(backend->ctx);
 +}
 +
++/* enter the gate and draw the commit sequence. a draw a backup's cut excludes must not park inside
++ * the gate: the cut flushes the memtable, the flush's rotation closes the gate and waits for every
++ * holder to leave, and a holder parked on the backup would wait on the backup that waits on it. so
++ * the excluded sequence is spent, the gate left, the backup waited out and the draw made again
++ * @return the drawn sequence with the gate held, or 0 with the gate not held when the backup
++ *         outlasted the park bound */
++static inline uint64_t txn_gate_draw(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
++{
++    for (;;)
++    {
++        txn_gate_enter(backend);
++        int excluded = 0;
++        const uint64_t seq = tidesdb_mvcc_draw_admitted(txn->clock, &txn->commit, &excluded);
++        if (!excluded) return seq;
++        txn_gate_leave(backend);
++        if (tidesdb_mvcc_backup_park(txn->clock, seq) != 0) return 0;
++    }
++}
++
  #endif /* __TIDESDB_TXN_INTERNAL_H__ */
 diff --git a/src/txn/txn_two_phase.c b/src/txn/txn_two_phase.c
-index 4841b12..2a56e5b 100644
+index 4841b12..51b20f7 100644
 --- a/src/txn/txn_two_phase.c
 +++ b/src/txn/txn_two_phase.c
 @@ -51,6 +51,9 @@ int tdb_txn_prepare(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
@@ -693,17 +807,18 @@ index 4841b12..2a56e5b 100644
  
      /* stage for phase two -- durable but not applied. the txn keeps its registry membership and its
       * claims until resolved, so its snapshot still pins the gc floor and its keys stay held. the
-@@ -111,6 +114,9 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
+@@ -111,7 +114,9 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
       * a commit drawn above it validates before the batch is applied and must find the batch below
       * itself in the claims, since the store cannot show it yet; a record still reading as prepared
       * would place the batch above that commit, and a read of a key the batch writes would pass */
+-    const uint64_t seq = tidesdb_mvcc_draw(txn->clock, &txn->commit);
 +    /* held from the draw through the apply, as a one-phase commit holds it, so the COMMIT record
 +     * and the batch land in one generation above every sequence an older memtable holds */
-+    txn_gate_enter(backend);
-     const uint64_t seq = tidesdb_mvcc_draw(txn->clock, &txn->commit);
++    const uint64_t seq = txn_gate_draw(txn, backend); /* a zero has left the gate already */
      if (seq == 0)
      {
-@@ -131,6 +137,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
+         tidesdb_mvcc_commit_prepared(&txn->commit);
+@@ -131,6 +136,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
           * it is */
          tidesdb_mvcc_commit_prepared(&txn->commit);
          tidesdb_mvcc_mark_aborted(txn->clock, seq);
@@ -711,7 +826,7 @@ index 4841b12..2a56e5b 100644
          return wr;
      }
  
-@@ -140,6 +147,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
+@@ -140,6 +146,7 @@ int tdb_txn_commit_prepared(tdb_txn_t *txn, const tdb_txn_backend_t *backend)
  
      txn->commit_seq = seq;
      tidesdb_mvcc_mark(txn->clock, seq, 1);
@@ -1237,3 +1352,119 @@ index 0000000..9f20a1c
 +    PRINT_TEST_RESULTS(tests_passed, tests_failed);
 +    return tests_failed > 0 ? 1 : 0;
 +}
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 1ffcfef..6bd2ad1 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -2433,6 +2433,103 @@ static void *engine_backup_runner(void *arg)
+     return NULL;
+ }
+ 
++/* writers committing all through a backup: plain commits on one thread, prepared ones on another */
++#define ENGINE_GATE_BACKUP_WAIT_MS 20000
++static _Atomic(int) engine_gate_stop = 0;
++static _Atomic(int) engine_gate_commits = 0;
++static _Atomic(int) engine_gate_backup_done = 0;
++
++static void *engine_gate_writer(void *arg)
++{
++    void **a = arg;
++    tidesdb_t *db = a[0];
++    tidesdb_column_family_t *cf = a[1];
++    const int prepared = a[2] != NULL;
++    for (int i = 0; !atomic_load(&engine_gate_stop); i++)
++    {
++        char key[32];
++        snprintf(key, sizeof(key), "%s%07d", prepared ? "p" : "w", i);
++        tidesdb_txn_t *t = NULL;
++        if (tidesdb_txn_begin(db, &t) != TDB_SUCCESS) continue;
++        int rc = tidesdb_txn_put(t, cf, (const uint8_t *)key, strlen(key), (const uint8_t *)"v", 1, -1);
++        if (rc == TDB_SUCCESS && prepared)
++        {
++            rc = tidesdb_txn_prepare(t, (const uint8_t *)key, strlen(key));
++            if (rc == TDB_SUCCESS) rc = tidesdb_txn_commit_prepared(t);
++        }
++        else if (rc == TDB_SUCCESS)
++            rc = tidesdb_txn_commit(t);
++        if (rc == TDB_SUCCESS) atomic_fetch_add(&engine_gate_commits, 1);
++        tidesdb_txn_free(t);
++    }
++    return NULL;
++}
++
++static void *engine_gate_backup(void *arg)
++{
++    tidesdb_t *db = arg;
++    const int rc = tidesdb_backup(db, ENGINE_TEST_BACKUP_DIR);
++    atomic_store(&engine_gate_backup_done, rc == TDB_SUCCESS ? 1 : 2);
++    return NULL;
++}
++
++/* a commit whose sequence a backup's cut excludes must not wait for the backup inside the commit
++ * gate: the cut flushes, the flush's rotation waits for the gate to empty, and a commit parked in it
++ * waits on the backup that waits on it. it gave up after 60 s and never left the gate, so the
++ * rotation, and every later commit, waited forever. the backup now ends while writers commit, and
++ * the database goes on taking commits and flushes after it */
++void test_engine_a_backup_under_writers_leaves_the_commit_gate_free(void)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_t *db = NULL;
++    tidesdb_column_family_t *cf = NULL;
++    engine_open_with_cf(db_path, &db, &cf);
++
++    atomic_store(&engine_gate_stop, 0);
++    atomic_store(&engine_gate_commits, 0);
++    atomic_store(&engine_gate_backup_done, 0);
++    void *plain[3] = {db, cf, NULL}, *two_phase[3] = {db, cf, (void *)1};
++    pthread_t writers[2], backup;
++    ASSERT_EQ(pthread_create(&writers[0], NULL, engine_gate_writer, plain), 0);
++    ASSERT_EQ(pthread_create(&writers[1], NULL, engine_gate_writer, two_phase), 0);
++    while (atomic_load(&engine_gate_commits) < 200) usleep(1000);
++
++    ASSERT_EQ(pthread_create(&backup, NULL, engine_gate_backup, db), 0);
++    int waited = 0;
++    while (!atomic_load(&engine_gate_backup_done) && waited < ENGINE_GATE_BACKUP_WAIT_MS)
++    {
++        usleep(1000);
++        waited++;
++    }
++    printf("  backup under writers: %s after %d ms\n",
++           atomic_load(&engine_gate_backup_done) ? "returned" : "still waiting", waited);
++    fflush(stdout);
++    /* a hung backup cannot be joined; the test fails here rather than wait for good */
++    ASSERT_EQ(atomic_load(&engine_gate_backup_done), 1);
++    ASSERT_EQ(pthread_join(backup, NULL), 0);
++
++    /* commits go on after it, and a flush returns */
++    const int after_backup = atomic_load(&engine_gate_commits);
++    for (int i = 0; i < 5000 && atomic_load(&engine_gate_commits) < after_backup + 100; i++)
++        usleep(1000);
++    ASSERT_TRUE(atomic_load(&engine_gate_commits) >= after_backup + 100);
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    atomic_store(&engine_gate_stop, 1);
++    for (int i = 0; i < 2; i++) ASSERT_EQ(pthread_join(writers[i], NULL), 0);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++
++    /* the backup opens as a database of its own */
++    char backup_path[] = ENGINE_TEST_BACKUP_DIR;
++    tidesdb_config_t cfg = engine_test_config(backup_path);
++    tidesdb_t *copy = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &copy), TDB_SUCCESS);
++    ASSERT_EQ(tidesdb_close(copy), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++
+ /* start the actual backup between the two entry writes of a single transaction. release the
+  * second entry when backup gates writers (fixed) or rotates the half-applied batch (regression). */
+ static int engine_backup_split_apply(void *ctx, const tidesdb_wal_entry_t *entries, int count)
+@@ -7906,6 +8003,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_engine_backup_existing_empty_directory, tests_passed);
+     RUN_TEST(test_engine_backup_keeps_a_delayed_sequence_across_rotation, tests_passed);
+     RUN_TEST(test_engine_backup_keeps_a_delayed_prepared_decision_across_rotation, tests_passed);
++    RUN_TEST(test_engine_a_backup_under_writers_leaves_the_commit_gate_free, tests_passed);
+     RUN_TEST(test_engine_backup_rejects_nonempty_directory, tests_passed);
+     RUN_TEST(test_engine_backup_rejects_source_directory, tests_passed);
+     RUN_TEST(test_engine_list_column_families, tests_passed);

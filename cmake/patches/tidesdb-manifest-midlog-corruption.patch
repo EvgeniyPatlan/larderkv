@@ -554,10 +554,10 @@ index 21cf630..5c1688c 100644
      PRINT_TEST_RESULTS(tests_passed, tests_failed);
      return tests_failed > 0 ? 1 : 0;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index d759513..43ba503 100644
+index 5745862..fa0c9da 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3812,6 +3812,321 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+@@ -3909,6 +3909,321 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -879,7 +879,7 @@ index d759513..43ba503 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -8403,6 +8718,10 @@ int main(int argc, char **argv)
+@@ -8501,6 +8816,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_create_cf_refuses_an_id_past_the_key_prefix, tests_passed);
      RUN_TEST(test_engine_open_sweeps_orphaned_sstables, tests_passed);
      RUN_TEST(test_engine_open_keeps_sstables_when_manifest_self_healed, tests_passed);

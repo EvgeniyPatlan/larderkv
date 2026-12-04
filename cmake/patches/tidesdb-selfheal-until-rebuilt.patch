@@ -2089,7 +2089,7 @@ index 1892e01..fe3d907 100644
      RUN_TEST(test_alloc_failure_in_a_due_rollover_leaves_the_log_appendable, tests_passed);
      RUN_TEST(test_alloc_failure_in_a_flush_install_leaves_no_unnamed_files, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 5b5e86b..726c3fd 100644
+index 8affc88..8983503 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -20,12 +20,16 @@
@@ -2109,7 +2109,7 @@ index 5b5e86b..726c3fd 100644
  #include <sys/syscall.h> /* the fsync this file defines in place of the library's */
  #include <unistd.h>
  #endif
-@@ -3766,6 +3770,8 @@ void test_engine_open_sweeps_orphaned_sstables(void)
+@@ -3863,6 +3867,8 @@ void test_engine_open_sweeps_orphaned_sstables(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -2118,7 +2118,7 @@ index 5b5e86b..726c3fd 100644
  /* the sweep must not run when the manifest was self-healed. a rebuild adopts whatever sstables are
   * on disk, so at that moment the files are the catalogue's source -- sweeping against a manifest
   * derived from them would delete exactly the ones the rebuild could not adopt, which is the only
-@@ -3786,9 +3792,9 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+@@ -3883,9 +3889,9 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
      const int before = engine_count_klogs_on_disk(ENGINE_TEST_DB_DIR);
      ASSERT_TRUE(before >= 1);
  
@@ -2131,7 +2131,7 @@ index 5b5e86b..726c3fd 100644
      const char *unreadable = ENGINE_TEST_CF0_DIR PATH_SEPARATOR "000000000000.000009999998.klog";
      FILE *f = fopen(unreadable, "wb");
      ASSERT_TRUE(f != NULL);
-@@ -3801,16 +3807,20 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
+@@ -3898,16 +3904,20 @@ void test_engine_open_keeps_sstables_when_manifest_self_healed(void)
      fputs("not a manifest", f);
      fclose(f);
  
@@ -2161,7 +2161,7 @@ index 5b5e86b..726c3fd 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
-@@ -4521,8 +4531,7 @@ void test_engine_a_rebuild_does_not_hide_a_newer_version(void)
+@@ -4618,8 +4628,7 @@ void test_engine_a_rebuild_does_not_hide_a_newer_version(void)
      const engine_expect_t expect[] = {{"a", "new"}, {"b", "late"}, {"c", "later"}};
      engine_assert_rebuilt(db_path, expect, 3);
  
@@ -2171,7 +2171,7 @@ index 5b5e86b..726c3fd 100644
      engine_make_stale_input(db_path, &merged);
      tidesdb_t *db = NULL;
      tidesdb_config_t cfg = engine_test_config(db_path);
-@@ -4716,12 +4725,31 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4813,12 +4822,31 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -2203,7 +2203,7 @@ index 5b5e86b..726c3fd 100644
      const size_t len = strlen(path), tail = strlen(engine_failing_open);
      if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
          strcmp(path + len - tail, engine_failing_open) == 0)
-@@ -4732,6 +4760,107 @@ int open(const char *path, int flags, ...)
+@@ -4829,6 +4857,107 @@ int open(const char *path, int flags, ...)
      }
      return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
  }
@@ -2311,7 +2311,7 @@ index 5b5e86b..726c3fd 100644
  #endif
  
  /* a deep table that will not open when the rebuild weighs it, and does when the family is opened,
-@@ -4780,126 +4909,1647 @@ void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
+@@ -4877,126 +5006,1647 @@ void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
          ASSERT_EQ(rename(aside, path), 0);
          engine_damage_manifest_block(damaged);
  
@@ -4026,7 +4026,7 @@ index 5b5e86b..726c3fd 100644
          tidesdb_t *db = NULL;
          tidesdb_column_family_t *cf = NULL;
          engine_open_for_rebuild(db_path, &db, &cf);
-@@ -4907,36 +6557,219 @@ void test_engine_a_rebuild_keeps_tables_it_cannot_read(void)
+@@ -5004,36 +6654,219 @@ void test_engine_a_rebuild_keeps_tables_it_cannot_read(void)
          engine_merge_family(db, cf);
          uint64_t ids[ENGINE_TEST_REBUILD_TABLES];
          ASSERT_EQ(engine_klog_ids(ids), 1);
@@ -4262,7 +4262,7 @@ index 5b5e86b..726c3fd 100644
  #endif
  }
  
-@@ -6215,13 +8048,13 @@ void test_engine_clone_carries_range_tombstones(void)
+@@ -6312,13 +8145,13 @@ void test_engine_clone_carries_range_tombstones(void)
  }
  
  #ifdef __linux__
@@ -4279,7 +4279,7 @@ index 5b5e86b..726c3fd 100644
      struct stat st;
      if (atomic_load(&engine_dir_fsync_failures) != 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
      {
-@@ -9545,6 +11378,30 @@ int main(int argc, char **argv)
+@@ -9643,6 +11476,30 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_rebuild_raises_a_table_it_could_not_weigh, tests_passed);
      RUN_TEST(test_engine_a_rebuild_hands_out_no_id_still_on_disk, tests_passed);
      RUN_TEST(test_engine_a_rebuild_reads_a_ttl_below_a_raise, tests_passed);

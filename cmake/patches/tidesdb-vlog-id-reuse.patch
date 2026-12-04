@@ -530,7 +530,7 @@ index 8a84aad..0902e6c 100644
           * sequence still advances the clock, so nothing later reuses it */
          if (l0_aborted_contains(aborted, e.seq))
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 5e5a816..d4fae54 100644
+index 0402db8..b5b0786 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -17,6 +17,8 @@
@@ -542,7 +542,7 @@ index 5e5a816..d4fae54 100644
  #include "../src/txn/mvcc.h"          /* TDB_MVCC_COMMIT_RING_SIZE, the eviction window */
  #include "../src/txn/mvcc_internal.h" /* backup_bound, the physical-cut admission gate */
  #include "../src/txn/txn.h"           /* tdb_txn_delete_prefix, not yet a public call */
-@@ -4947,10 +4949,19 @@ static int engine_is_log(const char *path)
+@@ -5044,10 +5046,19 @@ static int engine_is_log(const char *path)
      return ext && (strcmp(ext, TDB_WAL_EXT) == 0 || strcmp(ext, TDB_WAL_FLUSHED_EXT) == 0);
  }
  
@@ -562,7 +562,7 @@ index 5e5a816..d4fae54 100644
      if (atomic_load(&engine_failing_removes) > 0 && engine_is_log(path) && stat(path, &st) == 0 &&
          st.st_size > BLOCK_MANAGER_HEADER_SIZE && engine_takes_one(&engine_failing_removes))
      {
-@@ -13308,6 +13319,496 @@ void test_engine_a_held_flush_is_logged_once(void)
+@@ -13405,6 +13416,496 @@ void test_engine_a_held_flush_is_logged_once(void)
  #endif
  }
  
@@ -1059,7 +1059,7 @@ index 5e5a816..d4fae54 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -13517,6 +14018,12 @@ int main(int argc, char **argv)
+@@ -13615,6 +14116,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_flush_backlog_prepares_the_next_log, tests_passed);
      RUN_TEST(test_engine_a_failed_flush_is_retried_however_late_it_is_released, tests_passed);
      RUN_TEST(test_engine_a_held_flush_is_logged_once, tests_passed);

@@ -338,7 +338,7 @@ index 62bbced..08a7cba 100644
  }
  
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index b898214..dfb1d81 100644
+index f4782d7..7e9f1c1 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -31,6 +31,7 @@
@@ -349,7 +349,7 @@ index b898214..dfb1d81 100644
  #include <unistd.h>
  #endif
  
-@@ -4758,6 +4759,60 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4855,6 +4856,60 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -410,7 +410,7 @@ index b898214..dfb1d81 100644
  /* the open of the manifest, counted down to, before which a byte of it is flipped; 0 for none */
  static _Atomic(int) engine_flip_at_open = 0;
  static off_t engine_flip_offset = 0;
-@@ -4813,6 +4868,13 @@ int open(const char *path, int flags, ...)
+@@ -4910,6 +4965,13 @@ int open(const char *path, int flags, ...)
          errno = EIO;
          return -1;
      }
@@ -424,7 +424,7 @@ index b898214..dfb1d81 100644
      return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
  }
  
-@@ -4872,9 +4934,16 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -4969,9 +5031,16 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          errno = EIO;
          return -1;
      }
@@ -441,7 +441,7 @@ index b898214..dfb1d81 100644
  int ftruncate(int fd, off_t len)
  {
      engine_mutation();
-@@ -6028,11 +6097,35 @@ void test_engine_no_ordinary_crash_heals(void)
+@@ -6125,11 +6194,35 @@ void test_engine_no_ordinary_crash_heals(void)
  }
  
  #ifdef __linux__
@@ -456,7 +456,8 @@ index b898214..dfb1d81 100644
 +                                     const uint64_t seq, const int entries);
 +
 +static int engine_log_holds_a_record(const char *path)
-+{
+ {
+-    char path[ENGINE_TEST_PATH_MAX] = {0}, last[ENGINE_TEST_PATH_MAX] = {0};
 +    block_manager_t *bm = NULL;
 +    /* a spare whose making the end of its process cut short does not open, and holds nothing */
 +    if (block_manager_open_existing(&bm, path, TDB_SYNC_NONE) != BLOCK_MANAGER_READ_OK) return 0;
@@ -473,15 +474,14 @@ index b898214..dfb1d81 100644
 + * every other one removed. a spare log holds nothing, and is usually but not always named after the
 + * one that was written to */
 +static void engine_first_log(char last[ENGINE_TEST_PATH_MAX], const int alone)
- {
--    char path[ENGINE_TEST_PATH_MAX] = {0}, last[ENGINE_TEST_PATH_MAX] = {0};
++{
 +    char path[ENGINE_TEST_PATH_MAX] = {0};
 +    last[0] = '\0';
 +    int held = 0;
      DIR *d = opendir(ENGINE_TEST_DB_DIR);
      ASSERT_TRUE(d != NULL);
      const struct dirent *e;
-@@ -6045,14 +6138,39 @@ static void engine_forge_record(const uint8_t kind, const uint8_t *xid, const si
+@@ -6142,14 +6235,39 @@ static void engine_forge_record(const uint8_t kind, const uint8_t *xid, const si
              ASSERT_TRUE(snprintf(path, sizeof(path), "%s%s%.200s", ENGINE_TEST_DB_DIR,
                                   PATH_SEPARATOR, e->d_name) < (int)sizeof(path));
              ASSERT_EQ(stat(path, &st), 0);
@@ -524,7 +524,7 @@ index b898214..dfb1d81 100644
      block_manager_cursor_t cursor;
      ASSERT_EQ(block_manager_cursor_init_stack(&cursor, bm), 0);
      block_manager_block_t *block = NULL;
-@@ -12090,6 +12208,415 @@ void test_engine_prepare_pins_the_active_log_while_a_spare_waits(void)
+@@ -12187,6 +12305,415 @@ void test_engine_prepare_pins_the_active_log_while_a_spare_waits(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -940,7 +940,7 @@ index b898214..dfb1d81 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -12285,6 +12812,11 @@ int main(int argc, char **argv)
+@@ -12383,6 +12910,11 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_copy_file_rejects_aliases, tests_passed);
      RUN_TEST(test_engine_copy_file_reports_a_failed_sync, tests_passed);
  #endif

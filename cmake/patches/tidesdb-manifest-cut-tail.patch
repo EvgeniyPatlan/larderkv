@@ -585,10 +585,10 @@ index 3cf2862..0e8a362 100644
              return 0;
          }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 9643ad6..7f54699 100644
+index c612f3b..6a6e280 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -3978,14 +3978,16 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
+@@ -4075,14 +4075,16 @@ void test_engine_damage_in_the_middle_of_the_manifest_keeps_every_table(void)
  
  /* a crash that cut the last append short is recovered without a rebuild, which would rename the
   * family, and stays recovered once the database has gone on committing: the tables named before the
@@ -607,7 +607,7 @@ index 9643ad6..7f54699 100644
          engine_manifest_image_t image;
          engine_make_flushed_database(db_path, &image);
          /* the log as it stood when the last flush committed, before the block the close added */
-@@ -4009,7 +4011,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -4106,7 +4108,8 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
          {
              engine_require_keys(db_path, "kv", 0, survivors);
              engine_require_keys(db_path, "kv", ENGINE_TEST_DAMAGE_LATE_KEY, 1);
@@ -617,7 +617,7 @@ index 9643ad6..7f54699 100644
          }
      }
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -4808,6 +4811,54 @@ static int engine_takes_failure(_Atomic(int) *left)
+@@ -4905,6 +4908,54 @@ static int engine_takes_failure(_Atomic(int) *left)
      return 1;
  }
  
@@ -672,7 +672,7 @@ index 9643ad6..7f54699 100644
  static int engine_refuses_commit(const int fd)
  {
      if (atomic_load(&engine_failing_commits) <= 0) return 0;
-@@ -4989,12 +5040,14 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5086,12 +5137,14 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          errno = EIO;
          return -1;
      }
@@ -687,7 +687,7 @@ index 9643ad6..7f54699 100644
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
  }
-@@ -5021,7 +5074,9 @@ int fdatasync(int fd)
+@@ -5118,7 +5171,9 @@ int fdatasync(int fd)
  {
      engine_mutation();
      engine_note_sync(fd);
@@ -698,7 +698,7 @@ index 9643ad6..7f54699 100644
  }
  
  /* listings to fail: every opendir while the first is set, and every readdir once the second has
-@@ -5167,6 +5222,7 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
+@@ -5264,6 +5319,7 @@ void test_engine_a_rebuild_hands_out_no_id_still_on_disk(void)
  }
  
  #define ENGINE_TEST_REBUILD_TTL 2 /* seconds a value outlives its merge by */
@@ -706,7 +706,7 @@ index 9643ad6..7f54699 100644
  #define ENGINE_TEST_REBUILD_LAPSED                                \
      4000000 /* microseconds, past the ttl and a tick of the clock \
               */
-@@ -5201,6 +5257,9 @@ void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
+@@ -5298,6 +5354,9 @@ void test_engine_a_rebuild_reads_a_ttl_below_a_raise(void)
      engine_put_flushed(db, cf, "b", "late");
      engine_put_flushed(db, cf, "c", "later");
      ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
@@ -716,7 +716,7 @@ index 9643ad6..7f54699 100644
      ASSERT_EQ(rename(aside, path), 0);
      engine_damage_manifest_block(damaged);
      usleep(ENGINE_TEST_REBUILD_LAPSED);
-@@ -6724,18 +6783,28 @@ void test_engine_a_rebuild_counts_a_restated_tables_range_deletes(void)
+@@ -6821,18 +6880,28 @@ void test_engine_a_rebuild_counts_a_restated_tables_range_deletes(void)
      ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) >= ENGINE_TEST_CLOCK_RANGE_DELETES);
      const uint64_t newest = (uint64_t)WEXITSTATUS(status);
  
@@ -749,7 +749,7 @@ index 9643ad6..7f54699 100644
      ASSERT_EQ(tidesdb_manifest_commit(m, ENGINE_TEST_MANIFEST_PATH, 0), 0);
      for (int i = 0; i < 2; i++)
      {
-@@ -6800,6 +6869,9 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
+@@ -6897,6 +6966,9 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
      engine_put_flushed(db, cf, "c", "late");
      engine_put_flushed(db, cf, "d", "later");
      ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
@@ -759,7 +759,7 @@ index 9643ad6..7f54699 100644
      ASSERT_EQ(rename(aside, path), 0);
      engine_damage_manifest_block(damaged);
  
-@@ -13848,6 +13920,688 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
+@@ -13945,6 +14017,688 @@ void test_engine_old_tables_are_walked_past_a_full_descriptor_budget(void)
  #endif
  }
  
@@ -1448,7 +1448,7 @@ index 9643ad6..7f54699 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -14064,6 +14818,17 @@ int main(int argc, char **argv)
+@@ -14162,6 +14916,17 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_key_log_left_behind_hands_out_no_id_again, tests_passed);
      RUN_TEST(test_engine_an_unreadable_table_from_before_the_field_refuses_the_open, tests_passed);
      RUN_TEST(test_engine_old_tables_are_walked_past_a_full_descriptor_budget, tests_passed);

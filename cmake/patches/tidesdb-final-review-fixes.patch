@@ -1046,10 +1046,10 @@ index 70eb1c0..dcf5f54 100644
  
      pthread_mutex_unlock(&v->roll_mu);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index aa962a4..eef8f80 100644
+index 7b7d056..54a69a4 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -5012,6 +5012,56 @@ static void engine_mutation(void)
+@@ -5109,6 +5109,56 @@ static void engine_mutation(void)
      if (engine_at_kill()) (void)kill(getpid(), SIGKILL);
  }
  
@@ -1106,7 +1106,7 @@ index aa962a4..eef8f80 100644
  int open(const char *path, int flags, ...)
  {
      va_list args;
-@@ -5056,7 +5106,11 @@ int open(const char *path, int flags, ...)
+@@ -5153,7 +5203,11 @@ int open(const char *path, int flags, ...)
          engine_fail_a_flush(EIO);
          return -1;
      }
@@ -1119,7 +1119,7 @@ index aa962a4..eef8f80 100644
  }
  
  /* directory fsyncs that are to fail, counted down; negative fails every one */
-@@ -5117,6 +5171,48 @@ static int engine_is_log(const char *path)
+@@ -5214,6 +5268,48 @@ static int engine_is_log(const char *path)
  /* the key log whose removal fails, by the end of its name; empty for none */
  static char engine_failing_klog[ENGINE_TEST_PATH_MAX] = "";
  
@@ -1168,7 +1168,7 @@ index aa962a4..eef8f80 100644
  int remove(const char *path)
  {
      engine_mutation();
-@@ -5127,6 +5223,13 @@ int remove(const char *path)
+@@ -5224,6 +5320,13 @@ int remove(const char *path)
          errno = EIO;
          return -1;
      }
@@ -1182,7 +1182,7 @@ index aa962a4..eef8f80 100644
      if (atomic_load(&engine_failing_removes) > 0 && engine_is_log(path) && stat(path, &st) == 0 &&
          st.st_size > BLOCK_MANAGER_HEADER_SIZE && engine_takes_one(&engine_failing_removes))
      {
-@@ -5147,6 +5250,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5244,6 +5347,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
          (void)kill(getpid(), SIGKILL);
      }
      engine_count_io(fd, 0);
@@ -1190,7 +1190,7 @@ index aa962a4..eef8f80 100644
      struct stat st;
      if (atomic_load(&engine_unwritable_inode) != 0 && fstat(fd, &st) == 0 &&
          (uint64_t)st.st_ino == atomic_load(&engine_unwritable_inode))
-@@ -5163,6 +5267,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+@@ -5260,6 +5364,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
  ssize_t pwritev(int fd, const struct iovec *iov, int n, off_t offset)
  {
      engine_count_io(fd, 0);
@@ -1198,7 +1198,7 @@ index aa962a4..eef8f80 100644
      engine_kill_at_manifest(fd);
      if (engine_refuses_commit(fd)) return -1;
      return (ssize_t)syscall(SYS_pwritev, fd, iov, n, (long)offset, 0L);
-@@ -5189,12 +5294,18 @@ int ftruncate(int fd, off_t len)
+@@ -5286,12 +5391,18 @@ int ftruncate(int fd, off_t len)
  int fdatasync(int fd)
  {
      engine_mutation();
@@ -1217,7 +1217,7 @@ index aa962a4..eef8f80 100644
      return rc;
  }
  
-@@ -9292,6 +9403,7 @@ int fsync(int fd)
+@@ -9389,6 +9500,7 @@ int fsync(int fd)
      const int held = engine_sync_starts(fd);
      const int rc = (int)syscall(SYS_fsync, fd);
      engine_sync_returns(fd, held);
@@ -1225,7 +1225,7 @@ index aa962a4..eef8f80 100644
      return rc;
  }
  
-@@ -15221,6 +15333,536 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -15318,6 +15430,536 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -1762,7 +1762,7 @@ index aa962a4..eef8f80 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15453,6 +16095,15 @@ int main(int argc, char **argv)
+@@ -15551,6 +16193,15 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);

@@ -205,10 +205,10 @@ index afaff54..92dc824 100644
 +    free(imms);
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index e502327..778ec8c 100644
+index 5b9f2cb..68167bb 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -15933,16 +15933,16 @@ static void *engine_release_hold_at_close(void *arg)
+@@ -16112,16 +16112,16 @@ static void *engine_release_hold_at_close(void *arg)
      return NULL;
  }
  
@@ -232,7 +232,7 @@ index e502327..778ec8c 100644
      int lost = 0;
      for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
      {
-@@ -15967,16 +15967,24 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+@@ -16146,16 +16146,24 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
          ASSERT_EQ(tidesdb_l0_queue_depth(db->l0), (size_t)2);
          engine_manifest_image_t before, after;
          engine_manifest_read(&before);
@@ -261,7 +261,7 @@ index e502327..778ec8c 100644
          fflush(stdout);
          lost += n;
      }
-@@ -15985,6 +15993,103 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
+@@ -16164,6 +16172,103 @@ void test_engine_a_close_that_flushes_keeps_its_tables_past_a_cut(void)
  #endif
  }
  
@@ -365,7 +365,7 @@ index e502327..778ec8c 100644
  typedef struct
  {
      tidesdb_t *db;
-@@ -16357,7 +16462,8 @@ int main(int argc, char **argv)
+@@ -16538,7 +16643,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_whose_cut_did_not_sync_is_never_taken_for_empty, tests_passed);
      RUN_TEST(test_engine_the_interval_tick_says_that_its_sync_failed, tests_passed);
      RUN_TEST(test_engine_a_segment_the_tick_cannot_make_is_said_once, tests_passed);

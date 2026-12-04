@@ -295,10 +295,10 @@ index 467d1c5..75a66fd 100644
   * sstable_unref
   * drop a reference
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 1ffcfef..47f49d4 100644
+index 6bd2ad1..b565029 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -6156,6 +6156,221 @@ void test_engine_vlog_gc(void)
+@@ -6253,6 +6253,221 @@ void test_engine_vlog_gc(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -520,7 +520,7 @@ index 1ffcfef..47f49d4 100644
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -7966,6 +8181,8 @@ int main(int argc, char **argv)
+@@ -8064,6 +8279,8 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_oldest_readable_seq_resets_on_open, tests_passed);
      RUN_TEST(test_engine_drop_removes_only_that_familys_files, tests_passed);
      RUN_TEST(test_engine_vlog_gc, tests_passed);

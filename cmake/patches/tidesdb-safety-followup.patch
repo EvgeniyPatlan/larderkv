@@ -178,10 +178,10 @@ index 25315f3..ea4081e 100644
              ASSERT_EQ(flushed, 1);
              ASSERT_EQ(logged, 1);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 968cda2..b898214 100644
+index d0b359d..f4782d7 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4183,6 +4183,32 @@ static int engine_klog_ids(uint64_t *ids)
+@@ -4280,6 +4280,32 @@ static int engine_klog_ids(uint64_t *ids)
      return n;
  }
  
@@ -214,7 +214,7 @@ index 968cda2..b898214 100644
  static void engine_klog_path(char *out, const size_t size, const uint64_t id, const char *suffix)
  {
      snprintf(out, size, ENGINE_TEST_DB_DIR PATH_SEPARATOR ENGINE_TEST_CF0_PREFIX "%012llu.klog%s",
-@@ -4303,18 +4329,19 @@ static tidesdb_column_family_t *engine_assert_catalogue(tidesdb_t *db)
+@@ -4400,18 +4426,19 @@ static tidesdb_column_family_t *engine_assert_catalogue(tidesdb_t *db)
          ASSERT_EQ((int)cc.level_size_ratio, ENGINE_TEST_REBUILD_RATIO);
      }
      ASSERT_TRUE(tidesdb_get_column_family(db, ENGINE_TEST_HEALED_NAME) == NULL);
@@ -239,7 +239,7 @@ index 968cda2..b898214 100644
                  ASSERT_TRUE(0);
              }
      }
-@@ -4421,7 +4448,8 @@ void test_engine_a_rebuild_keeps_what_the_prefix_names(void)
+@@ -4518,7 +4545,8 @@ void test_engine_a_rebuild_keeps_what_the_prefix_names(void)
      (void)engine_assert_catalogue(db);
      ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, ENGINE_TEST_REBUILD_CF0, ids[0]),
                ENGINE_TEST_REBUILD_L2);
@@ -249,7 +249,7 @@ index 968cda2..b898214 100644
      ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
  
      const engine_expect_t expect[] = {{"a", "new"}, {"b", "kept"}, {"c", NULL}};
-@@ -4608,7 +4636,8 @@ static void engine_empty_and_reopen(char *db_path, tidesdb_t **db, tidesdb_colum
+@@ -4705,7 +4733,8 @@ static void engine_empty_and_reopen(char *db_path, tidesdb_t **db, tidesdb_colum
  {
      engine_put_flushed(*db, *cf, "a", NULL);
      engine_merge_family(*db, *cf);
@@ -259,7 +259,7 @@ index 968cda2..b898214 100644
      ASSERT_EQ(tidesdb_close(*db), TDB_SUCCESS);
      tidesdb_config_t cfg = engine_test_config(db_path);
      ASSERT_EQ(tidesdb_open(&cfg, db), TDB_SUCCESS);
-@@ -4638,16 +4667,18 @@ void test_engine_a_rebuild_restates_a_reused_id(void)
+@@ -4735,16 +4764,18 @@ void test_engine_a_rebuild_restates_a_reused_id(void)
  
      tidesdb_config_t cfg = engine_test_config(db_path);
      ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
@@ -283,7 +283,7 @@ index 968cda2..b898214 100644
      }
      (void)remove_directory(ENGINE_TEST_BACKUP_DIR);
      ASSERT_EQ(tidesdb_backup(db, ENGINE_TEST_BACKUP_DIR), TDB_SUCCESS);
-@@ -4686,9 +4717,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4783,9 +4814,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
          if (kind == 2) engine_put_value(db, cf, "A", "v0");
          engine_put_flushed(db, cf, kind == 2 ? "B" : "a", "v0");
          engine_put_flushed(db, cf, "a", "v1");
@@ -294,7 +294,7 @@ index 968cda2..b898214 100644
          ASSERT_TRUE(recorded > 0);
          ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
  
-@@ -4710,7 +4739,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4807,7 +4836,7 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
          if (kind == 2) engine_put_value(db, cf, "A", newest[kind]);
          engine_put_flushed(db, cf, "a", newest[kind]);
          ASSERT_EQ(tidesdb_manifest_find_level_by_id(db->manifest, 0, deep), 1);
@@ -303,7 +303,7 @@ index 968cda2..b898214 100644
          ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
          /* the other table's file is one no unlink took */
          ASSERT_EQ(rename(aside, path), 0);
-@@ -4889,10 +4918,10 @@ struct dirent *readdir(DIR *dir)
+@@ -4986,10 +5015,10 @@ struct dirent *readdir(DIR *dir)
  }
  #endif
  
@@ -318,7 +318,7 @@ index 968cda2..b898214 100644
  {
  #ifdef __linux__
      char db_path[] = ENGINE_TEST_DB_DIR;
-@@ -4938,12 +4967,14 @@ void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
+@@ -5035,12 +5064,14 @@ void test_engine_a_rebuild_raises_a_table_it_could_not_weigh(void)
          snprintf(engine_failing_open, sizeof(engine_failing_open), "%012llu.klog",
                   (unsigned long long)deep);
          atomic_store(&engine_failing_opens, 1);
@@ -337,7 +337,7 @@ index 968cda2..b898214 100644
  
          const engine_expect_t expect[] = {
              {"a", "new"}, {"b", "late"}, {"c", "later"}, {"m", "middle"}};
-@@ -6129,6 +6160,7 @@ void test_engine_the_check_for_lost_names_hands_replay_the_cancelled_commits(voi
+@@ -6226,6 +6257,7 @@ void test_engine_the_check_for_lost_names_hands_replay_the_cancelled_commits(voi
      }
      if (opens[1] > opens[0])
          fprintf(stderr, "%d opens of a log, %d with the check\n", opens[0], opens[1]);
@@ -345,7 +345,7 @@ index 968cda2..b898214 100644
      ASSERT_TRUE(opens[1] <= opens[0]);
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  #endif
-@@ -6417,16 +6449,6 @@ static void engine_leave_a_tail(const uint64_t id)
+@@ -6514,16 +6546,6 @@ static void engine_leave_a_tail(const uint64_t id)
      ASSERT_EQ(truncate(path, st.st_size + ENGINE_TEST_TAIL), 0);
  }
  
@@ -362,7 +362,7 @@ index 968cda2..b898214 100644
  /* no open trims a table, so one can be longer on disk than its entry says and still be the table
   * the entry describes. it keeps its level, and one adopted with a tail is recorded without it, or
   * the next rebuild would take it for another */
-@@ -6605,87 +6627,141 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
+@@ -6702,87 +6724,141 @@ void test_engine_a_rebuild_weighs_the_range_deletes_of_a_table(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -576,7 +576,7 @@ index 968cda2..b898214 100644
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  #endif
-@@ -12106,7 +12182,7 @@ int main(int argc, char **argv)
+@@ -12204,7 +12280,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_rebuild_of_a_level_of_several_tables, tests_passed);
      RUN_TEST(test_engine_a_rebuild_restates_a_reused_id, tests_passed);
      RUN_TEST(test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table, tests_passed);

@@ -1108,7 +1108,7 @@ index 25cda67..558b11e 100644
      for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++)
      {
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 726c3fd..968cda2 100644
+index 8983503..d0b359d 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -124,11 +124,15 @@ static int tests_failed = 0;
@@ -1127,7 +1127,7 @@ index 726c3fd..968cda2 100644
      return cfg;
  }
  
-@@ -4725,6 +4729,10 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4822,6 +4826,10 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -1138,7 +1138,7 @@ index 726c3fd..968cda2 100644
  /* the call that changes a file or the directory at which this process is killed, counted down to
   * it; 0 for none. with engine_kill_torn a write there is made as far as its middle first */
  static _Atomic(int) engine_kill_at = 0;
-@@ -4733,6 +4741,10 @@ static _Atomic(int) engine_kill_torn = 0;
+@@ -4830,6 +4838,10 @@ static _Atomic(int) engine_kill_torn = 0;
  /* the file the next write to fails, by inode; 0 for none */
  static _Atomic(uint64_t) engine_unwritable_inode = 0;
  
@@ -1149,7 +1149,7 @@ index 726c3fd..968cda2 100644
  static int engine_at_kill(void)
  {
      return atomic_load(&engine_kill_at) > 0 && atomic_fetch_sub(&engine_kill_at, 1) == 1;
-@@ -4750,7 +4762,21 @@ int open(const char *path, int flags, ...)
+@@ -4847,7 +4859,21 @@ int open(const char *path, int flags, ...)
      const int mode = (flags & O_CREAT) ? va_arg(args, int) : 0;
      va_end(args);
      if ((flags & O_CREAT) && access(path, F_OK) != 0) engine_mutation();
@@ -1171,7 +1171,7 @@ index 726c3fd..968cda2 100644
      if (atomic_load(&engine_failing_opens) > 0 && len >= tail &&
          strcmp(path + len - tail, engine_failing_open) == 0)
      {
-@@ -5916,6 +5942,7 @@ static int engine_crash_round(char *db_path, const int sync_mode, const int nth,
+@@ -6013,6 +6039,7 @@ static int engine_crash_round(char *db_path, const int sync_mode, const int nth,
  
      tidesdb_t *db = NULL;
      tidesdb_config_t cfg = engine_test_config(db_path);
@@ -1179,7 +1179,7 @@ index 726c3fd..968cda2 100644
      const int rc = tidesdb_open(&cfg, &db);
      const int healed = rc == TDB_SUCCESS ? tidesdb_manifest_self_healed(db->manifest) : -1;
      if (healed != 0)
-@@ -6069,6 +6096,44 @@ void test_engine_a_heal_brings_back_nothing_without_writes(void)
+@@ -6166,6 +6193,44 @@ void test_engine_a_heal_brings_back_nothing_without_writes(void)
  #endif
  }
  
@@ -1224,7 +1224,7 @@ index 726c3fd..968cda2 100644
  /* a record that names a family no database could have is not followed, its checksum
   * notwithstanding: registered, it would leave a flush no room for the families beside it, whose
   * writes go */
-@@ -6773,6 +6838,672 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
+@@ -6870,6 +6935,672 @@ void test_engine_a_heal_hands_out_no_implausible_id(void)
  #endif
  }
  
@@ -1897,7 +1897,7 @@ index 726c3fd..968cda2 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -11389,6 +12120,7 @@ int main(int argc, char **argv)
+@@ -11487,6 +12218,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_damaged_last_block_keeps_the_family_it_named, tests_passed);
      RUN_TEST(test_engine_no_ordinary_crash_heals, tests_passed);
      RUN_TEST(test_engine_a_heal_brings_back_nothing_without_writes, tests_passed);
@@ -1905,7 +1905,7 @@ index 726c3fd..968cda2 100644
      RUN_TEST(test_engine_a_heal_refuses_a_forged_family_id, tests_passed);
      RUN_TEST(test_engine_a_heal_finds_a_name_that_is_free, tests_passed);
      RUN_TEST(test_engine_a_heal_that_fails_changes_nothing, tests_passed);
-@@ -11402,6 +12134,16 @@ int main(int argc, char **argv)
+@@ -11500,6 +12232,16 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_an_empty_manifest_is_only_believed_without_tables, tests_passed);
      RUN_TEST(test_engine_zeroes_after_the_manifest_lose_nothing, tests_passed);
      RUN_TEST(test_engine_a_heal_hands_out_no_implausible_id, tests_passed);

@@ -598,10 +598,10 @@ index ea4081e..5ae941b 100644
      RUN_TEST(test_open_refuses_range_deletes_it_cannot_parse, tests_passed);
      RUN_TEST(test_drop_whose_commit_failed_keeps_the_family, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index d4fae54..9643ad6 100644
+index b5b0786..c612f3b 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -7765,6 +7765,45 @@ void test_engine_names_that_cannot_be_looked_for_change_nothing(void)
+@@ -7862,6 +7862,45 @@ void test_engine_names_that_cannot_be_looked_for_change_nothing(void)
  #endif
  }
  
@@ -647,7 +647,7 @@ index d4fae54..9643ad6 100644
  void test_engine_create_completes_under_sustained_flush(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -13939,6 +13978,7 @@ int main(int argc, char **argv)
+@@ -14037,6 +14076,7 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_names_that_are_not_lost_refuse_nothing, tests_passed);
      RUN_TEST(test_engine_a_broken_table_of_a_lost_family_refuses_the_open, tests_passed);
      RUN_TEST(test_engine_names_that_cannot_be_looked_for_change_nothing, tests_passed);

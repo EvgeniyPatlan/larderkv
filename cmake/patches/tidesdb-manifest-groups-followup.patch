@@ -961,7 +961,7 @@ index 5f53ee6..0911769 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 47f49d4..2af2ceb 100644
+index b565029..e5d455d 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -23,6 +23,11 @@
@@ -976,7 +976,7 @@ index 47f49d4..2af2ceb 100644
  /* the E1 engine skeleton: open assembles the db-level singletons, the mvcc clock, an empty cf
   * registry, and the worker registry; close tears them down in order. these tests drive the public
   * open/close facade over a fresh and a reopened database, argument validation, and config defaults.
-@@ -5021,6 +5026,199 @@ void test_engine_clone_carries_range_tombstones(void)
+@@ -5118,6 +5123,199 @@ void test_engine_clone_carries_range_tombstones(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -1176,7 +1176,7 @@ index 47f49d4..2af2ceb 100644
  void test_engine_clone_column_family(void)
  {
      (void)remove_directory(ENGINE_TEST_DB_DIR);
-@@ -8158,6 +8356,9 @@ int main(int argc, char **argv)
+@@ -8256,6 +8454,9 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_range_delete_refuses_an_interval_covering_nothing, tests_passed);
      RUN_TEST(test_engine_clone_carries_range_tombstones, tests_passed);
      RUN_TEST(test_engine_clone_column_family, tests_passed);

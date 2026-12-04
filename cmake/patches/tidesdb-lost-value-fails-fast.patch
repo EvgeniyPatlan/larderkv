@@ -1,8 +1,8 @@
 diff --git a/src/txn/cf_source.c b/src/txn/cf_source.c
-index 739885a..a66a11e 100644
+index 739885a..98118a2 100644
 --- a/src/txn/cf_source.c
 +++ b/src/txn/cf_source.c
-@@ -133,6 +133,32 @@ static void cf_source_deleted_at(const uint64_t seq, tidesdb_source_version_t *o
+@@ -133,6 +133,36 @@ static void cf_source_deleted_at(const uint64_t seq, tidesdb_source_version_t *o
      out->deleted = 1;
  }
  
@@ -16,13 +16,17 @@ index 739885a..a66a11e 100644
 + * moved the generation. a read that failed with the generation where the walk found it failed on
 + * the reference the store still holds, and its bytes are gone; a moved generation means the
 + * reference may be one a merge replaced, and a walk of the new layout finds the copy. an allocation
-+ * failure says nothing about the bytes and is retried as well */
++ * failure or a busy value log says nothing about the bytes and is retried as well */
 +static tidesdb_source_result_t cf_source_unresolved(cf_t *cf, const uint64_t layout_at_entry,
 +                                                    const int vlog_rc,
 +                                                    const tidesdb_source_version_t *found,
 +                                                    tidesdb_source_version_t *out)
 +{
-+    if (vlog_rc == VLOG_ERR_MEMORY || level_set_generation(cf->levels) != layout_at_entry)
++    /* busy is the value log saying it cannot read the segment right now (it cannot pin it, or the
++     * process has no descriptor to open it with), not that the bytes are gone: retried, as v10.2.2
++     * retries it (eabe415) */
++    if (vlog_rc == VLOG_ERR_MEMORY || vlog_rc == VLOG_ERR_BUSY ||
++        level_set_generation(cf->levels) != layout_at_entry)
 +        return TDB_SOURCE_BUSY;
 +    /* bytes that fail their checksum are damage, reported as such at once (upstream eabe415) */
 +    if (vlog_rc == VLOG_ERR_CORRUPTION) return TDB_SOURCE_CORRUPTION;
@@ -35,7 +39,7 @@ index 739885a..a66a11e 100644
  /* the source's point lookup walks the cf's levels top-down and returns the first level that holds a
   * visible version -- the newest, because a shallower level always carries a seq at least as high as
   * any deeper one for the same key. per-level reads are race-safe against a concurrent compaction
-@@ -202,8 +228,8 @@ static tidesdb_source_result_t cf_source_get(void *ctx, uint32_t cf_index, const
+@@ -202,8 +232,8 @@ static tidesdb_source_result_t cf_source_get(void *ctx, uint32_t cf_index, const
          {
              uint8_t *resolved = NULL;
              size_t resolved_len = 0;
@@ -47,10 +51,10 @@ index 739885a..a66a11e 100644
              best.value_size = resolved_len;
          }
 diff --git a/src/txn/l0_adapter.c b/src/txn/l0_adapter.c
-index e0e9ce9..63cf35e 100644
+index e0e9ce9..8b40d1e 100644
 --- a/src/txn/l0_adapter.c
 +++ b/src/txn/l0_adapter.c
-@@ -62,12 +62,25 @@ static tidesdb_source_result_t l0_source_get(void *ctx, uint32_t cf_index, const
+@@ -62,12 +62,26 @@ static tidesdb_source_result_t l0_source_get(void *ctx, uint32_t cf_index, const
          {
              uint8_t *resolved = NULL;
              size_t resolved_len = 0;
@@ -63,13 +67,14 @@ index e0e9ce9..63cf35e 100644
              {
                  free(value);
 -                return tidesdb_source_vlog_error(read);
-+                /* an allocation failure says nothing about the bytes. anything else failed on the
++                /* an allocation failure, or a value log busy with the segment (unpinnable, or no
++                 * descriptor to open it with), says nothing about the bytes. anything else failed on the
 +                 * reference the memtable holds, whose segment its value-log floor keeps for as long
 +                 * as L0 can reach it (l0_hold_vlog_floor). the floor goes only once the memtable
 +                 * has left L0, after the lookup above let it go -- and then the walk the caller
 +                 * retries a lost read with no longer meets it, and finds the table its flush
 +                 * installed */
-+                if (vrc == VLOG_ERR_MEMORY) return TDB_SOURCE_BUSY;
++                if (vrc == VLOG_ERR_MEMORY || vrc == VLOG_ERR_BUSY) return TDB_SOURCE_BUSY;
 +                if (vrc == VLOG_ERR_CORRUPTION) return TDB_SOURCE_CORRUPTION;
 +                out->seq = seq;
 +                out->value = NULL;
@@ -161,7 +166,7 @@ index 208849e..b0bd950 100644
          /* TDB_SOURCE_BUSY -- back off and retry; never surface it */
          if (attempt < TDB_TXN_BUSY_SPIN_THRESHOLD)
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
-index bc28813..c983002 100644
+index 496e0de..a069262 100644
 --- a/src/txn/txn_internal.h
 +++ b/src/txn/txn_internal.h
 @@ -100,6 +100,13 @@ struct tdb_txn
@@ -319,10 +324,18 @@ index 0ce1237..a5d22c2 100644
      RUN_TEST(test_cf_source_l1_shadows_a_newer_l2, tests_passed);
      RUN_TEST(test_cf_source_a_move_into_an_empty_level_never_hides_the_newer_version, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index eef8f80..25b9827 100644
+index 54a69a4..ab9768f 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4028,8 +4028,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -19,6 +19,7 @@
+ #include "../src/manifest/manifest.h" /* the inner txn a prefix delete is buffered on */
+ #include "../src/sstable/sstable.h"   /* a footer written the way an older build did */
+ #include "../src/sstable/vlog.h"      /* the segment file name */
++#include "../src/sstable/vlog_internal.h" /* segment states, to make a segment unpinnable */
+ #include "../src/txn/mvcc.h"          /* TDB_MVCC_COMMIT_RING_SIZE, the eviction window */
+ #include "../src/txn/mvcc_internal.h" /* backup_bound, the physical-cut admission gate */
+ #include "../src/txn/txn.h"           /* tdb_txn_delete_prefix, not yet a public call */
+@@ -4125,8 +4126,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
   * library's calls, and the rest go on to the kernel */
  static _Atomic(uint64_t) engine_bad_inode = 0;
  
@@ -354,7 +367,7 @@ index eef8f80..25b9827 100644
      const uint64_t inode = atomic_load(&engine_bad_inode);
      struct stat st;
      if (inode != 0 && offset + (int64_t)count > ENGINE_TEST_BAD_PAGE &&
-@@ -10928,6 +10951,96 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
+@@ -11025,6 +11049,177 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -448,15 +461,97 @@ index eef8f80..25b9827 100644
 +}
 +#endif
 +
++#ifdef __linux__
++/* every segment of the value log unpinnable for a moment, the way a reclaim retiring it or a
++ * descriptor the process cannot open makes vlog_read answer VLOG_ERR_BUSY */
++static int engine_vlog_saved_states[VLOG_MAX_SEGMENTS];
++
++static void engine_vlog_unpinnable(vlog_t *v, const int on)
++{
++    for (int i = 0; i < VLOG_MAX_SEGMENTS; i++)
++    {
++        if (on)
++        {
++            engine_vlog_saved_states[i] = atomic_load(&v->segments[i].state);
++            if (engine_vlog_saved_states[i] == VLOG_SEG_OPEN)
++                atomic_store(&v->segments[i].state, VLOG_SEG_ABSENT);
++        }
++        else if (engine_vlog_saved_states[i] == VLOG_SEG_OPEN)
++            atomic_store(&v->segments[i].state, VLOG_SEG_OPEN);
++    }
++}
++
++static void *engine_vlog_pinnable_soon(void *arg)
++{
++    usleep(50000);
++    engine_vlog_unpinnable(arg, 0);
++    return NULL;
++}
++
++/* a value log that answers busy -- a segment it cannot pin or a descriptor it cannot open right now
++ * -- has not lost the value: the read is retried, as v10.2.2 retries it, and returns the bytes once
++ * the segment can be read again. counting busy as lost reported a healthy key lost, after 3 walks,
++ * long before the segment came back */
++void test_engine_a_busy_value_log_is_retried_not_lost(void)
++{
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++    char db_path[] = ENGINE_TEST_DB_DIR;
++    tidesdb_config_t cfg = engine_test_config(db_path);
++    tidesdb_t *db = NULL;
++    ASSERT_EQ(tidesdb_open(&cfg, &db), TDB_SUCCESS);
++    tidesdb_column_family_config_t cc = tidesdb_default_column_family_config();
++    cc.l1_file_count_trigger = 1000000; /* no background merge moves the table */
++    ASSERT_EQ(tidesdb_create_column_family(db, "kv", &cc), TDB_SUCCESS);
++    tidesdb_column_family_t *cf = tidesdb_get_column_family(db, "kv");
++    ASSERT_TRUE(cf != NULL);
++
++    char *buf = malloc(ENGINE_TEST_LOST_VALUE_SIZE);
++    ASSERT_TRUE(buf != NULL);
++    engine_test_put_one(db, cf, "t", 0, buf, ENGINE_TEST_LOST_VALUE_SIZE, 'T');
++    ASSERT_EQ(tidesdb_flush_memtable(db), TDB_SUCCESS);
++    engine_test_put_one(db, cf, "m", 0, buf, ENGINE_TEST_LOST_VALUE_SIZE, 'M');
++
++    /* a value a table names (the cf source) and one a memtable holds (the l0 source) */
++    const char *keys[2] = {"t00000", "m00000"};
++    const char fills[2] = {'T', 'M'};
++    for (int i = 0; i < 2; i++)
++    {
++        tidesdb_txn_t *t = NULL;
++        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
++        engine_vlog_unpinnable(db->vlog, 1);
++        pthread_t th;
++        ASSERT_EQ(pthread_create(&th, NULL, engine_vlog_pinnable_soon, db->vlog), 0);
++        uint8_t *value = NULL;
++        size_t value_size = 0;
++        const int rc =
++            tidesdb_txn_get(t, cf, (const uint8_t *)keys[i], strlen(keys[i]), &value, &value_size);
++        ASSERT_EQ(pthread_join(th, NULL), 0);
++        if (rc != TDB_SUCCESS) fprintf(stderr, "a busy value log under %s: rc=%d\n", keys[i], rc);
++        ASSERT_EQ(rc, TDB_SUCCESS);
++        memset(buf, fills[i], ENGINE_TEST_LOST_VALUE_SIZE);
++        ASSERT_EQ((int)value_size, ENGINE_TEST_LOST_VALUE_SIZE);
++        ASSERT_TRUE(value != NULL && memcmp(value, buf, value_size) == 0);
++        free(value);
++        ASSERT_EQ(tidesdb_txn_commit(t), TDB_SUCCESS);
++        tidesdb_txn_free(t);
++    }
++
++    free(buf);
++    ASSERT_EQ(tidesdb_close(db), TDB_SUCCESS);
++    (void)remove_directory(ENGINE_TEST_DB_DIR);
++}
++#endif
++
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -16036,6 +16149,9 @@ int main(int argc, char **argv)
+@@ -16134,6 +16329,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_vlog_gc, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_an_iterator_reads, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names, tests_passed);
 +#ifdef __linux__
 +    RUN_TEST(test_engine_a_value_that_cannot_be_read_fails_at_once, tests_passed);
++    RUN_TEST(test_engine_a_busy_value_log_is_retried_not_lost, tests_passed);
 +#endif
      RUN_TEST(test_engine_deleting_everything_reclaims_the_space, tests_passed);
      RUN_TEST(test_engine_klog_encoding_stats_are_per_pipeline, tests_passed);
