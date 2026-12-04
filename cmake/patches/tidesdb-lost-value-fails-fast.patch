@@ -1,3 +1,82 @@
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index 437ad50..d3fd4c1 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -749,6 +749,33 @@ static int vlog_read_result(const int rc)
+     return rc == TDB_ERR_MEMORY ? VLOG_ERR_MEMORY : VLOG_ERR_IO;
+ }
+ 
++#ifdef TDB_FAULT_INJECTION
++static _Atomic(uint64_t) vlog_fault_busy = 0;
++
++void vlog_fault_arm_busy(const uint64_t count)
++{
++    atomic_store_explicit(&vlog_fault_busy, count, memory_order_seq_cst);
++}
++
++uint64_t vlog_fault_busy_left(void)
++{
++    return atomic_load_explicit(&vlog_fault_busy, memory_order_seq_cst);
++}
++
++/* take one armed busy answer, if any is left */
++static int vlog_fault_take_busy(void)
++{
++    uint64_t left = atomic_load_explicit(&vlog_fault_busy, memory_order_seq_cst);
++    while (left > 0 && !atomic_compare_exchange_weak_explicit(&vlog_fault_busy, &left, left - 1,
++                                                              memory_order_seq_cst,
++                                                              memory_order_seq_cst))
++    {
++        /* left reloaded with the live count on failure */
++    }
++    return left > 0;
++}
++#endif
++
+ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
+ {
+     if (!v || id == VLOG_ID_INVALID || !out_value || !out_len) return VLOG_ERR_INVALID;
+@@ -771,6 +798,13 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
+ 
+     if (!e) return VLOG_ERR_NOT_FOUND;
+     if (!pinned) return VLOG_ERR_BUSY;
++#ifdef TDB_FAULT_INJECTION
++    if (vlog_fault_take_busy())
++    {
++        vlog_segment_release(v, slot);
++        return VLOG_ERR_BUSY;
++    }
++#endif
+ 
+     /* the first pread asks for the block's payload as stored. value_len is the decoded length, so
+      * for a compressed value it overshot by what compression saved and read that much of the next
+diff --git a/src/sstable/vlog.h b/src/sstable/vlog.h
+index f876554..0924996 100644
+--- a/src/sstable/vlog.h
++++ b/src/sstable/vlog.h
+@@ -285,6 +285,22 @@ int vlog_write(vlog_t *vlog, const uint8_t *value, size_t value_len, const uint8
+  */
+ int vlog_read(vlog_t *vlog, vlog_id_t id, uint8_t **out_value, size_t *out_len);
+ 
++#ifdef TDB_FAULT_INJECTION
++/**
++ * vlog_fault_arm_busy
++ * make the next count reads answer VLOG_ERR_BUSY, as a segment the read cannot pin does, before
++ * they touch the segment; the reads after them go through. test builds only
++ * @param count reads to refuse, 0 to disarm
++ */
++void vlog_fault_arm_busy(uint64_t count);
++
++/**
++ * vlog_fault_busy_left
++ * @return how many of the armed busy answers are still to be given
++ */
++uint64_t vlog_fault_busy_left(void);
++#endif
++
+ /**
+  * vlog_reclaim
+  * drops every sealed segment nothing references any more. a segment is reclaimable when the live
 diff --git a/src/txn/cf_source.c b/src/txn/cf_source.c
 index 739885a..98118a2 100644
 --- a/src/txn/cf_source.c
@@ -166,7 +245,7 @@ index 208849e..b0bd950 100644
          /* TDB_SOURCE_BUSY -- back off and retry; never surface it */
          if (attempt < TDB_TXN_BUSY_SPIN_THRESHOLD)
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
-index 496e0de..a069262 100644
+index 1cefc0f..2e6af14 100644
 --- a/src/txn/txn_internal.h
 +++ b/src/txn/txn_internal.h
 @@ -100,6 +100,13 @@ struct tdb_txn
@@ -324,18 +403,10 @@ index 0ce1237..a5d22c2 100644
      RUN_TEST(test_cf_source_l1_shadows_a_newer_l2, tests_passed);
      RUN_TEST(test_cf_source_a_move_into_an_empty_level_never_hides_the_newer_version, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index d33a72f..1d27507 100644
+index d33a72f..491413f 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -19,6 +19,7 @@
- #include "../src/manifest/manifest.h" /* the inner txn a prefix delete is buffered on */
- #include "../src/sstable/sstable.h"   /* a footer written the way an older build did */
- #include "../src/sstable/vlog.h"      /* the segment file name */
-+#include "../src/sstable/vlog_internal.h" /* segment states, to make a segment unpinnable */
- #include "../src/txn/mvcc.h"          /* TDB_MVCC_COMMIT_RING_SIZE, the eviction window */
- #include "../src/txn/mvcc_internal.h" /* backup_bound, the physical-cut admission gate */
- #include "../src/txn/txn.h"           /* tdb_txn_delete_prefix, not yet a public call */
-@@ -4125,8 +4126,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
+@@ -4125,8 +4125,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
   * library's calls, and the rest go on to the kernel */
  static _Atomic(uint64_t) engine_bad_inode = 0;
  
@@ -367,7 +438,7 @@ index d33a72f..1d27507 100644
      const uint64_t inode = atomic_load(&engine_bad_inode);
      struct stat st;
      if (inode != 0 && offset + (int64_t)count > ENGINE_TEST_BAD_PAGE &&
-@@ -11025,6 +11049,180 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
+@@ -11025,6 +11048,158 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -462,39 +533,15 @@ index d33a72f..1d27507 100644
 +#endif
 +
 +#ifdef __linux__
-+/* every segment of the value log unpinnable for a moment, the way a reclaim retiring it or a
-+ * descriptor the process cannot open makes vlog_read answer VLOG_ERR_BUSY */
-+static int engine_vlog_saved_states[VLOG_MAX_SEGMENTS];
-+
-+static void engine_vlog_unpinnable(vlog_t *v, const int on)
-+{
-+    for (int i = 0; i < VLOG_MAX_SEGMENTS; i++)
-+    {
-+        if (on)
-+        {
-+            engine_vlog_saved_states[i] = atomic_load(&v->segments[i].state);
-+            if (engine_vlog_saved_states[i] == VLOG_SEG_OPEN)
-+                atomic_store(&v->segments[i].state, VLOG_SEG_ABSENT);
-+        }
-+        else if (engine_vlog_saved_states[i] == VLOG_SEG_OPEN)
-+            atomic_store(&v->segments[i].state, VLOG_SEG_OPEN);
-+    }
-+}
-+
-+/* soon enough that the reader is still within its busy retries (100000 of them, spinning and then
-+ * yielding: tens of milliseconds on an idle host), and far longer than the three walks a value taken
-+ * for lost gets */
-+static void *engine_vlog_pinnable_soon(void *arg)
-+{
-+    usleep(2000);
-+    engine_vlog_unpinnable(arg, 0);
-+    return NULL;
-+}
++/* the busy answers a read is given before the value log lets it through: well inside the 100000
++ * busy retries a read is given, and far past the 3 walks a value taken for lost gets */
++#define ENGINE_TEST_BUSY_READS 64
 +
 +/* a value log that answers busy -- a segment it cannot pin or a descriptor it cannot open right now
 + * -- has not lost the value: the read is retried, as v10.2.2 retries it, and returns the bytes once
-+ * the segment can be read again. counting busy as lost reported a healthy key lost, after 3 walks,
-+ * long before the segment came back */
++ * the segment can be read again. counting busy as lost reported a healthy key lost after 3 walks.
++ * the value log's fault hook answers busy to the first reads and then lets them through, on the
++ * reader's own thread, so nothing races the read */
 +void test_engine_a_busy_value_log_is_retried_not_lost(void)
 +{
 +    (void)remove_directory(ENGINE_TEST_DB_DIR);
@@ -521,16 +568,18 @@ index d33a72f..1d27507 100644
 +    {
 +        tidesdb_txn_t *t = NULL;
 +        ASSERT_EQ(tidesdb_txn_begin(db, &t), TDB_SUCCESS);
-+        engine_vlog_unpinnable(db->vlog, 1);
-+        pthread_t th;
-+        ASSERT_EQ(pthread_create(&th, NULL, engine_vlog_pinnable_soon, db->vlog), 0);
++        vlog_fault_arm_busy(ENGINE_TEST_BUSY_READS);
 +        uint8_t *value = NULL;
 +        size_t value_size = 0;
 +        const int rc =
 +            tidesdb_txn_get(t, cf, (const uint8_t *)keys[i], strlen(keys[i]), &value, &value_size);
-+        ASSERT_EQ(pthread_join(th, NULL), 0);
-+        if (rc != TDB_SUCCESS) fprintf(stderr, "a busy value log under %s: rc=%d\n", keys[i], rc);
++        const uint64_t left = vlog_fault_busy_left();
++        vlog_fault_arm_busy(0);
++        if (rc != TDB_SUCCESS)
++            fprintf(stderr, "a busy value log under %s: rc=%d with %llu busy answers left\n",
++                    keys[i], rc, (unsigned long long)left);
 +        ASSERT_EQ(rc, TDB_SUCCESS);
++        ASSERT_EQ(left, 0); /* every busy answer was taken, so the read met busy and retried */
 +        memset(buf, fills[i], ENGINE_TEST_LOST_VALUE_SIZE);
 +        ASSERT_EQ((int)value_size, ENGINE_TEST_LOST_VALUE_SIZE);
 +        ASSERT_TRUE(value != NULL && memcmp(value, buf, value_size) == 0);
@@ -548,7 +597,7 @@ index d33a72f..1d27507 100644
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -16137,6 +16335,10 @@ int main(int argc, char **argv)
+@@ -16137,6 +16312,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_vlog_gc, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_an_iterator_reads, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names, tests_passed);

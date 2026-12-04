@@ -137,10 +137,10 @@ index fb20fbd..398fb39 100644
          pthread_mutex_unlock(&v->roll_mu);
          return VLOG_OK;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 1d27507..a72dba8 100644
+index 491413f..d6da1e8 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
-@@ -4885,6 +4885,11 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
+@@ -4884,6 +4884,11 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
  static char engine_failing_open[ENGINE_TEST_PATH_MAX];
  static _Atomic(int) engine_failing_opens = 0;
  
@@ -152,7 +152,7 @@ index 1d27507..a72dba8 100644
  /* flushes to fail, counted down: the key logs whose creation fails, and the writes to the manifest
   * that do. the failing call first waits until engine_fail_behind, a database, has claimed as many
   * memtables as engine_fail_claims says, so a newer flush is under way when the older one fails */
-@@ -5212,6 +5217,16 @@ int open(const char *path, int flags, ...)
+@@ -5211,6 +5216,16 @@ int open(const char *path, int flags, ...)
          errno = EIO;
          return -1;
      }
@@ -169,7 +169,7 @@ index 1d27507..a72dba8 100644
      if (atomic_load(&engine_creates_let) >= 0 && (flags & O_CREAT) && len > 5 &&
          strcmp(path + len - 5, ".klog") == 0 && access(path, F_OK) != 0)
      {
-@@ -15758,6 +15773,72 @@ void test_engine_a_value_log_segment_of_zeros_opens_as_empty(void)
+@@ -15735,6 +15750,72 @@ void test_engine_a_value_log_segment_of_zeros_opens_as_empty(void)
  #endif
  }
  
@@ -242,7 +242,7 @@ index 1d27507..a72dba8 100644
  /* polls of 1 ms in which a held log, its cut not synced, must not be taken for empty */
  #define ENGINE_TEST_STICKY_WAIT 2000
  
-@@ -15933,6 +16014,64 @@ void test_engine_the_interval_tick_says_that_its_sync_failed(void)
+@@ -15910,6 +15991,64 @@ void test_engine_the_interval_tick_says_that_its_sync_failed(void)
  #endif
  }
  
@@ -307,7 +307,7 @@ index 1d27507..a72dba8 100644
  /* the keys of the rule-A tests below: one in a table every cut keeps, and the ones whose tables
   * are committed after the clock was recorded */
  static const char *const engine_rule_a_keys[] = {"base", "q1", "q2", "act", "late"};
-@@ -16399,10 +16538,12 @@ int main(int argc, char **argv)
+@@ -16376,10 +16515,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
      RUN_TEST(test_engine_a_new_value_log_segment_is_durable_before_it_grows, tests_passed);

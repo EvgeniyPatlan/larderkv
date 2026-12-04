@@ -576,10 +576,18 @@ index da28a34..fb3c27b 100644
  }
  
 diff --git a/src/txn/mvcc.c b/src/txn/mvcc.c
-index 48a6af1..6f9edfd 100644
+index 48a6af1..1328c69 100644
 --- a/src/txn/mvcc.c
 +++ b/src/txn/mvcc.c
-@@ -741,9 +741,8 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit,
+@@ -8,6 +8,7 @@
+  */
+ #include "mvcc.h"
+ 
++#include <assert.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -741,9 +742,8 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit,
      return held;
  }
  
@@ -590,15 +598,19 @@ index 48a6af1..6f9edfd 100644
      /* room in the ring is waited for before anything is announced. the committer holding the
       * lowest undecided sequence is the one whose decision makes the room, and it may be validating
       * against this commit's claims, spinning on the announcement to learn where this commit lands.
-@@ -776,11 +775,40 @@ uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
+@@ -776,11 +776,44 @@ uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
      }
      tidesdb_mvcc_mark(m, seq, 0);
      if (commit) atomic_store_explicit(&commit->seq, seq, memory_order_release);
 +    return seq;
 +}
 +
++_Thread_local int tidesdb_mvcc_gate_depth = 0;
++
 +uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit)
 +{
++    /* parking here with a commit gate held waits on a backup whose flush waits on that gate */
++    assert(tidesdb_mvcc_gate_depth == 0);
 +    if (!m) return 0;
 +    const uint64_t seq = mvcc_draw_unparked(m, commit);
      if (mvcc_backup_wait(m, seq) == 0) return seq;
@@ -632,13 +644,26 @@ index 48a6af1..6f9edfd 100644
  {
      if (!commit) return;
 diff --git a/src/txn/mvcc.h b/src/txn/mvcc.h
-index 6b62e78..de60c16 100644
+index 6b62e78..c5f990f 100644
 --- a/src/txn/mvcc.h
 +++ b/src/txn/mvcc.h
-@@ -333,6 +333,29 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit, u
+@@ -330,9 +330,42 @@ int tidesdb_mvcc_claim_range(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit, u
+  * @param m the clock
+  * @param commit the record, or NULL to draw a sequence that no claim is ordered by
+  * @return the drawn sequence, or zero if a physical backup blocked admission past the wait bound
++ *
++ * WARNING: this parks, for up to 60 s, while a backup's cut excludes the drawn sequence. a caller
++ * holding the commit gate must not use it: the cut's flush rotates the memtable, the rotation waits
++ * for the gate to empty, and a holder parked here waits on that backup in turn. commits draw through
++ * txn_gate_draw (tidesdb_mvcc_draw_admitted), which leaves the gate before it parks. a debug build
++ * asserts that the calling thread holds no commit gate (tidesdb_mvcc_gate_depth)
   */
  uint64_t tidesdb_mvcc_draw(tidesdb_mvcc_t *m, tidesdb_mvcc_commit_t *commit);
  
++/* how many commit gates this thread holds, kept by txn_gate_enter and txn_gate_leave, so that the
++ * parking draw can assert it is not called from inside one */
++extern _Thread_local int tidesdb_mvcc_gate_depth;
++
 +/**
 + * tidesdb_mvcc_draw_admitted
 + * draw as tidesdb_mvcc_draw does, but never wait on a backup. a sequence a backup's cut excludes is
@@ -739,7 +764,7 @@ index 3bbe5c2..1e82afb 100644
      txn->commit_seq = seq;
  
 diff --git a/src/txn/txn_internal.h b/src/txn/txn_internal.h
-index 4605d6b..496e0de 100644
+index 4605d6b..1cefc0f 100644
 --- a/src/txn/txn_internal.h
 +++ b/src/txn/txn_internal.h
 @@ -141,9 +141,10 @@ void txn_release_claims(tdb_txn_t *txn);
@@ -756,7 +781,7 @@ index 4605d6b..496e0de 100644
   * @param txn the transaction
   * @param backend the injected commit backend
   * @param sources the source stack conflict detection reads
-@@ -161,4 +162,36 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
+@@ -161,4 +162,38 @@ int txn_write_phase(tdb_txn_t *txn, const tdb_txn_backend_t *backend,
                      const uint8_t *xid, size_t xid_size, tidesdb_wal_entry_t **out_entries,
                      int *out_count, uint64_t *out_seq);
  
@@ -766,10 +791,12 @@ index 4605d6b..496e0de 100644
 +static inline void txn_gate_enter(const tdb_txn_backend_t *backend)
 +{
 +    if (backend->commit_enter) backend->commit_enter(backend->ctx);
++    tidesdb_mvcc_gate_depth++;
 +}
 +
 +static inline void txn_gate_leave(const tdb_txn_backend_t *backend)
 +{
++    tidesdb_mvcc_gate_depth--;
 +    if (backend->commit_leave) backend->commit_leave(backend->ctx);
 +}
 +
