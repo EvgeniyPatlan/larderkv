@@ -137,7 +137,7 @@ index fb20fbd..398fb39 100644
          pthread_mutex_unlock(&v->roll_mu);
          return VLOG_OK;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index cc6059e..979d1b2 100644
+index 1d27507..a72dba8 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4885,6 +4885,11 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
@@ -169,7 +169,7 @@ index cc6059e..979d1b2 100644
      if (atomic_load(&engine_creates_let) >= 0 && (flags & O_CREAT) && len > 5 &&
          strcmp(path + len - 5, ".klog") == 0 && access(path, F_OK) != 0)
      {
-@@ -15755,6 +15770,72 @@ void test_engine_a_value_log_segment_of_zeros_opens_as_empty(void)
+@@ -15758,6 +15773,72 @@ void test_engine_a_value_log_segment_of_zeros_opens_as_empty(void)
  #endif
  }
  
@@ -242,7 +242,7 @@ index cc6059e..979d1b2 100644
  /* polls of 1 ms in which a held log, its cut not synced, must not be taken for empty */
  #define ENGINE_TEST_STICKY_WAIT 2000
  
-@@ -15930,6 +16011,64 @@ void test_engine_the_interval_tick_says_that_its_sync_failed(void)
+@@ -15933,6 +16014,64 @@ void test_engine_the_interval_tick_says_that_its_sync_failed(void)
  #endif
  }
  
@@ -307,7 +307,7 @@ index cc6059e..979d1b2 100644
  /* the keys of the rule-A tests below: one in a table every cut keeps, and the ones whose tables
   * are committed after the clock was recorded */
  static const char *const engine_rule_a_keys[] = {"base", "q1", "q2", "act", "late"};
-@@ -16396,10 +16535,12 @@ int main(int argc, char **argv)
+@@ -16399,10 +16538,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
      RUN_TEST(test_engine_a_new_value_log_segment_is_durable_before_it_grows, tests_passed);
