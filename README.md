@@ -71,7 +71,7 @@ build/release/src/larderkv-server --port 6380 --dir /var/lib/larderkv --sync-mod
 
 Settings are applied in this order of precedence: config file < environment (`LARDERKV_REQUIREPASS`) < command-line `--name value` pairs.
 
-Run the server as an ordinary user that owns the data directory. TidesDB refuses to open a database as root, so a start as root fails and the log says so.
+Run the server as an ordinary user that owns the data directory. TidesDB refuses to open a database as root, so a start as root fails and the log says so. A data directory that an earlier version wrote as root has root-owned files: hand it to the server's user (`chown -R larderkv: /var/lib/larderkv`, say) before the first start.
 
 Connect with any Redis client:
 
