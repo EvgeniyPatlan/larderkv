@@ -891,7 +891,7 @@ index 5745862..fa0c9da 100644
      RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
      RUN_TEST(test_engine_range_tombstone_lives_as_long_as_a_table_carries_it, tests_passed);
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 7b8c06f..9a819ad 100644
+index 74ea808..e9b27c2 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -13,6 +13,7 @@

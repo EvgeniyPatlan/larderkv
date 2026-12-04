@@ -58,7 +58,7 @@ index 41db64e..3609e6d 100644
      queue_t *compaction_queue;
      bg_ticker_t *compaction_scheduler;
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index dcf5f54..2adcbd4 100644
+index fb20fbd..398fb39 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
 @@ -10,6 +10,7 @@
@@ -69,7 +69,7 @@ index dcf5f54..2adcbd4 100644
  
  #include "base/encoding/serialization.h" /* TDB_ID_MAX_DIGITS */
  #include "base/log.h"
-@@ -272,8 +273,13 @@ static int vlog_segment_create(vlog_t *v, const uint64_t number, block_manager_t
+@@ -273,8 +274,13 @@ static int vlog_segment_create(vlog_t *v, const uint64_t number, block_manager_t
  
      /* a segment this call creates, rather than one a store already holds. the number is past every
       * segment the store holds, and the roll lock or the open serialises creation, so the file is
@@ -85,7 +85,7 @@ index dcf5f54..2adcbd4 100644
  
      /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
       * retries rather than failing the store outright */
-@@ -348,6 +354,20 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -349,6 +355,20 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
      return VLOG_OK;
  }
  
@@ -106,7 +106,7 @@ index dcf5f54..2adcbd4 100644
  int vlog_segment_prepare_spare(vlog_t *v)
  {
      if (!v) return VLOG_ERR_INVALID;
-@@ -362,18 +382,20 @@ int vlog_segment_prepare_spare(vlog_t *v)
+@@ -363,18 +383,20 @@ int vlog_segment_prepare_spare(vlog_t *v)
       * a store that takes no values then makes none, and a crash never leaves one beside an active
       * segment that is still empty: the next open would take the made one and remove the other, a
       * change an open that is then refused must not make */
@@ -137,7 +137,7 @@ index dcf5f54..2adcbd4 100644
          pthread_mutex_unlock(&v->roll_mu);
          return VLOG_OK;
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index ab9768f..5b9f2cb 100644
+index cc6059e..979d1b2 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4885,6 +4885,11 @@ void test_engine_a_rebuild_does_not_leave_a_reused_id_below_an_older_table(void)
@@ -307,7 +307,7 @@ index ab9768f..5b9f2cb 100644
  /* the keys of the rule-A tests below: one in a table every cut keeps, and the ones whose tables
   * are committed after the clock was recorded */
  static const char *const engine_rule_a_keys[] = {"base", "q1", "q2", "act", "late"};
-@@ -16393,10 +16532,12 @@ int main(int argc, char **argv)
+@@ -16396,10 +16535,12 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
      RUN_TEST(test_engine_a_new_value_log_segment_is_durable_before_it_grows, tests_passed);

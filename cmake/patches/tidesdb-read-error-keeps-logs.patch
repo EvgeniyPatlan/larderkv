@@ -510,7 +510,7 @@ index 681b7db..9a768d6 100644
      {
          vlog_close(v);
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 22af24b..9f8c721 100644
+index 22af24b..06e6a67 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
 @@ -6,6 +6,7 @@
@@ -590,7 +590,7 @@ index 22af24b..9f8c721 100644
              break;
          }
          uint64_t number = 0;
-@@ -137,10 +159,27 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
+@@ -137,10 +159,28 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
              rc = VLOG_ERR_INVALID;
              break;
          }
@@ -603,8 +603,9 @@ index 22af24b..9f8c721 100644
 +        if (empty)
 +        {
 +            /* the newest segment holding nothing is kept for the open to append to, so an open
-+             * that writes no value changes no file (a refused open leaves the directory as it
-+             * was); every other one goes */
++             * adds no segment of its own and a refused one leaves no new file behind. every older
++             * one holding nothing goes as it is listed, before the checks that may still refuse
++             * the open: they hold no value, so nothing is lost when a refused open has removed them */
 +            if (have_kept && number < kept)
 +            {
 +                rc = vlog_segment_remove_number(v, number);
@@ -621,7 +622,7 @@ index 22af24b..9f8c721 100644
  
          /* apply the slot limit after removing empty files, including in older stores */
          if (count >= max)
-@@ -151,6 +190,16 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
+@@ -151,6 +191,16 @@ int vlog_segment_scan_dir(vlog_t *v, uint64_t *numbers, size_t max, size_t *out_
          numbers[count++] = number;
      }
      if (closedir(d) != 0 && rc == VLOG_OK) rc = VLOG_ERR_IO;

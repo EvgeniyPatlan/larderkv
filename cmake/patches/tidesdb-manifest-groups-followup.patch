@@ -19,7 +19,7 @@ index 3e9843c..a5d1760 100644
  
  :::note[A large value is durable before the record that names it]
 diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
-index 1a14d72..e2e8508 100644
+index 1a14d72..6e4ad16 100644
 --- a/doc/05-internals/invariants.md
 +++ b/doc/05-internals/invariants.md
 @@ -56,7 +56,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
@@ -27,7 +27,7 @@ index 1a14d72..e2e8508 100644
  | A file whose write or sync failed is never written or synced again | [Block manager](/internals/block-manager) | `test_block_manager_failed_sync_refuses_later_writes` -- points the descriptor back at the real file after the failure, where the kernel would accept both, so only the recorded failure refuses them; a second sync after a real failure can report clean for pages the kernel already dropped |
  | The manifest and the value log step around a failed file instead of failing until a restart | [Durability](/concepts/durability) | `test_manifest_failed_sync_rolls_over_to_a_fresh_log`, `test_vlog_failed_write_rolls_to_a_fresh_segment` -- without the step around, every flush install, or every commit of a large value, fails from the first failure on |
 -| A rename the manifest could not make durable is never built on | [Durability](/concepts/durability) | `test_manifest_unsynced_rename_fails_later_commits` -- a directory that cannot be opened for reading fails the sync after the rename, and every commit after it must fail, since a later sync of that directory can report clean while the rename is still not on the device |
-+| A rename the manifest could not make durable is never built on | [Durability](/concepts/durability) | `test_manifest_unsynced_rename_fails_later_commits`, `test_manifest_an_owed_snapshot_with_an_unsynced_rename_stays_owed` -- a directory that cannot be opened for reading fails the sync after the rename, and a durable commit fails until a fresh snapshot's rename is synced; a later sync alone can report clean while the rename is still not on the device, so the snapshot is written and renamed again |
++| A rename the manifest could not make durable is never built on | [Durability](/concepts/durability) | `test_manifest_unsynced_rename_is_written_again_until_synced`, `test_manifest_an_owed_snapshot_with_an_unsynced_rename_stays_owed` -- a directory that cannot be opened for reading fails the sync after the rename, and a durable commit fails until a fresh snapshot's rename is synced; a later sync alone can report clean while the rename is still not on the device, so the snapshot is written and renamed again |
  | A backup's copies, and a clone's under a syncing mode, are synced before they report success | [Block manager](/internals/block-manager) | `test_engine_copy_file_reports_a_failed_sync` -- a destination that refuses the sync fails a durable copy and not one the caller did not ask to be durable; unsynced, a clone's durable catalogue named tables whose bytes were still only in memory |
  | An explicit sync is skipped on the descriptor's own flag, never on the platform's capability | [Block manager](/internals/block-manager) | `test_block_manager_full_open_tracks_descriptor_sync` -- asserts the recorded flag matches what `F_GETFL` reports for the live handle. The two questions differ only after a runtime mode change: a file switched from `NONE` to `FULL` asks for the new mode without the open descriptor gaining `O_DSYNC`, so a platform-level test skips a sync nothing else performs, and the write is durable in name only |
  | `ftruncate` is synced explicitly — `O_DSYNC` does not cover it | [Block manager](/internals/block-manager) | **Unguarded** — no test kills a process between a truncation and its sync |
@@ -1356,7 +1356,7 @@ index d939e58..72b70ad 100644
      RUN_TEST(test_flush_empty_immutable, tests_passed);
      RUN_TEST(test_flush_output_carries_its_memtable_intervals, tests_passed);
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index f04245a..7b8c06f 100644
+index f04245a..74ea808 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -11,7 +11,9 @@
@@ -1369,6 +1369,15 @@ index f04245a..7b8c06f 100644
  #endif
  
  static int tests_passed = 0;
+@@ -273,7 +275,7 @@ void test_manifest_failed_sync_rolls_over_to_a_fresh_log()
+  * directory cannot be opened for reading. the rename may not be on the device, and a later sync of
+  * that directory could report clean while it still is not, so every commit after it fails instead
+  * of building on it */
+-void test_manifest_unsynced_rename_fails_later_commits()
++void test_manifest_unsynced_rename_is_written_again_until_synced()
+ {
+     if (geteuid() == 0) return; /* root opens the directory whatever its mode */
+     (void)remove(TEST_MANIFEST_SYNC_PATH);
 @@ -290,10 +292,18 @@ void test_manifest_unsynced_rename_fails_later_commits()
      ASSERT_EQ(tidesdb_manifest_commit(manifest, TEST_MANIFEST_SYNC_PATH2, 1), -1);
      ASSERT_EQ(chmod(TEST_MANIFEST_SYNC_DIR, TEST_MANIFEST_DIR_PERMISSIONS), 0);
@@ -1731,6 +1740,15 @@ index f04245a..7b8c06f 100644
      RUN_TEST(test_manifest_stage_changes_arguments, tests_passed);
      RUN_TEST(test_manifest_arrays_grow_past_their_initial_capacity, tests_passed);
      RUN_TEST(test_manifest_hold_keeps_the_log_still, tests_passed);
+@@ -1993,7 +2307,7 @@ int main(int argc, char **argv)
+     RUN_TEST(test_manifest_failed_sync_rolls_over_to_a_fresh_log, tests_passed);
+ #endif
+ #ifndef _WIN32
+-    RUN_TEST(test_manifest_unsynced_rename_fails_later_commits, tests_passed);
++    RUN_TEST(test_manifest_unsynced_rename_is_written_again_until_synced, tests_passed);
+ #endif
+     RUN_TEST(test_manifest_a_failed_commit_keeps_other_jobs_staged_changes, tests_passed);
+     RUN_TEST(test_manifest_commits_append_again_after_the_recovering_snapshot, tests_passed);
 @@ -2001,6 +2315,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_manifest_a_failed_periodic_rollover_leaves_the_log_appendable, tests_passed);
      RUN_TEST(test_manifest_a_failed_periodic_rollover_is_retried, tests_passed);

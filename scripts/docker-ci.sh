@@ -67,9 +67,13 @@ EOF
     >"$LOG_DIR/images.txt"
 }
 
-# the jobs run as the host's user (TidesDB refuses root); a host running this as root gets uid 1000 instead
+# the jobs run as the host's user (TidesDB refuses root); a host running this as root gets uid 1000 instead,
+# and the log directory root made is handed to that user, or every job's log write would fail
 CI_UID=$(id -u) CI_GID=$(id -g)
-if [[ $CI_UID == 0 ]]; then CI_UID=1000 CI_GID=1000; fi
+if [[ $CI_UID == 0 ]]; then
+  CI_UID=1000 CI_GID=1000
+  chown -R "$CI_UID:$CI_GID" "$LOG_DIR"
+fi
 docker build -q -t "$IMAGE" --build-arg CI_UID="$CI_UID" --build-arg CI_GID="$CI_GID" -f docker/ci.Dockerfile docker >/dev/null
 docker network create "$TAG-net" >/dev/null
 docker run -d --rm --name "$TAG-redis" --network "$TAG-net" redis:7.2.5 --save "" --appendonly no --enable-debug-command yes >/dev/null

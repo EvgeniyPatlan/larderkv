@@ -402,10 +402,10 @@ index db2f799..96c8940 100644
  
      pthread_rwlock_t index_rw;
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 9f8c721..70eb1c0 100644
+index 06e6a67..38599c4 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
-@@ -255,6 +255,7 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -256,6 +256,7 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
       * segment starts from nothing rather than inheriting what its predecessor was holding */
      atomic_store_explicit(&v->segments[slot].live_bytes, 0, memory_order_relaxed);
      atomic_store_explicit(&v->segments[slot].live_count, 0, memory_order_relaxed);
@@ -413,7 +413,7 @@ index 9f8c721..70eb1c0 100644
  
      /* published last and with release ordering, so a thread that observes the slot open also
       * observes the block manager and number stored above it */
-@@ -421,6 +422,13 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
+@@ -422,6 +423,13 @@ int vlog_segment_append(vlog_t *v, const uint8_t *payload, size_t payload_len, u
          }
  
          const int64_t offset = block_manager_write_raw(bm, payload, (uint32_t)payload_len);

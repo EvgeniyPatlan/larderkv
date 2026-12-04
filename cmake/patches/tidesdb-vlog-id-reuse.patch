@@ -1,5 +1,5 @@
 diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
-index ae5e56e..aec341f 100644
+index 90669a7..0ff2d76 100644
 --- a/doc/05-internals/invariants.md
 +++ b/doc/05-internals/invariants.md
 @@ -205,6 +205,7 @@ if the rule were broken. The enforcement column distinguishes three cases:

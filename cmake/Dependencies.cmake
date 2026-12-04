@@ -36,6 +36,9 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-compression-start-level.patch"
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-wal-flusher-wake.patch"
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-full-codec.patch"
+  # the commit gate: a rotation waits for commits between their draw and their apply. a commit that a
+  # backup's cut excludes (v10.2.2 parks those) leaves the gate before it parks and draws again, since the
+  # cut's flush rotates and would wait on it for good
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-commit-gate.patch"
   # a synchronous flush and a checkpoint wait for the memtables queued when they were called, not for
   # an empty queue that writers outrunning flush never leave
@@ -118,7 +121,8 @@ set(TIDESDB_PATCHES
   # the same for logs and value log segments: a failed read, allocation or directory listing was taken
   # for their end, and what lay past it was lost. A torn tail still ends a log as before. And a start
   # reuses a value log segment with nothing in it instead of adding one each time (so a refused open
-  # changes no file); v10.2.2 removes the older empty segments, and keeps the newest for the appends
+  # leaves no new file); v10.2.2 removes the older empty segments as it lists them, even in an open
+  # that is then refused (they hold nothing), and this keeps the newest for the appends
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-read-error-keeps-logs.patch"
   # a damaged manifest block that valid blocks follow self-heals instead of passing for a torn tail, whose
   # sweep deleted the tables named after it; nothing is appended past a real torn tail; and a block that cannot
@@ -200,7 +204,8 @@ set(TIDESDB_PATCHES
   # lost the commit of for a lost commit after those, rather than sweeping its keys
   # a clean close under interval syncs the value log and then the log, as the tick does
   # the segment a value log roll takes is made ahead by a tick once the active one is a quarter full, so its
-  # header sync is off the commit path
+  # header sync is off the commit path. since v10.2.2 a backup parks the commits drawn past its cut, so
+  # no write lands between its flush and its record of the clock; the test arm for that is a guard only
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-final-review-fixes.patch"
   # a read of a value whose bytes are gone (value log cut, segment missing, bad block) answered busy, and a
   # get retried busy 100000 times, re-reading the value log each time: 50 ms per GET of a lost key in a
@@ -208,7 +213,8 @@ set(TIDESDB_PATCHES
   # while it read (the level-set generation for a table, the memtable's value-log floor for L0), and a get
   # fails with TDB_ERR_IO after 3 walks; a read that failed across a publish is still retried as busy.
   # v10.2.2 fails such reads at once too, but with no retry across a publish; a value that fails its
-  # checksum fails the get with TDB_ERR_CORRUPTION at once, as v10.2.2 has it
+  # checksum fails the get with TDB_ERR_CORRUPTION at once, as v10.2.2 has it, and a value log busy with
+  # the segment (unpinnable, or no descriptor free) is retried as v10.2.2 retries it, not taken for a loss
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-lost-value-fails-fast.patch"
   # the segment made ahead, followed up: a segment file shorter than a header, which a crash leaves of one being
   # made, has the header an open writes into it synced, with its directory, before it takes appends; no segment is

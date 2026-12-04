@@ -822,10 +822,10 @@ index 96c8940..5811127 100644
   * vlog_segment_open
   * opens the segment file with this number into the next free table slot
 diff --git a/src/sstable/vlog_segment.c b/src/sstable/vlog_segment.c
-index 70eb1c0..dcf5f54 100644
+index 38599c4..fb20fbd 100644
 --- a/src/sstable/vlog_segment.c
 +++ b/src/sstable/vlog_segment.c
-@@ -227,17 +227,54 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
+@@ -228,17 +228,54 @@ static int vlog_segment_claim_slot(vlog_t *v, uint32_t *out_slot)
      return VLOG_ERR_FULL;
  }
  
@@ -885,7 +885,7 @@ index 70eb1c0..dcf5f54 100644
      /* opened through the budget when there is one, so descriptor exhaustion wakes the reaper and
       * retries rather than failing the store outright */
      block_manager_t *bm = NULL;
-@@ -245,8 +282,33 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -246,8 +283,33 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
          v->fdm ? fd_manager_bm_open(v->fdm, &bm, path, v->sync_mode, FD_LABEL_VLOG_SEGMENT)
                 : block_manager_open(&bm, path, v->sync_mode);
      if (opened != 0) return VLOG_ERR_IO;
@@ -919,7 +919,7 @@ index 70eb1c0..dcf5f54 100644
      atomic_store_explicit(&v->segments[slot].bm, bm, memory_order_relaxed);
      v->segments[slot].number = number;
      atomic_store_explicit(&v->segments[slot].rc, VLOG_SEG_BASELINE, memory_order_relaxed);
-@@ -268,11 +330,89 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
+@@ -269,11 +331,89 @@ int vlog_segment_open(vlog_t *v, uint64_t number, uint32_t *out_slot)
      {
          /* another opener raised it first; retry only while ours is still higher */
      }
@@ -1009,7 +1009,7 @@ index 70eb1c0..dcf5f54 100644
  int vlog_segment_acquire(vlog_t *v, uint32_t slot)
  {
      if (!v || slot >= VLOG_MAX_SEGMENTS) return 0;
-@@ -368,9 +508,33 @@ int vlog_segment_roll(vlog_t *v, uint32_t full_slot)
+@@ -369,9 +509,33 @@ int vlog_segment_roll(vlog_t *v, uint32_t full_slot)
          return VLOG_OK;
      }
  
@@ -1046,7 +1046,7 @@ index 70eb1c0..dcf5f54 100644
  
      pthread_mutex_unlock(&v->roll_mu);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index 7b7d056..54a69a4 100644
+index 7b7d056..d33a72f 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -5109,6 +5109,56 @@ static void engine_mutation(void)
@@ -1225,7 +1225,7 @@ index 7b7d056..54a69a4 100644
      return rc;
  }
  
-@@ -15318,6 +15430,536 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
+@@ -15318,6 +15430,539 @@ void test_engine_a_value_log_barrier_waits_for_one_in_flight(void)
  #endif
  }
  
@@ -1699,12 +1699,15 @@ index 7b7d056..54a69a4 100644
 +        }
 +        else
 +        {
-+            /* v10.2's backup parks every commit drawn after its cut until it has captured its
-+             * files, so the write waits for the held sync and lands just past the backup */
++            /* the race this arm was written for cannot happen since v10.2.2 (69a92ba): a backup
++             * waits for every commit drawn below its cut before it flushes, and parks every one
++             * drawn above it until it has captured its files, so no write lands between its flush
++             * and its record of the clock. the arm stays as a guard that the write, which can only
++             * land past the backup, is not lost to a cut manifest. writes during a backup's cut
++             * are what test_engine_a_backup_under_writers_leaves_the_commit_gate_free drives */
 +            engine_late_put_t late = {.db = db, .cf = cf};
 +            pthread_t writer;
 +            ASSERT_EQ(pthread_create(&writer, NULL, engine_run_late_put, &late), 0);
-+            usleep(20000);
 +            atomic_store(&engine_hold_vlog_sync, 0);
 +            ASSERT_EQ(pthread_join(writer, NULL), 0);
 +        }
@@ -1762,7 +1765,7 @@ index 7b7d056..54a69a4 100644
  int main(int argc, char **argv)
  {
      INIT_TEST_FILTER(argc, argv);
-@@ -15551,6 +16193,15 @@ int main(int argc, char **argv)
+@@ -15551,6 +16196,15 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_a_log_record_whose_value_missed_the_device_ends_the_log, tests_passed);
      RUN_TEST(test_engine_a_table_is_synced_only_after_its_values, tests_passed);
      RUN_TEST(test_engine_a_value_log_barrier_waits_for_one_in_flight, tests_passed);
@@ -1779,7 +1782,7 @@ index 7b7d056..54a69a4 100644
      return tests_failed > 0 ? 1 : 0;
  }
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 2deddf3..d5a9686 100644
+index 6637257..b150e83 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -7,6 +7,7 @@

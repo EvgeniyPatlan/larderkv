@@ -40,7 +40,7 @@ index a06a464..b8a2175 100644
  ## Recovery is slow on open
  
 diff --git a/doc/05-internals/invariants.md b/doc/05-internals/invariants.md
-index e2e8508..90382e4 100644
+index 6e4ad16..eeb5e74 100644
 --- a/doc/05-internals/invariants.md
 +++ b/doc/05-internals/invariants.md
 @@ -146,7 +146,7 @@ if the rule were broken. The enforcement column distinguishes three cases:
@@ -4311,7 +4311,7 @@ index 8affc88..8983503 100644
      RUN_TEST(test_engine_runtime_config_rejects_an_unbacked_encoding, tests_passed);
      RUN_TEST(test_engine_compaction_drops_versions_a_range_tombstone_covers, tests_passed);
 diff --git a/test/manifest__tests.c b/test/manifest__tests.c
-index 9a819ad..2deddf3 100644
+index e9b27c2..6637257 100644
 --- a/test/manifest__tests.c
 +++ b/test/manifest__tests.c
 @@ -1418,6 +1418,18 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset)
