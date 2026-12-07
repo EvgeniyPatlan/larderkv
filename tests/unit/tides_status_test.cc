@@ -15,11 +15,11 @@ TEST(FromTdb, MapsEngineCodes) {
   EXPECT_EQ(FromTdb(-15, "op").code(), StatusCode::kNoSpace);
   EXPECT_EQ(FromTdb(-4, "op").code(), StatusCode::kIOError);
   EXPECT_EQ(FromTdb(-5, "op").code(), StatusCode::kCorruption);
-  EXPECT_EQ(FromTdb(-8, "op").code(), StatusCode::kInvalidArgument);  // TOO_LARGE
-  EXPECT_EQ(FromTdb(-9, "op").code(), StatusCode::kNoSpace);          // MEMORY_LIMIT
-  EXPECT_EQ(FromTdb(-13, "op").code(), StatusCode::kIOError);         // READONLY
-  EXPECT_EQ(FromTdb(-14, "op").code(), StatusCode::kConflict);        // TXN_EXPIRED
-  EXPECT_EQ(FromTdb(-17, "op").code(), StatusCode::kBusy);            // TOO_OLD
+  EXPECT_EQ(FromTdb(-8, "op").code(), StatusCode::kInvalidArgument);   // TOO_LARGE
+  EXPECT_EQ(FromTdb(-9, "op").code(), StatusCode::kNoSpace);           // MEMORY_LIMIT
+  EXPECT_EQ(FromTdb(-13, "op").code(), StatusCode::kIOError);          // READONLY
+  EXPECT_EQ(FromTdb(-14, "op").code(), StatusCode::kConflict);         // TXN_EXPIRED
+  EXPECT_EQ(FromTdb(-17, "op").code(), StatusCode::kBusy);             // TOO_OLD
   EXPECT_EQ(FromTdb(-18, "op").code(), StatusCode::kInvalidArgument);  // ROOT_EXECUTION
   EXPECT_EQ(FromTdb(-1, "op").code(), StatusCode::kInternal);
   EXPECT_EQ(FromTdb(-99, "op").code(), StatusCode::kInternal);

@@ -34,8 +34,9 @@ Status FromTdb(int rc, std::string_view context) {
       return Status::Corruption(std::move(msg));
     case TDB_ERR_ROOT_EXECUTION:
       // TidesDB refuses to open a database as root, so the server has to run as another user.
-      return Status::InvalidArgument(std::move(msg) + " (TidesDB refuses to run as root: start the server as an "
-                                                      "unprivileged user that owns the data directory)");
+      return Status::InvalidArgument(std::move(msg) +
+                                     " (TidesDB refuses to run as root: start the server as an "
+                                     "unprivileged user that owns the data directory)");
     default:
       return Status::Internal(std::move(msg));
   }
