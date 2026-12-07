@@ -23,7 +23,8 @@ cleanup() {
     docker logs "$TAG-etcd" >"$LOG_DIR/etcd.log" 2>&1 || true
     docker logs "$TAG-ctl" >"$LOG_DIR/controller.log" 2>&1 || true
   fi
-  docker rm -f "$TAG-build" "$TAG-redis" "$TAG-etcd" "$TAG-ctl" >/dev/null 2>&1 || true
+  # -v: also the anonymous volumes of redis (/data) and the controller (/var/lib/kvctl), or every run leaves two behind
+  docker rm -fv "$TAG-build" "$TAG-redis" "$TAG-etcd" "$TAG-ctl" >/dev/null 2>&1 || true
   docker network rm "$TAG-net" >/dev/null 2>&1 || true
   rm -rf "$CTL_DIR"
 }
