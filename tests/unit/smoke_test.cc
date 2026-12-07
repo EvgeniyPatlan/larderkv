@@ -10,7 +10,7 @@ extern "C" {
 #include <db.h>
 }
 
-TEST(Smoke, VersionIsSet) { EXPECT_EQ(larderkv::Version(), "0.1.0"); }
+TEST(Smoke, VersionIsSet) { EXPECT_EQ(larderkv::Version(), "0.1.1"); }
 
 // Proves TidesDB links and opens. (tests/ may touch TidesDB; src/ may not.)
 TEST(Smoke, TidesDbOpensAndCloses) {

@@ -6,7 +6,7 @@ It speaks RESP2 and RESP3 and follows Redis 7.2 semantics for the commands it su
 
 The aim is a production alternative to Kvrocks: a dataset larger than RAM, durable writes, and existing Redis clients unchanged.
 
-> **Status:** pre-1.0 (`0.1.0`). Milestones M0–M7b are done: the data types, transactions, Lua, replication, and cluster mode with slot migration. M8 remains, covering performance tuning, packaging and docs, and the v1.0 release gate. Interfaces and the on-disk format may still change.
+> **Status:** pre-1.0 (`0.1.1`). Milestones M0–M7b are done: the data types, transactions, Lua, replication, and cluster mode with slot migration. M8 remains, covering performance tuning, packaging and docs, and the v1.0 release gate. Interfaces and the on-disk format may still change.
 
 ## Features
 

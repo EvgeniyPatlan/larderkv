@@ -2,6 +2,6 @@
 
 namespace larderkv {
 
-std::string_view Version() { return "0.1.0"; }
+std::string_view Version() { return "0.1.1"; }
 
 }  // namespace larderkv
