@@ -403,7 +403,7 @@ index 0ce1237..a5d22c2 100644
      RUN_TEST(test_cf_source_l1_shadows_a_newer_l2, tests_passed);
      RUN_TEST(test_cf_source_a_move_into_an_empty_level_never_hides_the_newer_version, tests_passed);
 diff --git a/test/engine__tests.c b/test/engine__tests.c
-index d33a72f..491413f 100644
+index f0a2302..af833ef 100644
 --- a/test/engine__tests.c
 +++ b/test/engine__tests.c
 @@ -4125,8 +4125,31 @@ void test_engine_commits_after_a_torn_manifest_tail_are_kept(void)
@@ -438,7 +438,7 @@ index d33a72f..491413f 100644
      const uint64_t inode = atomic_load(&engine_bad_inode);
      struct stat st;
      if (inode != 0 && offset + (int64_t)count > ENGINE_TEST_BAD_PAGE &&
-@@ -11025,6 +11048,158 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
+@@ -11059,6 +11082,158 @@ void test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names(void)
      (void)remove_directory(ENGINE_TEST_DB_DIR);
  }
  
@@ -597,7 +597,7 @@ index d33a72f..491413f 100644
  /* what a codec achieved is attributed to the pipeline each table was written with, read from its
   * own footer, so a table older than a configuration change still reports what encoded it */
  void test_engine_klog_encoding_stats_are_per_pipeline(void)
-@@ -16137,6 +16312,10 @@ int main(int argc, char **argv)
+@@ -16164,6 +16339,10 @@ int main(int argc, char **argv)
      RUN_TEST(test_engine_vlog_gc, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_an_iterator_reads, tests_passed);
      RUN_TEST(test_engine_vlog_gc_keeps_segments_a_pinned_memtable_names, tests_passed);

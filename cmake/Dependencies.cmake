@@ -225,7 +225,10 @@ set(TIDESDB_PATCHES
   # threads at once), for the next open to replay, instead of flushing each (a table build and three barriers);
   # a flush worker claims nothing once the database is closing, and a queued log that holds no record goes. a
   # stop after a start that replayed a backlog waited on all of those flushes
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-close-leaves-queued-logs.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-close-leaves-queued-logs.patch"
+  # test-only: the engine tests retry a column family claimed by a background flush or compaction until a 30 s
+  # deadline rather than for 100 attempts a millisecond apart, which ran out under TSan
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-test-locked-retry-deadline.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.

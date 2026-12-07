@@ -1,0 +1,106 @@
+diff --git a/test/engine__tests.c b/test/engine__tests.c
+index 1e2188a..a0fc0c3 100644
+--- a/test/engine__tests.c
++++ b/test/engine__tests.c
+@@ -87,8 +87,12 @@ static int tests_failed = 0;
+  * ever rises and this test writes nothing while retrying, so a couple of attempts always settle */
+ #define ENGINE_OLDEST_READABLE_RETRIES 16
+ 
+-#define ENGINE_TEST_LOCKED_RETRIES    100
+-#define ENGINE_TEST_LOCKED_BACKOFF_US 1000
++/* a claimed family is retried until a deadline rather than for a count of attempts. what holds the
++ * claim is a background flush or compaction, and a sanitizer build runs those many times slower: a
++ * hundred attempts a millisecond apart ran out under tsan while a merge still held the claim, which
++ * failed a test for the build rather than for the code */
++#define ENGINE_TEST_LOCKED_DEADLINE_US 30000000ull
++#define ENGINE_TEST_LOCKED_BACKOFF_US  1000
+ 
+ /* the delayed-apply backup regression waits for an intentionally split two-key apply to reach its
+  * interposition point. keep the test bounded if a future failure prevents either worker running. */
+@@ -310,6 +314,20 @@ void test_engine_cf_id_not_reused_after_drop_reopen(void)
+     (void)remove_directory(ENGINE_TEST_DB_DIR);
+ }
+ 
++/* the deadline a locked retry runs to, taken when the retrying starts */
++static uint64_t engine_test_locked_deadline(void)
++{
++    return tdb_monotonic_us() + ENGINE_TEST_LOCKED_DEADLINE_US;
++}
++
++/* back off before another attempt; 0 once the deadline has passed, so the caller stops */
++static int engine_test_locked_backoff(const uint64_t deadline)
++{
++    if (tdb_monotonic_us() >= deadline) return 0;
++    usleep(ENGINE_TEST_LOCKED_BACKOFF_US);
++    return 1;
++}
++
+ /* open a db with one column family "kv" and hand back the db and the cf handle */
+ /* wait for the family's compaction claim to clear. a flush wakes the compaction scheduler by
+  * design, and the backstop tick claims every idle family while it plans, so the flag reads set
+@@ -317,11 +335,10 @@ void test_engine_cf_id_not_reused_after_drop_reopen(void)
+  * races that */
+ static int engine_test_await_not_compacting(tidesdb_column_family_t *cf)
+ {
+-    for (int attempt = 0; attempt < ENGINE_TEST_LOCKED_RETRIES; attempt++)
+-    {
++    const uint64_t deadline = engine_test_locked_deadline();
++    do
+         if (tidesdb_is_compacting(cf) == 0) return 1;
+-        usleep(ENGINE_TEST_LOCKED_BACKOFF_US);
+-    }
++    while (engine_test_locked_backoff(deadline));
+     return 0;
+ }
+ 
+@@ -331,12 +348,11 @@ static int engine_test_await_not_compacting(tidesdb_column_family_t *cf)
+  * honour rather than something the test may assume away */
+ static int engine_test_compact(tidesdb_t *db, tidesdb_column_family_t *cf)
+ {
+-    int rc = TDB_ERR_LOCKED;
+-    for (int attempt = 0; attempt < ENGINE_TEST_LOCKED_RETRIES && rc == TDB_ERR_LOCKED; attempt++)
+-    {
++    const uint64_t deadline = engine_test_locked_deadline();
++    int rc;
++    do
+         rc = tidesdb_compact(db, cf);
+-        if (rc == TDB_ERR_LOCKED) usleep(ENGINE_TEST_LOCKED_BACKOFF_US);
+-    }
++    while (rc == TDB_ERR_LOCKED && engine_test_locked_backoff(deadline));
+     return rc;
+ }
+ 
+@@ -348,12 +364,11 @@ static int engine_test_compact_range(tidesdb_t *db, tidesdb_column_family_t *cf,
+                                      const uint8_t *start, size_t start_size, const uint8_t *end,
+                                      size_t end_size)
+ {
+-    int rc = TDB_ERR_LOCKED;
+-    for (int attempt = 0; attempt < ENGINE_TEST_LOCKED_RETRIES && rc == TDB_ERR_LOCKED; attempt++)
+-    {
++    const uint64_t deadline = engine_test_locked_deadline();
++    int rc;
++    do
+         rc = tidesdb_compact_range(db, cf, start, start_size, end, end_size);
+-        if (rc == TDB_ERR_LOCKED) usleep(ENGINE_TEST_LOCKED_BACKOFF_US);
+-    }
++    while (rc == TDB_ERR_LOCKED && engine_test_locked_backoff(deadline));
+     return rc;
+ }
+ 
+@@ -365,12 +380,11 @@ static int engine_test_compact_range(tidesdb_t *db, tidesdb_column_family_t *cf,
+ static int engine_test_update_config(tidesdb_t *db, tidesdb_column_family_t *cf,
+                                      const tidesdb_column_family_config_t *cc, int persist)
+ {
+-    int rc = TDB_ERR_LOCKED;
+-    for (int attempt = 0; attempt < ENGINE_TEST_LOCKED_RETRIES && rc == TDB_ERR_LOCKED; attempt++)
+-    {
++    const uint64_t deadline = engine_test_locked_deadline();
++    int rc;
++    do
+         rc = tidesdb_cf_update_runtime_config(db, cf, cc, persist);
+-        if (rc == TDB_ERR_LOCKED) usleep(ENGINE_TEST_LOCKED_BACKOFF_US);
+-    }
++    while (rc == TDB_ERR_LOCKED && engine_test_locked_backoff(deadline));
+     return rc;
+ }
+ 
