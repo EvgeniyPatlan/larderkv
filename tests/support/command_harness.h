@@ -1,6 +1,7 @@
 #pragma once
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -23,6 +24,7 @@
 #include "support/fake_server_services.h"
 #include "types/object_store.h"
 #include "types/scan.h"
+#include "types/string_type.h"
 
 namespace larderkv::test {
 
@@ -47,6 +49,26 @@ struct CommandHarness {
     session.id = 7;
     session.authenticated = true;
     session.link = link;
+  }
+
+  // Writes prefix<i> = "v" (i < n) in db straight through the engine, 1000 keys per exclusive write. One
+  // commit per key copies the whole in-memory store each time, so a big fill through Run is quadratic
+  // (minutes under TSan); a few batches are not. expire_in_ms > 0 gives every key that TTL.
+  void FillKeys(int db, size_t n, const std::string& prefix, int64_t expire_in_ms = 0) {
+    constexpr size_t kBatch = 1000;
+    for (size_t base = 0; base < n; base += kBatch) {
+      const Status st = services.engine().WriteExclusive([&](WriteTxn& txn, int64_t now_ms) {
+        SetOptions opts;
+        if (expire_in_ms > 0) opts.expire_ms = now_ms + expire_in_ms;
+        for (size_t i = base; i < std::min(n, base + kBatch); ++i) {
+          SetResult ignored;
+          if (Status s = StringSet(txn, db, prefix + std::to_string(i), "v", opts, now_ms, &ignored); !s.ok())
+            return s;
+        }
+        return Status::Ok();
+      });
+      ASSERT_TRUE(st.ok()) << st.ToString();
+    }
   }
 
   // As a client sees it: a command that parks (KEYS, DEBUG DIGEST on the scan pool; issue #2) answers once

@@ -16,16 +16,8 @@ namespace {
 using test::CommandHarness;
 using Counts = std::array<uint64_t, encoding::kNumDatabases>;
 
-void Fill(CommandHarness& h, const char* db, size_t n, const char* prefix, bool expiring = false) {
-  ASSERT_EQ(h.Run({"SELECT", db}), test::kOk);
-  for (size_t i = 0; i < n; ++i) {
-    const std::string k = prefix + std::to_string(i);
-    if (expiring) {
-      ASSERT_EQ(h.Run({"SET", k, "v", "PX", "1000"}), test::kOk);
-    } else {
-      ASSERT_EQ(h.Run({"SET", k, "v"}), test::kOk);
-    }
-  }
+void Fill(CommandHarness& h, int db, size_t n, const char* prefix, bool expiring = false) {
+  h.FillKeys(db, n, prefix, expiring ? 1000 : 0);
 }
 
 // Loops CountKeysChunk(700) to done, summing the per-db counts.
@@ -48,9 +40,9 @@ Counts CountAll(CommandHarness& h, int64_t at_ms, size_t* chunks) {
 
 TEST(CountKeysChunk, ResumesAndSumsPerDb) {
   CommandHarness h;
-  Fill(h, "0", 2900, "a");
-  Fill(h, "0", 100, "x", /*expiring=*/true);
-  Fill(h, "3", 500, "b");
+  Fill(h, 0, 2900, "a");
+  Fill(h, 0, 100, "x", /*expiring=*/true);
+  Fill(h, 3, 500, "b");
   h.clock().Advance(5000);  // the 100 "x" keys are now logically expired
   size_t chunks = 0;
   Counts live = CountAll(h, h.clock().NowMs(), &chunks);
@@ -79,7 +71,7 @@ TEST(CountKeysChunk, EmptyStoreIsDoneAtOnce) {
 
 TEST(CountKeysChunk, StopsWhenCancelled) {
   CommandHarness h;
-  Fill(h, "0", 3000, "a");
+  Fill(h, 0, 3000, "a");
   const std::atomic<bool> cancel{true};
   CountChunk c;
   const Status st = h.services.engine().Read(

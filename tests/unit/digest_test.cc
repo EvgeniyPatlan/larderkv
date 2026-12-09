@@ -170,7 +170,7 @@ RC_GTEST_PROP(DigestProp, DatasetDigestMatchesTheRedisModel, ()) {
 
 TEST(Digest, DatasetDigestStopsWhenCancelled) {
   CommandHarness h;
-  for (int i = 0; i < 3000; ++i) ASSERT_EQ(h.Run({"SET", "k" + std::to_string(i), "v"}), test::kOk);
+  h.FillKeys(0, 3000, "k");
   const std::atomic<bool> cancel{true};
   const Status st = h.services.engine().Snapshot([&](ReadView& v, int64_t) {
     auto r = DatasetDigest(v, &cancel);

@@ -15,9 +15,7 @@ namespace {
 
 using test::CommandHarness;
 
-void Fill(CommandHarness& h, size_t n) {
-  for (size_t i = 0; i < n; ++i) ASSERT_EQ(h.Run({"SET", "k" + std::to_string(i), "v"}), test::kOk);
-}
+void Fill(CommandHarness& h, size_t n) { h.FillKeys(0, n, "k"); }
 
 TEST(ScanCancelled, StatusIsRecognisedAndOtherInternalErrorsAreNot) {
   EXPECT_TRUE(IsScanCancelled(ScanCancelledStatus()));
