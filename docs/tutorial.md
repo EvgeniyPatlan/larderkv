@@ -480,8 +480,8 @@ Settings are read in this order, and later sources win:
 | `workers` | `0` (one per CPU) | no | Worker threads |
 | `scan-threads` | `2` | no | Threads, apart from the workers, that run whole-keyspace scans, 1 to 64; how many run shows in `INFO stats` (`scan_jobs_running`) |
 | `scan-queue-max` | `64` | no | Whole-keyspace scans that may wait for a scan thread, 1 to 1000000 |
-| `dbsize-max-age-ms` | `60000` | yes | `DBSIZE` keeps a per-database key count. After writes, when the last recount took longer than `dbsize-exact-under-ms`, `DBSIZE` returns that stored count at once; once it is older than this, the call (or `INFO keyspace`) also starts a background recount. Nothing recounts on a timer. `0` makes every `DBSIZE` after writes wait for an exact count. 0 to 86400000 |
-| `dbsize-exact-under-ms` | `100` | yes | After writes, a plain `DBSIZE` waits for an exact recount when the last recount took at most this long, so a small keyspace gets Redis's exact answer. `0` turns this rule off. 0 to 86400000 |
+| `dbsize-max-age-ms` | `60000` | yes | `DBSIZE` keeps a per-database key count. After writes it returns that stored count at once unless `dbsize-exact-under-ms` applies; once the count is older than this, the call (or `INFO keyspace`) also starts a background recount. Nothing recounts on a timer. `0` makes every `DBSIZE` after writes wait for an exact count, however long the recount takes. 0 to 86400000 |
+| `dbsize-exact-under-ms` | `100` | yes | After writes, when the last recount took at most this long, a plain `DBSIZE` waits up to this long (plus one scan chunk) for an exact recount, then returns the stored count; a small keyspace thus gets Redis's exact answer and a large one stays fast. `0` turns this rule off. 0 to 86400000 |
 | `sync-mode` | `interval` | no | `none`, `interval` or `full` |
 | `sync-interval-us` | `1000000` | no | fsync period for `interval` |
 | `block-cache-size` | `4gb` | no | TidesDB read cache; what it charges for the nodes it holds, and how many, show in `INFO persistence` (`storage_block_cache_bytes`, `storage_block_cache_entries`) |
