@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <set>
 
 #include "commands/reply_util.h"
@@ -23,6 +24,16 @@ using test::ScanReply;
 struct ScanCmds : ::testing::Test {
   CommandHarness h;
   std::string Run(std::initializer_list<const char*> a) { return h.Run(ArgList(a.begin(), a.end())); }
+  void FillKeys(int n) {  // MSET in batches: one SET per key is too slow for tens of thousands
+    for (int base = 0; base < n; base += 1000) {
+      ArgList argv = {"MSET"};
+      for (int i = base; i < std::min(n, base + 1000); ++i) {
+        argv.push_back("k" + std::to_string(i));
+        argv.push_back("v");
+      }
+      h.Run(argv);
+    }
+  }
   std::multiset<std::string> FullScan(std::vector<std::string> extra = {}) {
     std::multiset<std::string> seen;
     std::string cursor = "0";
@@ -44,6 +55,24 @@ TEST_F(ScanCmds, FullIterationReturnsEveryKeyOnce) {
   const auto seen = FullScan({"COUNT", "7"});
   EXPECT_EQ(seen.size(), 200u);
   EXPECT_EQ(std::set<std::string>(seen.begin(), seen.end()).size(), 200u);
+}
+
+TEST_F(ScanCmds, ScanHugeCountIsCappedButComplete) {
+  constexpr int kKeys = 40000;
+  FillKeys(kKeys);
+  const ScanReply first = ParseScan(h.Run({"SCAN", "0", "COUNT", "1000000000"}));
+  EXPECT_NE(first.cursor, "0");
+  EXPECT_LE(first.keys.size(), 32768u);
+  const auto seen = FullScan({"COUNT", "1000000000"});
+  EXPECT_EQ(seen.size(), static_cast<size_t>(kKeys));
+  EXPECT_EQ(std::set<std::string>(seen.begin(), seen.end()).size(), static_cast<size_t>(kKeys));
+}
+
+TEST_F(ScanCmds, ScanHugeCountMatchNothingIsCapped) {
+  FillKeys(40000);
+  const ScanReply r = ParseScan(h.Run({"SCAN", "0", "MATCH", "nomatch*", "COUNT", "1000000000"}));
+  EXPECT_NE(r.cursor, "0");
+  EXPECT_TRUE(r.keys.empty());
 }
 
 TEST_F(ScanCmds, KeysPresentThroughoutAreReturnedDespiteConcurrentWrites) {
