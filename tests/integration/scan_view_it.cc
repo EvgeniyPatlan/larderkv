@@ -46,6 +46,7 @@ struct Store {
     o.path = (dir.path() / "db").string();
     o.sync_mode = SyncMode::kNone;
     o.vlog_segment_size = vlog_segment_size;
+    o.compression = Compression::kNone;  // LZ4 shrinks the repetitive values below one value-log segment
     auto s = TidesStorage::Open(o);
     EXPECT_TRUE(s.ok()) << s.status().ToString();
     if (s.ok()) storage = std::move(s).value();
@@ -192,6 +193,13 @@ TEST(ScanViewIT, ViewSurvivesCompactionAndVlogGc) {
   for (int gen = 1; gen <= 2; ++gen) {
     s.Fill(kKeys, gen, kSize);
     ASSERT_TRUE(s.storage->Checkpoint().ok());  // flush
+  }
+  {
+    auto grown = s.storage->Stats();
+    ASSERT_TRUE(grown.ok());
+    ASSERT_GE(grown->vlog.segment_count, 2u)
+        << "the fills left the value log at " << grown->vlog.segment_count
+        << " segment(s): no reclaim can run";
   }
   const StorageStats open = CompactAndReclaim(*s.storage, before->vlog.gc_finished, 20s);
   RecordProperty("vlog_gc_while_open", std::to_string(open.vlog.gc_finished - before->vlog.gc_finished));

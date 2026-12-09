@@ -91,6 +91,12 @@ AckedIndexes RunWritersUntilKilled(TestServer& srv, std::chrono::milliseconds ru
   std::unique_ptr<RespClient> info = opts.background_compactions != nullptr ? srv.Connect() : nullptr;
   std::this_thread::sleep_for(run_for);
   if (info) {  // the count dies with the server: read it just before the kill
+    // A slow host can reach the kill before the first scheduler pass has finished: wait for one (bounded).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (InfoField(*info, "persistence", "background_compactions") <= 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     *opts.background_compactions +=
         std::max<int64_t>(0, InfoField(*info, "persistence", "background_compactions"));
   }
