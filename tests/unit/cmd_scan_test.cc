@@ -360,21 +360,13 @@ TEST_F(ScanCmds, KeysAfterThePoolStoppedIsShuttingDown) {
   EXPECT_EQ(Run({"KEYS", "*"}), Err("ERR server is shutting down"));
 }
 
-// The hidden scan-key-delay-us knob for one test (it is process-wide).
-struct ScopedScanKeyDelay {
-  explicit ScopedScanKeyDelay(int us) { SetScanKeyDelayUs(us); }
-  ~ScopedScanKeyDelay() { SetScanKeyDelayUs(0); }
-  ScopedScanKeyDelay(const ScopedScanKeyDelay&) = delete;
-  ScopedScanKeyDelay& operator=(const ScopedScanKeyDelay&) = delete;
-};
-
 TEST(ScanCancelPoll, EveryKCancelCheckEveryEntriesOrEveryEntryWithTheDelay) {
   std::atomic<bool> cancel{true};
   EXPECT_TRUE(ScanCancelPoll(0, &cancel));
   EXPECT_FALSE(ScanCancelPoll(1, &cancel));
   EXPECT_TRUE(ScanCancelPoll(kCancelCheckEvery, &cancel));
   EXPECT_FALSE(ScanCancelPoll(0, nullptr));
-  const ScopedScanKeyDelay delay(2000);
+  const test::ScopedScanKeyDelay delay(2000);
   const auto t0 = std::chrono::steady_clock::now();
   EXPECT_TRUE(ScanCancelPoll(1, &cancel));
   EXPECT_GE(std::chrono::steady_clock::now() - t0, std::chrono::microseconds(2000));
@@ -393,7 +385,7 @@ TEST_F(ScanCmds, KeysQueuedAtShutdownIsShuttingDown) {
 
 TEST_F(ScanCmds, KeysRunningAtShutdownIsShuttingDown) {
   FillKeys(100);
-  const ScopedScanKeyDelay delay(100'000);  // 0.1 s per key: the scan runs for 10 s unless cancelled
+  const test::ScopedScanKeyDelay delay(100'000);  // 0.1 s per key: the scan runs for 10 s unless cancelled
   EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (h.services.scans().running() == 0 && std::chrono::steady_clock::now() < deadline) {

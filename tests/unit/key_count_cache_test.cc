@@ -71,6 +71,7 @@ struct KeyCountCacheTest : ::testing::Test {
     o.after_chunk = [this] {
       if (after_chunk) after_chunk();
     };
+    o.steady_ms = [this] { return steady.load(); };
     return o;
   }
   void Make(size_t chunk = KeyCountCache::kChunkEntries) {
@@ -106,6 +107,7 @@ struct KeyCountCacheTest : ::testing::Test {
 
   CommandHarness h;
   std::atomic<bool> replica{false};
+  std::atomic<int64_t> steady{0};     // the cache's monotonic clock
   std::function<void()> after_chunk;  // set before the recount starts
   std::unique_ptr<KeyCountCache> cache;
   Latch flags_set;  // CancelAllAndWait set every job's cancel flag
@@ -221,6 +223,79 @@ TEST_F(KeyCountCacheTest, WhenFreshRequireNewWaitsForLaterRecount) {
   ASSERT_TRUE(r.status.ok()) << r.status.ToString();
   EXPECT_EQ(r.counts[1], 1u);  // from a recount that started after the call
   EXPECT_EQ(r.counts[5], 2u);
+}
+
+// WhenExact (plain DBSIZE) helpers: the future of one waiter.
+std::future<Fresh> WhenExactFuture(KeyCountCache& cache, bool bounded) {
+  auto done = std::make_shared<std::promise<Fresh>>();
+  std::future<Fresh> f = done->get_future();
+  cache.WhenExact(bounded, [done](Status st, const Counts& c) { done->set_value({std::move(st), c}); });
+  return f;
+}
+
+// Re-review #2: the last recount was cheap, then the keyspace grew. A bounded waiter gets the stored counts
+// once exact_under_ms passed (checked between chunks); an unbounded one and a FRESH one get the new count.
+TEST_F(KeyCountCacheTest, WhenExactBoundedGivesTheStoredCountsAfterTheDeadline) {
+  Set(0, "a");
+  Make(/*chunk=*/1);
+  auto first = WhenFresh(false);
+  ASSERT_TRUE(Wait(first).status.ok());  // a quick recount: 0 ms
+  for (const char* k : {"b", "c", "d", "e"}) Set(0, k);
+  after_chunk = [this] { steady += 60; };  // each chunk now takes 60 ms
+  std::atomic<int64_t> served_at{-1};
+  auto served = std::make_shared<std::promise<Fresh>>();
+  auto bounded = served->get_future();
+  cache->WhenExact(/*bounded=*/true, [served, &served_at, this](Status st, const Counts& c) {
+    served_at = steady.load();
+    served->set_value({std::move(st), c});
+  });
+  auto exact = WhenExactFuture(*cache, /*bounded=*/false);
+  auto fresh = WhenFresh(true);
+  const Fresh b = Wait(bounded);
+  ASSERT_TRUE(b.status.ok()) << b.status.ToString();
+  EXPECT_EQ(b.counts[0], 1u);  // the published count, not a partial one
+  EXPECT_GE(served_at.load(), 100);
+  EXPECT_LE(served_at.load(), 160);  // at the first chunk boundary past 100 ms
+  const Fresh e = Wait(exact);
+  ASSERT_TRUE(e.status.ok()) << e.status.ToString();
+  EXPECT_EQ(e.counts[0], 5u);
+  EXPECT_EQ(Wait(fresh).counts[0], 5u);
+}
+
+TEST_F(KeyCountCacheTest, WhenExactWithoutWritesIsImmediate) {
+  Set(0, "a");
+  Make();
+  auto first = WhenFresh(false);
+  ASSERT_TRUE(Wait(first).status.ok());
+  auto f = WhenExactFuture(*cache, /*bounded=*/true);
+  ASSERT_EQ(f.wait_for(0ms), std::future_status::ready);
+  EXPECT_EQ(f.get().counts[0], 1u);
+  EXPECT_EQ(cache->started(), 1u);
+}
+
+// Re-review minor #7: before the first count is published, a waiter whose write came after the running
+// recount was claimed waits for a later recount, which sees the write.
+TEST_F(KeyCountCacheTest, WhenExactBeforeTheFirstCountNeedsARecountThatSawTheWrites) {
+  Set(0, "b");
+  Set(0, "c");
+  Latch paused;
+  Latch release;
+  std::atomic<int> chunks{0};
+  after_chunk = [&] {
+    if (++chunks != 1) return;
+    paused.Open();
+    release.WaitFor(10s);
+  };
+  Make(/*chunk=*/1);
+  cache->StartRecount();
+  ASSERT_TRUE(paused.WaitFor(10s));  // the first recount is past "b"
+  Set(0, "a");                       // before "b": that recount never sees it
+  auto f = WhenExactFuture(*cache, /*bounded=*/true);
+  release.Open();
+  const Fresh r = Wait(f);
+  ASSERT_TRUE(r.status.ok()) << r.status.ToString();
+  EXPECT_EQ(r.counts[0], 3u);
+  EXPECT_EQ(cache->started(), 2u);
 }
 
 TEST_F(KeyCountCacheTest, ReplicaCountsStoredKeys) {
@@ -362,7 +437,7 @@ TEST_F(KeyCountCacheTest, ListenerReportsCommittedFlushes) {
 TEST_F(KeyCountCacheTest, ExactIsCheapAfterWritesWhenTheLastRecountWasQuick) {
   Set(0, "a");
   Set(0, "b");
-  after_chunk = [this] { h.clock().Advance(150); };  // two chunks: the recount takes 150 ms
+  after_chunk = [this] { steady += 150; };  // two chunks: the recount takes 150 ms
   Make(/*chunk=*/1);
   EXPECT_FALSE(cache->ExactIsCheap());  // no counts yet: DBSIZE parks for the first anyway
   auto slow = WhenFresh(false);

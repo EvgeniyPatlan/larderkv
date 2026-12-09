@@ -22,6 +22,7 @@
 #include "support/fake_link.h"
 #include "support/fake_server_services.h"
 #include "types/object_store.h"
+#include "types/scan.h"
 
 namespace larderkv::test {
 
@@ -181,6 +182,14 @@ struct CommandHarness {
 
 // Keeps a scan pool's thread busy until Release (or destruction), so a job submitted meanwhile stays queued.
 // The harness pool has one thread.
+// The hidden scan-key-delay-us knob for one test (it is process-wide).
+struct ScopedScanKeyDelay {
+  explicit ScopedScanKeyDelay(int us) { SetScanKeyDelayUs(us); }
+  ~ScopedScanKeyDelay() { SetScanKeyDelayUs(0); }
+  ScopedScanKeyDelay(const ScopedScanKeyDelay&) = delete;
+  ScopedScanKeyDelay& operator=(const ScopedScanKeyDelay&) = delete;
+};
+
 class ScanPoolHold {
  public:
   explicit ScanPoolHold(ScanExecutor& pool) {

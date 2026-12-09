@@ -2,7 +2,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <exception>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -43,6 +45,13 @@ uint64_t KeyCountCache::started() const {
   return last_id_;
 }
 
+int64_t KeyCountCache::SteadyMs() const {
+  if (options_.steady_ms) return options_.steady_ms();
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 KeyCountCache::Run KeyCountCache::ClaimLocked() {
   running_ = true;
   rerun_ = false;
@@ -52,7 +61,9 @@ KeyCountCache::Run KeyCountCache::ClaimLocked() {
   run.gens = gens_;
   run.replica = options_.is_replica();
   run.started_ms = clock_.NowMs();
+  run.started_steady_ms = SteadyMs();
   run.seq = options_.seq();
+  running_seq_ = run.seq;
   return run;
 }
 
@@ -86,6 +97,58 @@ bool KeyCountCache::ExactIsCheap() const {
   return under > 0 && published_took_ms_ <= under;
 }
 
+void KeyCountCache::WhenExact(bool bounded, FreshFn cb) {
+  FreshFn now_cb;
+  Counts now{};
+  Run run;
+  {
+    const std::lock_guard lock(mu_);
+    const uint64_t seq = options_.seq();
+    if (has_counts_ && seq == published_seq_) {
+      now_cb = std::move(cb);
+      now = counts_;
+    } else {
+      Waiter w;
+      w.min_id = running_ && running_seq_ == seq ? last_id_ : last_id_ + 1;  // a run that saw every write
+      w.cb = std::move(cb);
+      if (bounded && has_counts_) w.deadline = SteadyMs() + exact_under_ms_.load(std::memory_order_relaxed);
+      waiters_.push_back(std::move(w));
+      if (running_) return;  // the next run starts when this one ends (Finish), if it is owed
+      run = ClaimLocked();
+    }
+  }
+  if (now_cb) return now_cb(Status::Ok(), now);
+  Submit(run);
+}
+
+void KeyCountCache::ServeOverdue() {
+  std::vector<FreshFn> overdue;
+  Counts now{};
+  {
+    const std::lock_guard lock(mu_);
+    if (!has_counts_) return;
+    const int64_t t = SteadyMs();
+    for (auto it = waiters_.begin(); it != waiters_.end();) {
+      if (t < it->deadline.value_or(std::numeric_limits<int64_t>::max())) {  // none: unbounded
+        ++it;
+        continue;
+      }
+      overdue.push_back(std::move(it->cb));
+      it = waiters_.erase(it);
+    }
+    now = counts_;
+  }
+  for (FreshFn& cb : overdue) {
+    try {
+      cb(Status::Ok(), now);
+    } catch (const std::exception& e) {
+      spdlog::error("serving a key count waiter failed: {}", e.what());
+    } catch (...) {
+      spdlog::error("serving a key count waiter failed with an unknown exception");
+    }
+  }
+}
+
 void KeyCountCache::WhenFresh(bool require_new, FreshFn cb) {
   FreshFn now_cb;
   Counts now{};
@@ -96,7 +159,7 @@ void KeyCountCache::WhenFresh(bool require_new, FreshFn cb) {
       now_cb = std::move(cb);
       now = counts_;
     } else {
-      waiters_.push_back({require_new ? last_id_ + 1 : 0, std::move(cb)});
+      waiters_.push_back({require_new ? last_id_ + 1 : 0, std::move(cb), std::nullopt});
       if (running_) return;  // the next run starts when this one ends (Finish)
       run = ClaimLocked();
     }
@@ -166,10 +229,11 @@ void KeyCountCache::Submit(const Run& run) {
 
 // R12: on a pool thread; each chunk over a fresh view opened with the job's cancel flag, and nothing else
 // that takes the gate.
-Status KeyCountCache::Count(const Run& run, const std::atomic<bool>& cancel, Counts* counts) const {
+Status KeyCountCache::Count(const Run& run, const std::atomic<bool>& cancel, Counts* counts) {
   std::string after;
   for (bool first = true;; first = false) {
     if (!first && options_.after_chunk) options_.after_chunk();
+    ServeOverdue();
     Result<ScanView> scan = engine_.OpenScanView(/*allow_while_loading=*/false, &cancel);
     if (!scan.ok()) return scan.status();
     CountChunk chunk;
@@ -211,7 +275,7 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
       stale_ = overlapped;
       published_started_ms_ = run.started_ms;
       published_seq_ = run.seq;
-      published_took_ms_ = clock_.NowMs() - run.started_ms;
+      published_took_ms_ = SteadyMs() - run.started_steady_ms;
       published = counts_;
     } else if (!IsScanCancelled(status) && status.code() != StatusCode::kUserError) {
       spdlog::warn("key recount failed: {}", status.ToString());  // a load or a full pool is no failure

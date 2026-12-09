@@ -12,6 +12,7 @@
 #include "support/command_harness.h"
 #include "types/errors.h"
 #include "types/format_version.h"
+#include "types/scan.h"
 
 namespace larderkv {
 namespace {
@@ -173,6 +174,30 @@ TEST_F(KeyspaceCmds, DbSizeWithoutWritesAnswersAtOnce) {
   EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(1));
   EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(1));
   EXPECT_EQ(h.services.key_counts().started(), started);
+}
+
+// Re-review #2: the last recount was cheap, then the keyspace grew (here: scans slowed by the hidden knob).
+// Plain DBSIZE waits at most dbsize-exact-under-ms (plus one chunk) and then answers the stored count; FRESH
+// still waits for the new one.
+TEST_F(KeyspaceCmds, DbSizeWaitsAtMostTheExactThreshold) {
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));  // a recount of nothing: 0 ms
+  for (int i = 0; i < 1000; ++i) ASSERT_EQ(h.Run({"SET", "k" + std::to_string(i), "v"}), kOk);
+  const test::ScopedScanKeyDelay delay(2000);  // 0.5 s per 256-key chunk, 2 s per recount
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), "");       // parked: the last recount was cheap
+  h.services.steady_ms_ += 101;                // past the threshold, as the first chunk runs
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Int(0)});  // the stored count
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), Int(1000));
+}
+
+// dbsize-max-age-ms 0 is never bounded: plain DBSIZE waits for the exact count, however long it takes.
+TEST_F(KeyspaceCmds, DbSizeMaxAgeZeroWaitsPastTheThreshold) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-max-age-ms", "0", true).ok());
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  for (int i = 0; i < 600; ++i) ASSERT_EQ(h.Run({"SET", "k" + std::to_string(i), "v"}), kOk);
+  const test::ScopedScanKeyDelay delay(1000);
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), "");
+  h.services.steady_ms_ += 10'000;
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Int(600)});
 }
 
 // A plain DBSIZE that would wait for an exact count, with the scan pool's queue full, answers the stored

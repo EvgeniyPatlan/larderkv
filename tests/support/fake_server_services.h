@@ -165,6 +165,8 @@ class FakeServerServices final : public ServerServices {
     o.is_replica = [this] { return replication().IsReplica(); };
     o.max_age_ms = config_.Snapshot().dbsize_max_age_ms;
     o.exact_under_ms = config_.Snapshot().dbsize_exact_under_ms;
+    o.chunk_entries = kCountChunkEntries;
+    o.steady_ms = [this] { return steady_ms_.load(); };
     return o;
   }
 
@@ -185,6 +187,10 @@ class FakeServerServices final : public ServerServices {
   FaultyStorage storage_;
   LockManager locks_;
   FakeClock clock_;
+  // KeyCountCache's monotonic clock: recounts take 0 ms unless a test advances it.
+  std::atomic<int64_t> steady_ms_{0};
+  // Small recount chunks, so a test can see the cache act between them.
+  static constexpr size_t kCountChunkEntries = 256;
   BlockingRegistry blocking_;           // before engine_
   WatchRegistry watches_;               // before engine_
   ReplLog repl_log_{storage_, clock_};  // after storage_ and clock_
