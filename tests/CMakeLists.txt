@@ -168,16 +168,25 @@ if(INTEGRATION_SOURCES AND TARGET larderkv-server)
       KeysOffloadIT.ExecDuringKeysDoesNotFreeze
       KeysOffloadIT.FlushAllDuringKeysDoesNotFreeze
       KeysOffloadIT.DbSizeAnswersFastDuringRecount
-      KeysOffloadIT.DbSizeDoesNotBlockSameWorker)
+      KeysOffloadIT.DbSizeDoesNotBlockSameWorker
+      KeyspaceCancelIT.FullSyncCancelsRunningKeys
+      KeyspaceCancelIT.DisconnectCancelsKeysScan)
+  # KeyspaceCancelIT.* (issue #2) load 2M-4M keys; the SIGTERM one writes 4 GB and took 103 s unsanitized
+  set(VERY_SLOW_INTEGRATION_TESTS KeyspaceCancelIT.SigtermDuringRecountExitsFast)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)
-  set(slow_timeout 60)
+  list(JOIN VERY_SLOW_INTEGRATION_TESTS ":" very_slow_filter)
+  set(slow_timeout 120)
+  set(very_slow_timeout 600)
   if(LARDERKV_SANITIZE)
     set(slow_timeout 300)
+    set(very_slow_timeout 1500)
   endif()
-  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "-${slow_filter}"
+  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "-${slow_filter}:${very_slow_filter}"
                        PROPERTIES TIMEOUT 60)
   gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "${slow_filter}"
                        PROPERTIES TIMEOUT ${slow_timeout})
+  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "${very_slow_filter}"
+                       PROPERTIES TIMEOUT ${very_slow_timeout})
 endif()
 
 if(LARDERKV_FUZZ)
