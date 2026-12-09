@@ -39,8 +39,16 @@ Status ScanKeys(ReadView& view, uint8_t db, const ScanPosition& position, size_t
                 const ScanFilter& filter, int64_t now_ms, ScanPage* out);
 // Entries between polls of a cancel flag by the whole-keyspace loops (issue #2).
 inline constexpr size_t kCancelCheckEvery = 1024;
-// Live keys of db matching pattern. A set `cancel` is polled every kCancelCheckEvery entries (and before the
-// first); once set the loop stops with ScanCancelledStatus().
+// Hidden test knob scan-key-delay-us (issue #2): with us > 0 every whole-keyspace loop (MatchingKeys,
+// CountKeys, CountKeysChunk, the digest walk) sleeps `us` before each entry and polls its cancel flag after
+// it, so a few thousand keys make a scan that lasts seconds. Process-wide: App sets it once at startup, when
+// configured.
+void SetScanKeyDelayUs(int us);
+// A whole-keyspace loop's step before entry n: true once `cancel` (may be null) is set. Polls before every
+// kCancelCheckEvery-th entry, the first included, or before every entry while the delay is on.
+bool ScanCancelPoll(size_t n, const std::atomic<bool>* cancel);
+// Live keys of db matching pattern. A set `cancel` is polled as ScanCancelPoll says; once set the loop stops
+// with ScanCancelledStatus().
 Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_t now_ms,
                     std::vector<std::string>* out, const std::atomic<bool>* cancel = nullptr);
 // Slotless RANDOMKEY: live keys examined per call (kvrocks redis_db.h RANDOM_KEY_SCAN_LIMIT).

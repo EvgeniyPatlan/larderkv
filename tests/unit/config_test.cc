@@ -92,6 +92,19 @@ TEST(Config, ScanPoolOptions) {  // issue #2: startup only
   EXPECT_FALSE(c.Set("scan-queue-max", "4", /*at_runtime=*/true).ok());
 }
 
+// Issue #2's hidden test knob: startup only, never listed by a pattern.
+TEST(Config, ScanKeyDelayUsIsAHiddenStartupKnob) {
+  EXPECT_EQ(Config().Snapshot().scan_key_delay_us, 0);
+  Config c;
+  ASSERT_TRUE(c.Set("scan-key-delay-us", "2500", /*at_runtime=*/false).ok());
+  EXPECT_EQ(c.Snapshot().scan_key_delay_us, 2500);
+  EXPECT_EQ(c.Get("scan-key-delay-us"), (Config::Pairs{{"scan-key-delay-us", "2500"}}));
+  for (const auto& [name, value] : c.Get("*")) EXPECT_NE(name, "scan-key-delay-us");
+  EXPECT_FALSE(c.Set("scan-key-delay-us", "1", /*at_runtime=*/true).ok());
+  for (const char* bad : {"-1", "1000001", "x"})
+    EXPECT_FALSE(c.Set("scan-key-delay-us", bad, false).ok()) << bad;
+}
+
 TEST(Config, DbSizeMaxAgeMs) {  // issue #2: runtime
   EXPECT_EQ(Config().Snapshot().dbsize_max_age_ms, 60000);
   Config c;

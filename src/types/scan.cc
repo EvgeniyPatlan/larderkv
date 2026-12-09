@@ -1,5 +1,9 @@
 #include "types/scan.h"
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include "common/crc16.h"
 #include "common/glob.h"
 #include "common/string_util.h"
@@ -129,6 +133,21 @@ Status ScanKeys(ReadView& view, uint8_t db, const ScanPosition& position, size_t
   return Status::Ok();
 }
 
+namespace {
+std::atomic<int> scan_key_delay_us{0};
+}  // namespace
+
+void SetScanKeyDelayUs(int us) { scan_key_delay_us.store(us, std::memory_order_relaxed); }
+
+bool ScanCancelPoll(size_t n, const std::atomic<bool>* cancel) {
+  if (const int us = scan_key_delay_us.load(std::memory_order_relaxed); us > 0) {
+    std::this_thread::sleep_for(std::chrono::microseconds(us));
+  } else if (n % kCancelCheckEvery != 0) {
+    return false;
+  }
+  return cancel != nullptr && cancel->load(std::memory_order_acquire);
+}
+
 Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_t now_ms,
                     std::vector<std::string>* out, const std::atomic<bool>* cancel) {
   out->clear();
@@ -138,8 +157,7 @@ Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_
   if (pattern != "*") filter.pattern = pattern;  // Redis 7.2 keysCommand: only "*" means all keys
   Status st = (*it)->SeekToFirst();
   for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
-    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
-      return ScanCancelledStatus();
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     std::string key;
     ValueType type{};
     bool live = false;

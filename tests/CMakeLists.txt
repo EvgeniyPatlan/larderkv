@@ -157,36 +157,21 @@ if(INTEGRATION_SOURCES AND TARGET larderkv-server)
   # In CI run 39108774940 the first two timed out at 60 s under ASan and TSan, the third under ASan (34 s
   # under TSan), and the last passed both with 2 s to spare.
   # CompactionIT.FlushedDbStaysEmptyThroughSplitMerges was added later and not measured this way.
-  # KeysOffloadIT.* (issue #2) load 2M keys, about 14 s of each test's 20 s unsanitized.
   set(SLOW_INTEGRATION_TESTS
       CollectionConcurrencyIT.ConcurrentCreatesCrossALeaseBoundary
       CompactionIT.FlushDbPhysicallyReclaimsThatDbsKeys
       CompactionIT.FlushedDbStaysEmptyThroughSplitMerges
       ScriptingIT.KillDuringEvalIsAllOrNothing
-      ListZsetIT.LargeListAcrossManyFlushes
-      KeysOffloadIT.KeysDoesNotBlockSameWorker
-      KeysOffloadIT.ExecDuringKeysDoesNotFreeze
-      KeysOffloadIT.FlushAllDuringKeysDoesNotFreeze
-      KeysOffloadIT.DbSizeAnswersFastDuringRecount
-      KeysOffloadIT.DbSizeDoesNotBlockSameWorker
-      KeyspaceCancelIT.FullSyncCancelsRunningKeys
-      KeyspaceCancelIT.DisconnectCancelsKeysScan)
-  # KeyspaceCancelIT.* (issue #2) load 2M-4M keys; the SIGTERM one writes 4 GB and took 103 s unsanitized
-  set(VERY_SLOW_INTEGRATION_TESTS KeyspaceCancelIT.SigtermDuringRecountExitsFast)
+      ListZsetIT.LargeListAcrossManyFlushes)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)
-  list(JOIN VERY_SLOW_INTEGRATION_TESTS ":" very_slow_filter)
-  set(slow_timeout 120)
-  set(very_slow_timeout 600)
+  set(slow_timeout 60)
   if(LARDERKV_SANITIZE)
     set(slow_timeout 300)
-    set(very_slow_timeout 1500)
   endif()
-  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "-${slow_filter}:${very_slow_filter}"
+  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "-${slow_filter}"
                        PROPERTIES TIMEOUT 60)
   gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "${slow_filter}"
                        PROPERTIES TIMEOUT ${slow_timeout})
-  gtest_discover_tests(integration_tests DISCOVERY_MODE PRE_TEST TEST_FILTER "${very_slow_filter}"
-                       PROPERTIES TIMEOUT ${very_slow_timeout})
 endif()
 
 if(LARDERKV_FUZZ)

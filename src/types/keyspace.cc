@@ -63,7 +63,8 @@ Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms) {
   if (!it.ok()) return it.status();
   uint64_t n = 0;
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  for (size_t i = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++i) {
+    ScanCancelPoll(i, nullptr);  // nothing to cancel: only the scan-key-delay-us test knob
     if ((*it)->value_lost()) {
       ++n;
       continue;
@@ -86,8 +87,7 @@ Status CountKeysChunk(ReadView& view, std::string_view after, size_t max_entries
   Status st = after.empty() ? (*it)->SeekToFirst() : (*it)->Seek(std::string(after) + '\0');
   size_t n = 0;
   for (; st.ok() && (*it)->Valid() && n < max_entries; st = (*it)->Next(), ++n) {
-    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
-      return ScanCancelledStatus();
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     out->last_key = std::string((*it)->key());
     bool live = true;
     if (!(*it)->value_lost()) {

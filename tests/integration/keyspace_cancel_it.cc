@@ -12,11 +12,21 @@
 #include "support/test_server.h"
 
 // Issue #2: a replica's full sync, a client's disconnect and SIGTERM each cancel the scans running on the
-// scan pool. Each test loads its own big keyspace, so they are in the slow list.
+// scan pool. A few thousand keys and the hidden scan-key-delay-us knob make each scan last 10-20 s, far past
+// each test's bound, so a scan that is not cancelled fails the test.
 namespace larderkv::test {
 namespace {
 
 using namespace std::chrono_literals;
+
+constexpr int kKeys = 5000;
+
+// A server whose scans sleep `delay_us` per key.
+TestServer::Options SlowScans(int delay_us) {
+  TestServer::Options o;
+  o.extra_args = {"--scan-key-delay-us", std::to_string(delay_us)};
+  return o;
+}
 
 // `count` keys "key:<i>" of `value_size` bytes, as pipelined MSETs of 100 keys, 8 in flight.
 bool LoadKeys(RespClient& c, int count, size_t value_size) {
@@ -47,12 +57,12 @@ int64_t ScanJobsRunning(RespClient& c) { return InfoField(c, "stats", "scan_jobs
 
 TEST(KeyspaceCancelIT, FullSyncCancelsRunningKeys) {
   TestServer master(LARDERKV_SERVER_BIN);
-  TestServer replica(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN, SlowScans(2000));  // KEYS: 10 s; the load's recount: 2 s
   auto m = master.Connect();
   ASSERT_TRUE(FillKeys(*m, 1000));
   auto r = RespClient::Connect(replica.port(), 60s);
   ASSERT_NE(r, nullptr);
-  ASSERT_TRUE(LoadKeys(*r, 2'000'000, 1));  // its own history: the master's PSYNC is answered +FULLRESYNC
+  ASSERT_TRUE(LoadKeys(*r, kKeys, 1));  // its own history: the master's PSYNC is answered +FULLRESYNC
   auto keys = RespClient::Connect(replica.port(), 60s);
   ASSERT_TRUE(keys->Send({"KEYS", "nomatch*"}));
   ASSERT_TRUE(WaitFor([&] { return ScanJobsRunning(*r) == 1; }, 10s));
@@ -68,10 +78,10 @@ TEST(KeyspaceCancelIT, FullSyncCancelsRunningKeys) {
 }
 
 TEST(KeyspaceCancelIT, DisconnectCancelsKeysScan) {
-  TestServer server(LARDERKV_SERVER_BIN);
+  TestServer server(LARDERKV_SERVER_BIN, SlowScans(2000));  // KEYS: 10 s
   auto c = RespClient::Connect(server.port(), 60s);
   ASSERT_NE(c, nullptr);
-  ASSERT_TRUE(LoadKeys(*c, 4'000'000, 1));
+  ASSERT_TRUE(LoadKeys(*c, kKeys, 1));
   {
     auto keys = RespClient::Connect(server.port(), 60s);
     ASSERT_TRUE(keys->Send({"KEYS", "nomatch*"}));
@@ -81,10 +91,10 @@ TEST(KeyspaceCancelIT, DisconnectCancelsKeysScan) {
 }
 
 TEST(KeyspaceCancelIT, SigtermDuringRecountExitsFast) {
-  TestServer server(LARDERKV_SERVER_BIN);
-  auto c = RespClient::Connect(server.port(), 120s);
+  TestServer server(LARDERKV_SERVER_BIN, SlowScans(4000));  // the recount: 20 s
+  auto c = RespClient::Connect(server.port(), 60s);
   ASSERT_NE(c, nullptr);
-  ASSERT_TRUE(LoadKeys(*c, 4'000'000, 1024));  // 4 GB
+  ASSERT_TRUE(LoadKeys(*c, kKeys, 1));
   ASSERT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
   ASSERT_TRUE(WaitFor([&] { return ScanJobsRunning(*c) == 1; }, 10s)) << "the recount ended already";
   const auto t0 = std::chrono::steady_clock::now();

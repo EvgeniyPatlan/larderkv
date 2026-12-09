@@ -48,14 +48,17 @@ TEST(KeyspaceIT, FlushAllAndDbSize) {
 
 // Issue #2: KEYS and DBSIZE's recount run on the scan pool and hold the engine gate only to open their views,
 // so neither the other clients of the worker nor an exclusive EXEC / FLUSHALL (and the clients queued behind
-// that) wait for the scan. One server per test process, with 2M keys: KEYS nomatch* then takes seconds on a
-// debug build. One worker: every client shares the scanning connection's.
+// that) wait for the scan. One server per test process, with 5000 keys and the hidden scan-key-delay-us knob
+// at 1 ms: a scan then takes about 5 s, which is how long a client would stall behind it if it blocked. The
+// bounds below are 1 s, loose enough for a sanitized build on a slow runner. One worker: every client shares
+// the scanning connection's.
 class KeysOffloadIT : public ::testing::Test {
  protected:
-  static constexpr int kKeys = 2'000'000;
+  static constexpr int kKeys = 5000;
 
   static void SetUpTestSuite() {
-    server_ = new TestServer(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1"}});
+    server_ = new TestServer(LARDERKV_SERVER_BIN,
+                             {.extra_args = {"--workers", "1", "--scan-key-delay-us", "1000"}});
   }
   static void TearDownTestSuite() {
     delete server_;
@@ -101,6 +104,10 @@ class KeysOffloadIT : public ::testing::Test {
   static TestServer* server_;
 };
 TestServer* KeysOffloadIT::server_ = nullptr;
+
+// The longest a reply may take while a scan runs: a scan that blocked the worker or the gate would stall it
+// for the scan's whole ~5 s.
+constexpr int64_t kStallMs = 1000;
 
 int64_t MsSince(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -200,10 +207,10 @@ TEST_F(KeysOffloadIT, KeysDoesNotBlockSameWorker) {
   KeysCall keys;
   keys.Start();
   const int64_t keys_ms = keys.Finish();
-  EXPECT_LT(probes.Stop(), 200) << "KEYS took " << keys_ms << " ms";
+  EXPECT_LT(probes.Stop(), kStallMs) << "KEYS took " << keys_ms << " ms";
 }
 
-// A recount of 2M keys takes seconds; DBSIZE meanwhile answers from the previous count.
+// A recount takes seconds; DBSIZE meanwhile answers from the previous count.
 TEST_F(KeysOffloadIT, DbSizeAnswersFastDuringRecount) {
   auto c = Client();
   ASSERT_NE(c, nullptr);
@@ -214,7 +221,7 @@ TEST_F(KeysOffloadIT, DbSizeAnswersFastDuringRecount) {
   const RespValue r = c->Command({"DBSIZE"});
   const int64_t ms = MsSince(t0);
   EXPECT_EQ(r.integer, n) << ToDebugString(r);
-  EXPECT_LT(ms, 50);
+  EXPECT_LT(ms, kStallMs);
   EXPECT_NE(c->Command({"INFO", "stats"}).str.find("scan_jobs_running:1\r\n"), std::string::npos)
       << "the recount ended already: the scan is too short to test this";
   EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, n);  // let it end before the next test
@@ -229,7 +236,7 @@ TEST_F(KeysOffloadIT, DbSizeDoesNotBlockSameWorker) {
   const RespValue r = c->Command({"DBSIZE", "FRESH"});
   const int64_t dbsize_ms = MsSince(t0);
   EXPECT_GE(r.integer, kKeys) << ToDebugString(r);
-  EXPECT_LT(probes.Stop(), 200) << "DBSIZE FRESH took " << dbsize_ms << " ms";
+  EXPECT_LT(probes.Stop(), kStallMs) << "DBSIZE FRESH took " << dbsize_ms << " ms";
 }
 
 TEST_F(KeysOffloadIT, ExecDuringKeysDoesNotFreeze) {
@@ -248,8 +255,8 @@ TEST_F(KeysOffloadIT, ExecDuringKeysDoesNotFreeze) {
   EXPECT_EQ(exec.type, RespValue::Type::kArray) << ToDebugString(exec);
   const int64_t keys_ms = keys.Finish();
   EXPECT_GT(keys_ms, exec_at) << "KEYS ended before EXEC: the scan is too short to test this";
-  EXPECT_LT(exec_ms, 500) << "KEYS took " << keys_ms << " ms";
-  EXPECT_LT(probes.Stop(), 500) << "KEYS took " << keys_ms << " ms";
+  EXPECT_LT(exec_ms, kStallMs) << "KEYS took " << keys_ms << " ms";
+  EXPECT_LT(probes.Stop(), kStallMs) << "KEYS took " << keys_ms << " ms";
 }
 
 TEST_F(KeysOffloadIT, FlushAllDuringKeysDoesNotFreeze) {
@@ -266,8 +273,8 @@ TEST_F(KeysOffloadIT, FlushAllDuringKeysDoesNotFreeze) {
   const int64_t flush_ms = MsSince(t0);
   const int64_t keys_ms = keys.Finish();
   EXPECT_GT(keys_ms, flush_at) << "KEYS ended before FLUSHALL: the scan is too short to test this";
-  EXPECT_LT(flush_ms, 500) << "KEYS took " << keys_ms << " ms";
-  EXPECT_LT(probes.Stop(), 500) << "KEYS took " << keys_ms << " ms";
+  EXPECT_LT(flush_ms, kStallMs) << "KEYS took " << keys_ms << " ms";
+  EXPECT_LT(probes.Stop(), kStallMs) << "KEYS took " << keys_ms << " ms";
 }
 
 }  // namespace

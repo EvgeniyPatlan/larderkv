@@ -18,7 +18,8 @@ using Digest20 = std::array<uint8_t, 20>;
 
 // computeDatasetDigest over every stored key of dbs 0..15, logically expired ones included. The empty
 // dataset is all zeros. Pass a snapshot view so the walk is point-in-time.
-// A set `cancel` is polled every kCancelCheckEvery keys; once set the walk stops with ScanCancelledStatus().
+// A set `cancel` is polled as ScanCancelPoll (types/scan.h) says; once set the walk stops with
+// ScanCancelledStatus().
 Result<Digest20> DatasetDigest(ReadView& view, const std::atomic<bool>* cancel = nullptr);
 // xorObjectDigest for one stored key (no key name, no db), expired or not; zeros when the key is missing.
 Result<Digest20> ValueDigest(ReadView& view, uint8_t db, std::string_view key);

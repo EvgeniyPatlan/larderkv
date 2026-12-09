@@ -150,8 +150,7 @@ Status DigestMetas(ReadView& view, uint8_t db, IterOptions range, bool with_ttl,
   bool first = true;
   Status st = (*it)->SeekToFirst();
   for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
-    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
-      return ScanCancelledStatus();
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     encoding::MetaKey mk;
     if (!encoding::DecodeMetaKey((*it)->key(), &mk)) return Status::Corruption("undecodable meta key");
     if (keep && !keep(mk.user_key)) continue;

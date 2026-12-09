@@ -21,6 +21,7 @@
 #include "server/connection_block_handler.h"
 #include "types/errors.h"
 #include "types/format_version.h"
+#include "types/scan.h"
 #include "types/slot_keys.h"
 
 namespace larderkv {
@@ -146,6 +147,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   scans_ = std::make_unique<ScanExecutor>(startup.scan_threads, startup.scan_queue_max,
                                           [this] { engine_->WakeWaiters(); });  // never takes the gate (R6)
   engine_->SetScanBarrier(scans_.get());
+  if (startup.scan_key_delay_us > 0) SetScanKeyDelayUs(startup.scan_key_delay_us);  // hidden test knob
   KeyCountCache::Options count_options;
   count_options.seq = [this] { return repl_log_->last(); };  // every commit, a replica's applied ones too
   count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()

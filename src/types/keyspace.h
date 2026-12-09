@@ -36,7 +36,7 @@ Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms);
 // One chunk of a whole-store recount: walks the meta entries of all dbs strictly after `after` (empty = from
 // the start), at most `max_entries`, adding live keys (stored keys when now_ms == kCountStoredKeys; a lost
 // value counts, as in CountKeys) to counts[db]. last_key resumes the next chunk; done: nothing is left.
-// A set `cancel` is polled every kCancelCheckEvery entries and stops with ScanCancelledStatus().
+// A set `cancel` is polled as ScanCancelPoll (types/scan.h) says and stops with ScanCancelledStatus().
 struct CountChunk {
   std::array<uint64_t, encoding::kNumDatabases> counts{};
   std::string last_key;

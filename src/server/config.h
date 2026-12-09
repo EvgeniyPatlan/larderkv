@@ -105,6 +105,9 @@ struct ConfigValues {
   // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
   // after <ms> from another thread (startup only).
   bool debug_park_command = false;
+  // Hidden test knob (issue #2): microseconds every whole-keyspace scan loop sleeps per entry, so a few
+  // thousand keys make a scan that lasts seconds (startup only; 0 = off).
+  int scan_key_delay_us = 0;
 };
 
 class Config {

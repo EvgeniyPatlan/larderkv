@@ -239,11 +239,12 @@ TEST(ServerIT, OtherClientsOnSameWorkerAnswerWhileParked) {
   ASSERT_NE(parked, nullptr);
   ASSERT_NE(other, nullptr);
   ASSERT_EQ(other->Command({"PING"}).str, "PONG");
-  ASSERT_TRUE(parked->Send({"DEBUG", "PARK", "2000"}));
+  ASSERT_TRUE(parked->Send({"DEBUG", "PARK", "5000"}));
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   const auto start = SteadyClock::now();
   EXPECT_EQ(other->Command({"PING"}).str, "PONG");
-  EXPECT_LT(MsSince(start), 100);
+  // Loose enough for a sanitized build on a slow runner; a worker blocked by the park waits ~4.9 s.
+  EXPECT_LT(MsSince(start), 1000);
   auto r = parked->Read();
   ASSERT_TRUE(r.has_value());
   EXPECT_EQ(r->str, "OK");
