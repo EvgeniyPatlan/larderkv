@@ -74,7 +74,8 @@ TEST(KeyspaceCancelIT, FullSyncCancelsRunningKeys) {
   ASSERT_TRUE(WaitFor([&] { return InfoField(*r, "persistence", "loading") == 0; }, 120s));
   ASSERT_TRUE(WaitFor([&] { return r->Command({"GET", "k999"}).str == "v"; }, 60s));  // the load took
   EXPECT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, m->Command({"DBSIZE", "FRESH"}).integer);
-  EXPECT_EQ(ScanJobsRunning(*r), 0);
+  // The recount that answered DBSIZE FRESH leaves the pool's running set just after its reply goes out.
+  EXPECT_TRUE(WaitFor([&] { return ScanJobsRunning(*r) == 0; }, 2s));
 }
 
 TEST(KeyspaceCancelIT, DisconnectCancelsKeysScan) {
