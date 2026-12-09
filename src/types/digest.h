@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -17,7 +18,8 @@ using Digest20 = std::array<uint8_t, 20>;
 
 // computeDatasetDigest over every stored key of dbs 0..15, logically expired ones included. The empty
 // dataset is all zeros. Pass a snapshot view so the walk is point-in-time.
-Result<Digest20> DatasetDigest(ReadView& view);
+// A set `cancel` is polled every kCancelCheckEvery keys; once set the walk stops with ScanCancelledStatus().
+Result<Digest20> DatasetDigest(ReadView& view, const std::atomic<bool>* cancel = nullptr);
 // xorObjectDigest for one stored key (no key name, no db), expired or not; zeros when the key is missing.
 Result<Digest20> ValueDigest(ReadView& view, uint8_t db, std::string_view key);
 // LarderKV DEBUG DIGEST-SLOTS (M7b D23): DatasetDigest's per-key algorithm over the db-0 keys of slots

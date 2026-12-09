@@ -95,9 +95,9 @@ Status Engine::Snapshot(const ReadFn& fn) {
 Result<ScanView> Engine::OpenScanView(bool allow_while_loading, const std::atomic<bool>* cancel) {
   if (ActiveBatch() != nullptr) return Status::Internal("scan view inside a batch");  // it holds the gate
   const auto cancelled = [cancel] { return cancel != nullptr && cancel->load(std::memory_order_acquire); };
-  if (cancelled()) return Status::Internal("scan cancelled");
+  if (cancelled()) return ScanCancelledStatus();
   [[maybe_unused]] const ReentryCheck reentry;
-  if (!AcquireSharedUnless(cancel)) return cancelled() ? Status::Internal("scan cancelled") : BusyStatus();
+  if (!AcquireSharedUnless(cancel)) return cancelled() ? ScanCancelledStatus() : BusyStatus();
   std::shared_lock gate(gate_, std::adopt_lock);
   if (LoadingRefuses(/*read=*/true) && !allow_while_loading)
     return Status::UserError(std::string(kErrLoading));

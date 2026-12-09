@@ -2,8 +2,10 @@
 
 #include "encoding/key_codec.h"
 #include "encoding/meta_codec.h"
+#include "exec/scan_barrier.h"
 #include "types/errors.h"
 #include "types/object_store.h"
+#include "types/scan.h"
 
 namespace larderkv {
 
@@ -72,6 +74,32 @@ Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms) {
   }
   if (!st.ok()) return st;
   return n;
+}
+
+Status CountKeysChunk(ReadView& view, std::string_view after, size_t max_entries, int64_t now_ms,
+                      const std::atomic<bool>* cancel, CountChunk* out) {
+  *out = CountChunk{};
+  IterOptions range{encoding::DbPrefix(0), encoding::DbPrefix(encoding::kNumDatabases)};
+  range.tolerate_lost_values = true;
+  auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
+  if (!it.ok()) return it.status();
+  Status st = after.empty() ? (*it)->SeekToFirst() : (*it)->Seek(std::string(after) + '\0');
+  size_t n = 0;
+  for (; st.ok() && (*it)->Valid() && n < max_entries; st = (*it)->Next(), ++n) {
+    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
+      return ScanCancelledStatus();
+    out->last_key = std::string((*it)->key());
+    bool live = true;
+    if (!(*it)->value_lost()) {
+      auto meta = encoding::DecodeMetadata((*it)->value());
+      if (!meta.ok()) return meta.status();
+      live = !meta->meta.IsExpired(now_ms);
+    }
+    if (live) ++out->counts[encoding::MetaKeyDb(out->last_key)];
+  }
+  if (!st.ok()) return st;
+  out->done = !(*it)->Valid();
+  return Status::Ok();
 }
 
 namespace {

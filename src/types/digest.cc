@@ -13,8 +13,10 @@
 #include "encoding/key_codec.h"
 #include "encoding/key_layout.h"
 #include "encoding/meta_codec.h"
+#include "exec/scan_barrier.h"
 #include "types/collection.h"
 #include "types/list_type.h"
+#include "types/scan.h"
 #include "types/slot_keys.h"
 #include "types/zset_type.h"
 
@@ -141,12 +143,15 @@ Status XorObjectDigest(ReadView& view, uint8_t db, uint16_t slot, std::string_vi
 // Adds every stored key of db in `range` (and, with `keep`, only the keys it keeps) to final; the db id is
 // mixed in before its first key, and not at all for an empty walk. with_ttl: M7b D23.
 Status DigestMetas(ReadView& view, uint8_t db, IterOptions range, bool with_ttl, Digest20& final_digest,
-                   const std::function<bool(std::string_view)>& keep = nullptr) {
+                   const std::function<bool(std::string_view)>& keep = nullptr,
+                   const std::atomic<bool>* cancel = nullptr) {
   auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
   if (!it.ok()) return it.status();
   bool first = true;
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
+    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
+      return ScanCancelledStatus();
     encoding::MetaKey mk;
     if (!encoding::DecodeMetaKey((*it)->key(), &mk)) return Status::Corruption("undecodable meta key");
     if (keep && !keep(mk.user_key)) continue;
@@ -169,17 +174,17 @@ Status DigestMetas(ReadView& view, uint8_t db, IterOptions range, bool with_ttl,
   return st;
 }
 
-Status DigestDb(ReadView& view, uint8_t db, Digest20& final_digest) {
+Status DigestDb(ReadView& view, uint8_t db, Digest20& final_digest, const std::atomic<bool>* cancel) {
   return DigestMetas(view, db, {encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))},
-                     /*with_ttl=*/false, final_digest);
+                     /*with_ttl=*/false, final_digest, nullptr, cancel);
 }
 
 }  // namespace
 
-Result<Digest20> DatasetDigest(ReadView& view) {
+Result<Digest20> DatasetDigest(ReadView& view, const std::atomic<bool>* cancel) {
   Digest20 final_digest{};
   for (uint8_t db = 0; db < encoding::kNumDatabases; ++db) {
-    if (Status st = DigestDb(view, db, final_digest); !st.ok()) return st;
+    if (Status st = DigestDb(view, db, final_digest, cancel); !st.ok()) return st;
   }
   return final_digest;
 }

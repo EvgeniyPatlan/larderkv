@@ -1,6 +1,19 @@
 #pragma once
 
+#include <string>
+#include <string_view>
+
+#include "common/status.h"
+
 namespace larderkv {
+
+// The status a cancelled scan (a view open, or a loop over one) answers; the executor tells it from a
+// failure.
+inline constexpr std::string_view kScanCancelled = "scan cancelled";
+inline Status ScanCancelledStatus() { return Status::Internal(std::string(kScanCancelled)); }
+inline bool IsScanCancelled(const Status& st) {
+  return st.code() == StatusCode::kInternal && st.message() == kScanCancelled;
+}
 
 // What a full-sync load calls, under the exclusive gate and before it wipes the keyspace or switches the
 // key layout, to stop the whole-keyspace scans that read views opened outside the gate (issue #2, spec

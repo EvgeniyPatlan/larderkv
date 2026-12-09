@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -36,8 +37,12 @@ std::optional<encoding::ValueType> TypeFromName(std::string_view name);
 // walked entries are neither counted nor returned.
 Status ScanKeys(ReadView& view, uint8_t db, const ScanPosition& position, size_t count,
                 const ScanFilter& filter, int64_t now_ms, ScanPage* out);
+// Entries between polls of a cancel flag by the whole-keyspace loops (issue #2).
+inline constexpr size_t kCancelCheckEvery = 1024;
+// Live keys of db matching pattern. A set `cancel` is polled every kCancelCheckEvery entries (and before the
+// first); once set the loop stops with ScanCancelledStatus().
 Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_t now_ms,
-                    std::vector<std::string>* out);
+                    std::vector<std::string>* out, const std::atomic<bool>* cancel = nullptr);
 // Slotless RANDOMKEY: live keys examined per call (kvrocks redis_db.h RANDOM_KEY_SCAN_LIMIT).
 inline constexpr size_t kRandomKeyBatch = 60;
 // A random live key of db; nullopt if db has none. Slotted: the first live key from a random slot on,

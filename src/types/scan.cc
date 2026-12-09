@@ -5,6 +5,7 @@
 #include "common/string_util.h"
 #include "encoding/key_codec.h"
 #include "encoding/key_layout.h"
+#include "exec/scan_barrier.h"
 
 namespace larderkv {
 namespace {
@@ -129,14 +130,16 @@ Status ScanKeys(ReadView& view, uint8_t db, const ScanPosition& position, size_t
 }
 
 Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_t now_ms,
-                    std::vector<std::string>* out) {
+                    std::vector<std::string>* out, const std::atomic<bool>* cancel) {
   out->clear();
   auto it = view.NewIterator(ColumnFamily::kMeta, DbRange(db));
   if (!it.ok()) return it.status();
   ScanFilter filter;
   if (pattern != "*") filter.pattern = pattern;  // Redis 7.2 keysCommand: only "*" means all keys
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
+    if (cancel != nullptr && n % kCancelCheckEvery == 0 && cancel->load(std::memory_order_acquire))
+      return ScanCancelledStatus();
     std::string key;
     ValueType type{};
     bool live = false;
