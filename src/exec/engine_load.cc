@@ -62,6 +62,13 @@ Status Engine::RunLoadTxn(const std::vector<encoding::ReplOp>& ops,
   return Status::Ok();
 }
 
+// Spec §7.6: scans read views opened outside the gate, so the gate alone no longer keeps them from the wipe
+// and the layout switch. Under the exclusive barrier, with loading raised: a later scan is refused unless it
+// allows loading (DEBUG DIGEST), like a LoadingReadScope reader.
+void Engine::CancelScans() {
+  if (scan_barrier_ != nullptr) scan_barrier_->CancelAllAndWait();
+}
+
 Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
                          std::optional<encoding::KeyLayout> layout) {
   if (repl_log_ == nullptr || !repl_log_->fenced())
@@ -73,6 +80,7 @@ Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);
+    CancelScans();
   }
   const Status st = RunLoadTxn(
       WithWipe(extra), [this](WriteTxn& t) { return repl_log_->CommitLoadStart(t); },
@@ -93,6 +101,7 @@ Status Engine::BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, enc
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);
+    CancelScans();
     auto txn = storage_.BeginWrite();
     st = txn.status();
     if (st.ok()) st = ApplyReplOps(**txn, WithWipe(extra));  // destroying the txn rolls it back

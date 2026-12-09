@@ -17,6 +17,7 @@
 #include "exec/lock_manager.h"
 #include "exec/recording_txn.h"
 #include "exec/repl_log.h"
+#include "exec/scan_barrier.h"
 #include "exec/slot_fence.h"
 #include "exec/write_observer.h"
 #include "storage/storage.h"
@@ -26,6 +27,13 @@ namespace larderkv {
 namespace engine_internal {
 struct WriteScope;
 }
+
+// A point-in-time view for a whole-keyspace scan that runs without the gate (issue #2, spec §7.2), and the
+// clock read when it was opened: the scan's expiry decisions use it.
+struct ScanView {
+  std::unique_ptr<ReadView> view;
+  int64_t now_ms;
+};
 
 // The only path from commands to storage (spec §5.1). With a ReplLog (M6a D3) every commit goes through
 // it, so each transaction that wrote something appends one replog batch of its ops; command code never
@@ -80,6 +88,14 @@ class Engine {
   Status Read(const ReadFn& fn);
   // One point-in-time view for commands that read many keys (MGET, DBSIZE, SCAN, KEYS).
   Status Snapshot(const ReadFn& fn);
+  // A Snapshot view kept past the call: the gate is held shared (busy and loading rules as Snapshot) only
+  // while it opens. Exclusive commits (FLUSHALL, EXEC) do not wait for it; a full-sync load cancels its
+  // scan through the ScanBarrier first. allow_while_loading: not refused while loading (DEBUG DIGEST, as a
+  // LoadingReadScope). kInternal inside a batch.
+  Result<ScanView> OpenScanView(bool allow_while_loading = false);
+  // What BeginLoad calls under its exclusive barrier, before the wipe and any layout switch. Null: none.
+  // Set before the Engine is shared.
+  void SetScanBarrier(ScanBarrier* barrier) { scan_barrier_ = barrier; }
   // Locks `keys` of `db`, runs fn in one transaction and commits. fn runs again after a
   // commit conflict, so it must reset its outputs first (the Engine clears *also_modified for it).
   // A non-OK status from fn rolls the transaction back and is returned unchanged.
@@ -271,6 +287,7 @@ class Engine {
   Status RunLoadTxn(const std::vector<encoding::ReplOp>& ops, const std::function<Status(WriteTxn&)>& commit,
                     const std::function<void()>& committed);
   void FinishLoad();         // under the gate, after EndLoad/AbortLoad committed
+  void CancelScans();        // under the exclusive gate, as BeginLoad starts: stops off-gate scans (§7.6)
   bool AcquireShared();      // false: gave up because busy_
   bool AcquireExclusive();   // false: gave up because busy_
   bool BusyGuarded() const;  // busy_ is set and no WaitThroughBusyScope is alive on this thread
@@ -288,9 +305,10 @@ class Engine {
   Storage& storage_;
   LockManager& locks_;
   const Clock& clock_;
-  CommitListener* listener_;  // may be null; told about committed range deletes
-  WriteObserver* observer_;   // may be null; told which keys each commit modified
-  ReplLog* repl_log_;         // may be null; sequences every commit into the replog
+  CommitListener* listener_;             // may be null; told about committed range deletes
+  WriteObserver* observer_;              // may be null; told which keys each commit modified
+  ReplLog* repl_log_;                    // may be null; sequences every commit into the replog
+  ScanBarrier* scan_barrier_ = nullptr;  // may be null; stops off-gate scans before a load
   Gate gate_;
   std::atomic<bool> loading_{false};  // M6b D6: raised under the exclusive gate
   std::function<bool()> busy_;        // empty: plain gate waits

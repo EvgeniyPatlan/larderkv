@@ -84,6 +84,18 @@ Status Engine::Snapshot(const ReadFn& fn) {
   return fn(**view, clock_.NowMs());
 }
 
+Result<ScanView> Engine::OpenScanView(bool allow_while_loading) {
+  if (ActiveBatch() != nullptr) return Status::Internal("scan view inside a batch");  // it holds the gate
+  [[maybe_unused]] const ReentryCheck reentry;
+  if (!AcquireShared()) return BusyStatus();
+  std::shared_lock gate(gate_, std::adopt_lock);
+  if (LoadingRefuses(/*read=*/true) && !allow_while_loading)
+    return Status::UserError(std::string(kErrLoading));
+  auto view = storage_.BeginSnapshot();
+  if (!view.ok()) return view.status();
+  return ScanView{std::move(view).value(), clock_.NowMs()};
+}
+
 Status Engine::Write(uint8_t db, const std::vector<std::string_view>& keys, const WriteFn& fn,
                      std::vector<std::string>* also_modified) {
   if (Batch* b = ActiveBatch()) return b->RunWrite(fn, WriteScope{db, &keys, also_modified, nullptr});
