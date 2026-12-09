@@ -156,6 +156,9 @@ inline constexpr std::string_view kErrFlushMisconf =
 inline constexpr std::string_view kErrNoReplicas = "NOREPLICAS Not enough good replicas to write.";
 // server.c:1854 (shared.loadingerr).
 inline constexpr std::string_view kErrLoading = "LOADING Redis is loading the dataset in memory";
+// Issue #2: ScanExecutor::Submit refused a whole-keyspace scan (scan-queue-max jobs already wait).
+inline constexpr std::string_view kErrScanQueueFull =
+    "BUSY too many keyspace scans are queued, try again later";
 // COMMAND GETKEYS (server.c:4988-5025, M7a D17).
 inline constexpr std::string_view kErrGetkeysInvalidCommand = "ERR Invalid command specified";
 inline constexpr std::string_view kErrGetkeysNoKeys = "ERR The command has no key arguments";

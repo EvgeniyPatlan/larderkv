@@ -23,6 +23,7 @@
 #include "server/compaction_scheduler.h"
 #include "server/config.h"
 #include "server/flush_error_guard.h"
+#include "server/scan_executor.h"
 #include "server/special_key_service.h"
 #include "server/watch.h"
 #include "storage/tides_storage.h"
@@ -61,6 +62,7 @@ class App final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_.get(); }
   migrate::MigrationService* migration() override { return migration_.get(); }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  ScanExecutor& scans() override { return *scans_; }
   bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
 
  private:
@@ -105,6 +107,9 @@ class App final : public ServerServices {
   // stop-writes-on-flush-error; reads storage_ from its thread, stopped in Stop() before storage_ goes.
   std::unique_ptr<FlushErrorGuard> flush_guard_;
   std::unique_ptr<Engine> engine_;
+  // Issue #2: runs whole-keyspace scans through engine_ and is its ScanBarrier. Stopped in Stop() before
+  // server_ (a job delivers to a connection, which needs the server's io_contexts); destroyed before engine_.
+  std::unique_ptr<ScanExecutor> scans_;
   // B1: builds and rebuilds special_keys_ through engine_ and storage_; after engine_ (destroyed first) and
   // stopped in Stop() before engine_.reset(). Started in Start().
   std::unique_ptr<SpecialKeyService> special_key_service_;

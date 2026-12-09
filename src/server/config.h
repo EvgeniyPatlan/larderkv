@@ -96,6 +96,10 @@ struct ConfigValues {
   int migrate_batch_rate_limit_mb = 16;  // migrate-batch-rate-limit-mb: MiB/s of chunk bytes
   int migrate_delay_ms = 0;  // hidden test knob (D25): holds a job in its snapshot phase and fence
 
+  // Whole-keyspace scans (issue #2): the pool's threads and how many jobs may wait for one (startup only).
+  uint64_t scan_threads = 2;
+  uint64_t scan_queue_max = 64;
+
   // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
   // after <ms> from another thread (startup only).
   bool debug_park_command = false;

@@ -198,6 +198,20 @@ TEST(ServerIT, PipelineAfterParkedCallKeepsOrder) {
   EXPECT_GE(MsSince(start), 300);
 }
 
+TEST(ServerIT, ScanPoolIsConfiguredAndReported) {  // issue #2
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--scan-threads", "1", "--scan-queue-max", "8"}});
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  const RespValue threads = c->Command({"CONFIG", "GET", "scan-threads"});
+  ASSERT_EQ(threads.elements.size(), 2u) << ToDebugString(threads);
+  EXPECT_EQ(threads.elements[1].str, "1");
+  const RespValue queue = c->Command({"CONFIG", "GET", "scan-queue-max"});
+  ASSERT_EQ(queue.elements.size(), 2u) << ToDebugString(queue);
+  EXPECT_EQ(queue.elements[1].str, "8");
+  const std::string info = c->Command({"INFO", "stats"}).str;
+  EXPECT_NE(info.find("scan_jobs_running:0\r\n"), std::string::npos) << info;
+}
+
 TEST(ServerIT, ParkedCallIsNotBlocked) {
   TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--debug-park-command", "yes"}});
   auto parked = s.Connect();

@@ -221,6 +221,12 @@ std::vector<Option> BaseOptions() {
          return Status::Ok();
        },
        [](const ConfigValues& c) { return c.requirepass; }},
+      {"scan-queue-max", false,
+       [](ConfigValues& c, std::string_view v) { return SetInt(v, 1, 1'000'000, &c.scan_queue_max); },
+       [](const ConfigValues& c) { return std::to_string(c.scan_queue_max); }},
+      {"scan-threads", false,
+       [](ConfigValues& c, std::string_view v) { return SetInt(v, 1, 64, &c.scan_threads); },
+       [](const ConfigValues& c) { return std::to_string(c.scan_threads); }},
       {"stop-writes-on-flush-error", true,
        [](ConfigValues& c, std::string_view v) { return YesNo(v, &c.stop_writes_on_flush_error); },
        [](const ConfigValues& c) { return std::string(c.stop_writes_on_flush_error ? "yes" : "no"); }},

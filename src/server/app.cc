@@ -141,6 +141,10 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   special_key_service_ = std::make_unique<SpecialKeyService>(special_keys_, *storage_, *engine_);
   engine_->SetBusyGuard([this] { return scripts_.TimedOut(); }, std::string(kErrBusyScript));  // H6
   scripts_.SetOnTimeout([this] { engine_->WakeWaiters(); });  // the script thread holds the gate: no lock
+  const ConfigValues startup = config_->Snapshot();
+  scans_ = std::make_unique<ScanExecutor>(startup.scan_threads, startup.scan_queue_max,
+                                          [this] { engine_->WakeWaiters(); });  // never takes the gate (R6)
+  engine_->SetScanBarrier(scans_.get());
   ExpireReaper::Options reaper_options;
   reaper_options.begin_write = [this] { return pause_.BeginBackgroundWrite(); };  // D21: CLIENT PAUSE waits
   reaper_options.end_write = [this] { pause_.EndWrite(); };
@@ -391,6 +395,7 @@ void App::Stop() {
   if (trimmer_) trimmer_->Stop();              // it calls into replication_ and trims the replog
   if (migration_) migration_->Shutdown();      // M7b: its threads write and talk to peers
   if (replication_) replication_->Shutdown();  // replica links first: senders read the replog (M6a)
+  scans_->Stop();                              // before server_: jobs deliver through its io_contexts (R9)
   server_->Stop();                             // no command can touch storage after this
   flush_guard_->Stop();                        // reads storage_
   reaper_.reset();                             // joins the reaper thread; it writes through engine_
@@ -455,6 +460,7 @@ ServerStats App::Stats() const {
   s.flush_writes_stopped = flushes.refusing;
   s.blocked_clients = blocking_.blocked_clients() + pause_.parked();  // Redis counts postponed clients
   s.blocking_keys = blocking_.blocking_keys();
+  s.scan_jobs_running = scans_ ? scans_->running() : 0;
   s.lua_memory = scripts_.lua_memory();
   s.cached_scripts = scripts_.cached_scripts();
   FillReplStats(s, v);

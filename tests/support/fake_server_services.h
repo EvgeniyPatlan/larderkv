@@ -20,6 +20,7 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/scan_executor.h"
 #include "server/watch.h"
 #include "storage/memory_storage.h"
 #include "support/fake_clock.h"
@@ -123,6 +124,7 @@ class FakeServerServices final : public ServerServices {
     special_keys_.MarkReady();
     config_.SetOnChange([this](const ConfigValues& v) { special_keys_.set_enabled(v.blind_set); });
     replication_.log = &repl_log_;
+    engine_.SetScanBarrier(&scans_);
     if (Status st = repl_log_.Recover(); !st.ok())
       throw std::runtime_error("ReplLog::Recover: " + st.ToString());
     const Status st = oids_.Init();
@@ -147,6 +149,7 @@ class FakeServerServices final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_manager; }
   migrate::MigrationService* migration() override { return migration_service; }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  ScanExecutor& scans() override { return scans_; }
   bool WritesStopped() const override { return writes_stopped; }
 
   CommandRegistry registry_;
@@ -174,6 +177,8 @@ class FakeServerServices final : public ServerServices {
                      }};  // after storage_ and repl_log_
   // Declared after what it references.
   Engine engine_{storage_, locks_, clock_, nullptr, &watches_, &repl_log_};
+  // After engine_ (its barrier, woken through it): stopped, so it holds no job, before engine_ goes.
+  ScanExecutor scans_{1, 64, [this] { engine_.WakeWaiters(); }};
 };
 
 }  // namespace larderkv::test

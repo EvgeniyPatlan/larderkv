@@ -478,6 +478,8 @@ Settings are read in this order, and later sources win:
 | `bind` / `port` | `127.0.0.1` / `6666` | no | Listen address |
 | `dir` | `./data` | no | Data directory |
 | `workers` | `0` (one per CPU) | no | Worker threads |
+| `scan-threads` | `2` | no | Threads, apart from the workers, that run whole-keyspace scans, 1 to 64; how many run shows in `INFO stats` (`scan_jobs_running`) |
+| `scan-queue-max` | `64` | no | Whole-keyspace scans that may wait for a scan thread, 1 to 1000000 |
 | `sync-mode` | `interval` | no | `none`, `interval` or `full` |
 | `sync-interval-us` | `1000000` | no | fsync period for `interval` |
 | `block-cache-size` | `4gb` | no | TidesDB read cache; what it charges for the nodes it holds, and how many, show in `INFO persistence` (`storage_block_cache_bytes`, `storage_block_cache_entries`) |

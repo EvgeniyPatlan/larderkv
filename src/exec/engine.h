@@ -92,7 +92,10 @@ class Engine {
   // while it opens. Exclusive commits (FLUSHALL, EXEC) do not wait for it; a full-sync load cancels its
   // scan through the ScanBarrier first. allow_while_loading: not refused while loading (DEBUG DIGEST, as a
   // LoadingReadScope). kInternal inside a batch: callers that cannot park (MULTI, Lua) use Snapshot inline.
-  Result<ScanView> OpenScanView(bool allow_while_loading = false);
+  // cancel (ruling R6): non-null, the wait for the gate gives up once *cancel is set and WakeWaiters() runs,
+  // answering kInternal "scan cancelled" (so does a flag already set); a load cancels a job that waits here
+  // while it holds the gate exclusive.
+  Result<ScanView> OpenScanView(bool allow_while_loading = false, const std::atomic<bool>* cancel = nullptr);
   // What BeginLoad calls under its exclusive barrier, before the wipe and any layout switch. Null: none.
   // Set before the Engine is shared.
   void SetScanBarrier(ScanBarrier* barrier) { scan_barrier_ = barrier; }
@@ -291,6 +294,8 @@ class Engine {
   bool AcquireShared();      // false: gave up because busy_
   bool AcquireExclusive();   // false: gave up because busy_
   bool BusyGuarded() const;  // busy_ is set and no WaitThroughBusyScope is alive on this thread
+  // AcquireShared that also gives up once *cancel is set (null: never). false: busy_ or cancelled.
+  bool AcquireSharedUnless(const std::atomic<bool>* cancel);
   Status BusyStatus() const { return Status::UserError(busy_reply_); }
   Batch* ActiveBatch() const;
   Status RunTxn(const WriteFn& fn, const engine_internal::WriteScope& scope);

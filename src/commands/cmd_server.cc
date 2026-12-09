@@ -109,6 +109,7 @@ std::string RenderSection(const std::string& name, const ServerStats& s) {
                              {"blind_set_filter_bytes", std::to_string(s.blind_set_filter_bytes)},
                              {"blind_set_filter_rebuilds", std::to_string(s.blind_set_filter_rebuilds)},
                              {"blind_set_skipped_reads", std::to_string(s.blind_set_skipped_reads)},
+                             {"scan_jobs_running", std::to_string(s.scan_jobs_running)},
                              {"sync_full", std::to_string(s.repl.sync_full)},
                              {"sync_partial_ok", std::to_string(s.repl.sync_partial_ok)},
                              {"sync_partial_err", std::to_string(s.repl.sync_partial_err)}});

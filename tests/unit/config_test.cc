@@ -75,6 +75,23 @@ TEST(Config, MemtableBloomDefaultsYesStartupOnly) {
   EXPECT_FALSE(c.Snapshot().memtable_bloom);
 }
 
+TEST(Config, ScanPoolOptions) {  // issue #2: startup only
+  const ConfigValues d = Config().Snapshot();
+  EXPECT_EQ(d.scan_threads, 2u);
+  EXPECT_EQ(d.scan_queue_max, 64u);
+  Config c;
+  ASSERT_TRUE(c.Set("scan-threads", "1", /*at_runtime=*/false).ok());
+  ASSERT_TRUE(c.Set("scan-queue-max", "1000", false).ok());
+  EXPECT_EQ(c.Snapshot().scan_threads, 1u);
+  EXPECT_EQ(c.Snapshot().scan_queue_max, 1000u);
+  EXPECT_EQ(c.Get("scan-threads")[0].second, "1");
+  EXPECT_EQ(c.Get("scan-queue-max")[0].second, "1000");
+  for (const char* bad : {"0", "65", "x"}) EXPECT_FALSE(c.Set("scan-threads", bad, false).ok()) << bad;
+  for (const char* bad : {"0", "1000001", "x"}) EXPECT_FALSE(c.Set("scan-queue-max", bad, false).ok()) << bad;
+  EXPECT_FALSE(c.Set("scan-threads", "4", /*at_runtime=*/true).ok());
+  EXPECT_FALSE(c.Set("scan-queue-max", "4", /*at_runtime=*/true).ok());
+}
+
 TEST(Config, MemtableQueueMaxMemoryStartupOnly) {
   EXPECT_EQ(Config().Get("memtable-queue-max-memory")[0].second, std::to_string(2ULL << 30));
   Config c;
@@ -200,7 +217,7 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 53u);
+  EXPECT_EQ(c.Get("*").size(), 55u);  // + scan-threads, scan-queue-max (issue #2)
 }
 
 TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {

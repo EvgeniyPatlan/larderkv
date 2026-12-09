@@ -87,6 +87,78 @@ TEST(EngineScanView, OpenScanViewInsideABatchIsRefused) {
   EXPECT_EQ(engine.OpenScanView().status().code(), StatusCode::kInternal);  // the gate is ours: no deadlock
 }
 
+// Ruling R6: an opener with a cancel flag gives up waiting for the gate once the flag is set and the waiters
+// are woken, and keeps AcquireShared's busy answer.
+TEST(EngineScanView, CancelledOpenerGivesUpWaitingForTheGate) {
+  InMemoryStorage storage;
+  LockManager locks;
+  FakeClock clock;
+  Engine engine(storage, locks, clock);
+  std::atomic<bool> cancel{false};
+  std::promise<void> holding;
+  std::promise<void> release;
+  auto exclusive = std::async(std::launch::async, [&] {
+    return engine.WriteExclusive([&](WriteTxn&, int64_t) {
+      holding.set_value();
+      release.get_future().wait();
+      return Status::Ok();
+    });
+  });
+  holding.get_future().wait();
+  auto opener = std::async(std::launch::async, [&] { return engine.OpenScanView(false, &cancel).status(); });
+  EXPECT_EQ(opener.wait_for(50ms), std::future_status::timeout);  // waits for the gate
+  cancel = true;
+  engine.WakeWaiters();
+  const auto gave_up = opener.wait_for(1s);
+  release.set_value();  // before any assertion: a still-waiting opener would hang the test otherwise
+  EXPECT_TRUE(exclusive.get().ok());
+  EXPECT_EQ(gave_up, std::future_status::ready) << "the opener kept waiting for the gate";
+  const Status st = opener.get();
+  EXPECT_EQ(st.code(), StatusCode::kInternal);
+  EXPECT_EQ(st.message(), "scan cancelled");
+}
+
+TEST(EngineScanView, AlreadyCancelledOpenerOpensNothing) {
+  InMemoryStorage storage;
+  LockManager locks;
+  FakeClock clock;
+  Engine engine(storage, locks, clock);
+  std::atomic<bool> cancel{true};
+  EXPECT_EQ(engine.OpenScanView(false, &cancel).status().message(), "scan cancelled");
+  cancel = false;
+  EXPECT_TRUE(engine.OpenScanView(false, &cancel).ok());
+}
+
+TEST(EngineScanView, OpenerWithCancelFlagStillAnswersBusy) {
+  InMemoryStorage storage;
+  LockManager locks;
+  FakeClock clock;
+  Engine engine(storage, locks, clock);
+  std::atomic<bool> busy{false};
+  engine.SetBusyGuard([&] { return busy.load(); }, "BUSY test");
+  std::atomic<bool> cancel{false};
+  std::promise<void> holding;
+  std::promise<void> release;
+  auto exclusive = std::async(std::launch::async, [&] {
+    return engine.WriteExclusive([&](WriteTxn&, int64_t) {
+      holding.set_value();
+      release.get_future().wait();
+      return Status::Ok();
+    });
+  });
+  holding.get_future().wait();
+  auto opener = std::async(std::launch::async, [&] { return engine.OpenScanView(false, &cancel).status(); });
+  EXPECT_EQ(opener.wait_for(50ms), std::future_status::timeout);
+  busy = true;
+  engine.WakeWaiters();
+  const auto gave_up = opener.wait_for(1s);
+  busy = false;
+  release.set_value();  // before any assertion, as above
+  EXPECT_TRUE(exclusive.get().ok());
+  EXPECT_EQ(gave_up, std::future_status::ready) << "the opener kept waiting for the gate";
+  EXPECT_TRUE(engine.IsBusyAnswer(opener.get()));
+}
+
 // Records, at the moment the load calls it, whether another thread could take the gate shared, whether
 // the keyspace was still there, and which key layout was in force.
 class RecordingBarrier final : public ScanBarrier {
