@@ -157,12 +157,16 @@ if(INTEGRATION_SOURCES AND TARGET larderkv-server)
   # In CI run 39108774940 the first two timed out at 60 s under ASan and TSan, the third under ASan (34 s
   # under TSan), and the last passed both with 2 s to spare.
   # CompactionIT.FlushedDbStaysEmptyThroughSplitMerges was added later and not measured this way.
+  # KeysOffloadIT.* (issue #2) load 2M keys, about 14 s of each test's 20 s unsanitized.
   set(SLOW_INTEGRATION_TESTS
       CollectionConcurrencyIT.ConcurrentCreatesCrossALeaseBoundary
       CompactionIT.FlushDbPhysicallyReclaimsThatDbsKeys
       CompactionIT.FlushedDbStaysEmptyThroughSplitMerges
       ScriptingIT.KillDuringEvalIsAllOrNothing
-      ListZsetIT.LargeListAcrossManyFlushes)
+      ListZsetIT.LargeListAcrossManyFlushes
+      KeysOffloadIT.KeysDoesNotBlockSameWorker
+      KeysOffloadIT.ExecDuringKeysDoesNotFreeze
+      KeysOffloadIT.FlushAllDuringKeysDoesNotFreeze)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)
   set(slow_timeout 60)
   if(LARDERKV_SANITIZE)

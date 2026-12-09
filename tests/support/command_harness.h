@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -47,16 +48,30 @@ struct CommandHarness {
     session.link = link;
   }
 
+  // As a client sees it: a command that parks (KEYS, DEBUG DIGEST on the scan pool; issue #2) answers once
+  // its reply is delivered through the link (waited for, up to kParkedWait).
   std::string Run(const ArgList& argv) {
-    ConnectionBlockHandler block(services.blocking_, session, argv, ready);
-    ExecContext ctx{session, reply, services, &block, &ready};
-    DispatchAndServe(services.registry(), ctx, argv);
-    return reply.Take();
+    const bool was_parked = session.parked != nullptr;
+    std::string out = Dispatch(argv);
+    if (was_parked || session.parked == nullptr) return out;
+    for (const std::string& r : TakeParked(kParkedWait)) out += r;
+    return out;
   }
   // Binary-safe: each element keeps its length (std::string arguments may hold NULs).
   std::string Run(std::initializer_list<std::string_view> argv) {
     return Run(ArgList(argv.begin(), argv.end()));
   }
+  // Runs the command and returns what it wrote at once: a parked command's reply comes later (TakeParked).
+  std::string Dispatch(const ArgList& argv) {
+    ConnectionBlockHandler block(services.blocking_, session, argv, ready);
+    ExecContext ctx{session, reply, services, &block, &ready};
+    DispatchAndServe(services.registry(), ctx, argv);
+    return reply.Take();
+  }
+  std::string Dispatch(std::initializer_list<std::string_view> argv) {
+    return Dispatch(ArgList(argv.begin(), argv.end()));
+  }
+  static constexpr std::chrono::seconds kParkedWait{10};
 
   // What the connection does on ClientLink::Resume: re-dispatch the parked command.
   std::string RunPostponed() {
@@ -164,6 +179,35 @@ struct CommandHarness {
   std::shared_ptr<const InMemoryStorage::Tables> snapshot_;
 };
 
+// Keeps a scan pool's thread busy until Release (or destruction), so a job submitted meanwhile stays queued.
+// The harness pool has one thread.
+class ScanPoolHold {
+ public:
+  explicit ScanPoolHold(ScanExecutor& pool) {
+    auto started = std::make_shared<std::promise<void>>();
+    std::shared_future<void> release = release_.get_future().share();
+    std::future<void> running = started->get_future();
+    EXPECT_TRUE(pool.Submit({nullptr,
+                             [started, release] {
+                               started->set_value();
+                               release.wait();
+                             },
+                             {}}));
+    running.wait();
+  }
+  ~ScanPoolHold() { Release(); }
+  ScanPoolHold(const ScanPoolHold&) = delete;
+  ScanPoolHold& operator=(const ScanPoolHold&) = delete;
+  void Release() {
+    if (!released_) release_.set_value();
+    released_ = true;
+  }
+
+ private:
+  std::promise<void> release_;
+  bool released_ = false;
+};
+
 // Client ids for SecondClient: unique per test process and clear of the ids tests assign by hand (< 100)
 // and of CommandHarness's 7, so two waiters never share an id in the BlockingRegistry.
 inline uint64_t NextSecondClientId() {
@@ -178,11 +222,23 @@ struct SecondClient {
     session.authenticated = true;
     session.link = link;
   }
+  // As CommandHarness::Run: waits for a parked command's reply.
   std::string Run(const ArgList& argv) {
+    const bool was_parked = session.parked != nullptr;
     ConnectionBlockHandler block(h.services.blocking_, session, argv, ready);
     ExecContext ctx{session, reply, h.services, &block, &ready};
     DispatchAndServe(h.services.registry(), ctx, argv);
-    return reply.Take();
+    std::string out = reply.Take();
+    if (was_parked || session.parked == nullptr) return out;
+    const auto deadline = std::chrono::steady_clock::now() + CommandHarness::kParkedWait;
+    std::vector<std::string> replies = link->Take();
+    while (replies.empty() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      replies = link->Take();
+    }
+    if (!replies.empty()) session.parked.reset();
+    for (const std::string& r : replies) out += r;
+    return out;
   }
   std::string Run(std::initializer_list<std::string_view> argv) {
     return Run(ArgList(argv.begin(), argv.end()));

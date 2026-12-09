@@ -126,7 +126,7 @@ TEST(ParkedCallTest, DebugParkParksThenDeliversOk) {
   CommandHarness h;
   ASSERT_TRUE(h.services.config_.Set("debug-park-command", "yes", false).ok());
   EXPECT_FALSE(h.services.config_.Set("debug-park-command", "no", true).ok());  // startup only
-  EXPECT_EQ(h.Run({"DEBUG", "PARK", "20"}), "");  // no reply yet: it comes through the link
+  EXPECT_EQ(h.Dispatch({"DEBUG", "PARK", "20"}), "");  // no reply yet: it comes through the link
   ASSERT_NE(h.session.parked, nullptr);
   EXPECT_EQ(h.TakeParked(std::chrono::seconds(5)), std::vector<std::string>{kOk});
   EXPECT_EQ(h.Run({"DEBUG", "PARK", "-1"}), Err(kErrNotInteger));

@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <set>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "commands/reply_util.h"
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
+#include "server/parked_call.h"
 #include "support/command_harness.h"
 #include "support/scan_reply.h"
 #include "types/cursor_store.h"
@@ -295,6 +299,75 @@ TEST_F(ScanCmds, Keys) {
   EXPECT_NE(r.find("$6\r\nfoobar\r\n"), std::string::npos);
   EXPECT_EQ(Run({"KEYS", "*"}).substr(0, 4), "*4\r\n");
   EXPECT_EQ(Run({"KEYS", "nomatch*"}), "*0\r\n");
+}
+
+// Issue #2: KEYS runs on the scan pool. The reply comes through the parked call, byte for byte the reply the
+// inline path (MULTI) gives.
+TEST_F(ScanCmds, KeysRepliesThroughLink) {
+  EXPECT_EQ(Run({"MSET", "foo", "1", "foobar", "2", "bar", "3"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "foo*"}), "+QUEUED\r\n");
+  const std::string inline_reply = Run({"EXEC"});
+  ASSERT_EQ(inline_reply.substr(0, 4), "*1\r\n");
+  EXPECT_EQ(h.Dispatch({"KEYS", "foo*"}), "");  // parked: nothing written on the worker
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+TEST_F(ScanCmds, KeysInsideMultiRunsInline) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + test::Arr({test::Bulk("a")}));
+  EXPECT_EQ(h.session.parked, nullptr);
+  EXPECT_EQ(h.link->parked_deliveries(), 0);
+}
+
+TEST_F(ScanCmds, KeysUsesSessionDbAtCallTime) {
+  EXPECT_EQ(Run({"SET", "in0", "1"}), kOk);
+  EXPECT_EQ(Run({"SELECT", "3"}), kOk);
+  EXPECT_EQ(Run({"SET", "in3", "1"}), kOk);
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");  // queued behind the hold
+  EXPECT_EQ(h.Dispatch({"SELECT", "0"}), kOk);
+  hold.Release();
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{test::Arr({test::Bulk("in3")})});
+}
+
+TEST_F(ScanCmds, KeysWhenThePoolQueueIsFullIsBusy) {
+  test::ScanPoolHold hold(h.services.scans());
+  int queued = 0;
+  while (h.services.scans().Submit({nullptr, [] {}, {}})) ++queued;
+  EXPECT_GT(queued, 0);
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");  // R8: the refusal comes through the parked call too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrScanQueueFull)});
+}
+
+TEST_F(ScanCmds, KeysAfterThePoolStoppedIsShuttingDown) {
+  h.services.scans().Stop();
+  EXPECT_EQ(Run({"KEYS", "*"}), Err("ERR server is shutting down"));
+}
+
+// A full-sync load cancels the queued job: its client gets -LOADING, as for any command during a load.
+TEST_F(ScanCmds, KeysCancelledByALoadIsLoading) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  std::thread barrier([&] { h.services.scans().CancelAllAndWait(); });  // waits for the hold too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrLoading)});
+  hold.Release();
+  barrier.join();
+}
+
+TEST_F(ScanCmds, KeysOfADisconnectedClientDeliversNothing) {
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  h.session.parked->Cancel();  // what the connection does when it closes
+  hold.Release();
+  EXPECT_TRUE(h.TakeParked(std::chrono::milliseconds(200)).empty());
+  EXPECT_EQ(h.link->parked_deliveries(), 0);
 }
 
 TEST_F(ScanCmds, RandomKey) {

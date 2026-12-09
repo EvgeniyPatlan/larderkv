@@ -105,4 +105,9 @@ size_t ScanExecutor::running() const {
   return running_.size();
 }
 
+bool ScanExecutor::stopped() const {
+  std::lock_guard l(mu_);
+  return refusing_;
+}
+
 }  // namespace larderkv

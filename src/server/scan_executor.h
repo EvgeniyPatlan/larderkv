@@ -43,6 +43,7 @@ class ScanExecutor final : public ScanBarrier {
   // Refuses new jobs, CancelAllAndWait, then joins the threads. Idempotent; never from a job.
   void Stop();
   size_t running() const;  // jobs inside run (INFO scan_jobs_running)
+  bool stopped() const;    // Stop began: Submit refuses every job (the server is shutting down)
 
  private:
   void WorkerLoop();

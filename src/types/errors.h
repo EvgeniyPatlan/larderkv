@@ -159,6 +159,8 @@ inline constexpr std::string_view kErrLoading = "LOADING Redis is loading the da
 // Issue #2: ScanExecutor::Submit refused a whole-keyspace scan (scan-queue-max jobs already wait).
 inline constexpr std::string_view kErrScanQueueFull =
     "BUSY too many keyspace scans are queued, try again later";
+// Issue #2: the scan pool has stopped (shutdown began), so a whole-keyspace scan is refused.
+inline constexpr std::string_view kErrShuttingDown = "ERR server is shutting down";
 // COMMAND GETKEYS (server.c:4988-5025, M7a D17).
 inline constexpr std::string_view kErrGetkeysInvalidCommand = "ERR Invalid command specified";
 inline constexpr std::string_view kErrGetkeysNoKeys = "ERR The command has no key arguments";

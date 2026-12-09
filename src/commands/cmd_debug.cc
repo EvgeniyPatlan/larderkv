@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -10,6 +11,7 @@
 #include "cluster/nodes_parser.h"
 #include "commands/all_commands.h"
 #include "commands/cmd_util.h"
+#include "commands/offload.h"
 #include "commands/park.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
@@ -44,13 +46,17 @@ void DebugHelp(ExecContext& ctx) {
   for (std::string_view line : kLines) ctx.reply.SimpleString(line);
 }
 
+// On the scan pool (issue #2); allowed while a full sync loads (CF6).
 void DebugDigest(ExecContext& ctx) {
-  Digest20 d{};
-  const Engine::LoadingReadScope during_load;  // CF6: DEBUG works while a full sync loads
-  const Status st =
-      ctx.server.engine().Snapshot([&d](ReadView& v, int64_t) { return MoveInto(DatasetDigest(v), &d); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.SimpleString(DigestHex(d));
+  RunOffloaded(
+      ctx,
+      [](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        Digest20 d{};
+        if (Status st = MoveInto(DatasetDigest(v, &cancel), &d); !st.ok()) return st;
+        reply.SimpleString(DigestHex(d));
+        return Status::Ok();
+      },
+      /*allow_while_loading=*/true);
 }
 
 // Each key from a raw read of its meta record: logically expired keys are included, as Redis's dictFind.
