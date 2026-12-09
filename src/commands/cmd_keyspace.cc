@@ -102,29 +102,40 @@ std::string DbSizeReply(int protocol, uint64_t client_id, uint8_t db, const Stat
 }
 
 // Parks until the cache has counts (require_new: from a recount started after this call). Inline where the
-// call cannot park (MULTI, Lua).
-void DbSizeWait(ExecContext& ctx, bool require_new) {
+// call cannot park (MULTI, Lua). stored_if_busy (a plain DBSIZE that chose to wait): when the scan pool's
+// queue is full, the stored count instead of the queue-full error.
+void DbSizeWait(ExecContext& ctx, bool require_new, bool stored_if_busy = false) {
   const std::shared_ptr<ParkedCall> parked = ParkCall(ctx);
   if (parked == nullptr) return DbSizeInline(ctx);
   // From here on every reply goes through parked->Deliver (ruling R8); the cache serves every waiter.
   const int protocol = ctx.session.protocol;
   const uint64_t client_id = ctx.session.id;
   const uint8_t db = ctx.session.db;
-  ctx.server.key_counts().WhenFresh(
-      require_new, [parked, protocol, client_id, db](const Status& st, const KeyCountCache::Counts& counts) {
-        try {
-          parked->Deliver(DbSizeReply(protocol, client_id, db, st, counts));
-        } catch (...) {  // R12: a parked call always gets its reply
-          parked->Deliver("-" + std::string(kErrInternal) + "\r\n");
+  KeyCountCache& cache = ctx.server.key_counts();
+  cache.WhenFresh(require_new, [parked, protocol, client_id, db, stored_if_busy, &cache](
+                                   const Status& st, const KeyCountCache::Counts& counts) {
+    try {
+      if (stored_if_busy && st.code() == StatusCode::kUserError && st.message() == kErrScanQueueFull) {
+        if (const std::optional<uint64_t> n = cache.Get(db)) {
+          resp::ReplyBuilder reply(protocol);
+          reply.Integer(static_cast<int64_t>(*n));
+          parked->Deliver(reply.Take());
+          return;
         }
-      });
+      }
+      parked->Deliver(DbSizeReply(protocol, client_id, db, st, counts));
+    } catch (...) {  // R12: a parked call always gets its reply
+      parked->Deliver("-" + std::string(kErrInternal) + "\r\n");
+    }
+  });
 }
 
 // DBSIZE [SCAN | FRESH] (issue #2, spec §7.3): the session db's count from KeyCountCache (a committed flush
-// zeroes it through FlushCountListener), at once; an old
-// count after writes also starts a recount. Before the first recount, it parks until one ends. SCAN (as in
-// Kvrocks) starts a recount and replies OK; FRESH parks until a recount started after the call ends. Inside
-// MULTI or Lua, DBSIZE and DBSIZE FRESH count inline, exactly, as before.
+// zeroes it through FlushCountListener), at once; an old count after writes also starts a recount. After
+// writes it waits for an exact count instead when that is cheap (KeyCountCache::ExactIsCheap). Before the
+// first recount, it parks until one ends. SCAN (as in Kvrocks) starts a recount and replies OK; FRESH parks
+// until a recount started after the call ends. Inside MULTI or Lua, DBSIZE and DBSIZE FRESH count inline,
+// exactly, as before.
 void DbSize(ExecContext& ctx, const ArgList& argv) {
   KeyCountCache& counts = ctx.server.key_counts();
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "SCAN")) {
@@ -134,6 +145,8 @@ void DbSize(ExecContext& ctx, const ArgList& argv) {
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "FRESH")) return DbSizeWait(ctx, /*require_new=*/true);
   if (argv.size() != 1) return ctx.reply.Error(ArityError("dbsize"));  // Redis 7.2 takes no argument
   if (ctx.block == nullptr) return DbSizeInline(ctx);
+  // After writes, when a recount is cheap (or dbsize-max-age-ms is 0): wait for an exact one, as FRESH.
+  if (counts.ExactIsCheap()) return DbSizeWait(ctx, /*require_new=*/true, /*stored_if_busy=*/true);
   if (const std::optional<uint64_t> n = counts.Get(ctx.session.db)) {
     ctx.reply.Integer(static_cast<int64_t>(*n));
     return counts.MaybeRefresh();

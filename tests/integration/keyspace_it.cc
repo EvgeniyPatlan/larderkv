@@ -36,14 +36,28 @@ TEST(KeyspaceIT, FlushAllAndDbSize) {
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // a small keyspace: exact after writes, as in Redis
+  EXPECT_EQ(c->Command({"DEL", "k0", "k1", "nope"}).integer, 2);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 98);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 98);
+  EXPECT_EQ(c->Command({"FLUSHALL"}).str, "OK");
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
+}
+
+// With the exact rule off, plain DBSIZE answers the stored count: young after writes, and zeroed at once by a
+// flush.
+TEST(KeyspaceIT, DbSizeStoredCountWithoutTheExactRule) {
+  TestServer s(LARDERKV_SERVER_BIN);
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
+  for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
   EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 100);
   EXPECT_EQ(c->Command({"DEL", "k0", "k1", "nope"}).integer, 2);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // the cached count, young
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 98);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 98);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // the stored count, young
   EXPECT_EQ(c->Command({"FLUSHALL"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);  // a flush zeroes the count at once
-  EXPECT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);  // a flush zeroes it at once
 }
 
 // Issue #2: KEYS and DBSIZE's recount run on the scan pool and hold the engine gate only to open their views,

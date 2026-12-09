@@ -191,7 +191,7 @@ TEST_F(ReplicationIT, ReplicaHidesExpiredKeysButKeepsThemUntilMasterDeletes) {
   constexpr auto kMargin = 600ms;  // pause no later than this after the SET
   bool paused = false;
   for (int attempt = 0; attempt < 5 && !paused; ++attempt) {
-    ASSERT_TRUE(WaitFor([&] { return r->Command({"DBSIZE", "FRESH"}).integer == 0; }, 10s));
+    ASSERT_TRUE(WaitFor([&] { return r->Command({"DBSIZE"}).integer == 0; }, 10s));
     const auto set_at = std::chrono::steady_clock::now();
     ASSERT_EQ(m->Command({"SET", "e", "v", "PX", std::to_string(kTtl.count())}).str, "OK");
     ASSERT_TRUE(Synced(*m, *r));
@@ -203,9 +203,9 @@ TEST_F(ReplicationIT, ReplicaHidesExpiredKeysButKeepsThemUntilMasterDeletes) {
   ASSERT_TRUE(paused) << "the replica never synced within " << kMargin.count() << " ms";
   EXPECT_EQ(r->Command({"GET", "e"}).type, Type::kNull);
   EXPECT_EQ(r->Command({"EXISTS", "e"}).integer, 0);
-  EXPECT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, 1);  // still stored: the replica's reaper does not run
+  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 1);  // still stored: the replica's reaper does not run
   master.Resume();
-  EXPECT_TRUE(WaitFor([&] { return r->Command({"DBSIZE", "FRESH"}).integer == 0; }, 10s));
+  EXPECT_TRUE(WaitFor([&] { return r->Command({"DBSIZE"}).integer == 0; }, 10s));
 }
 
 // Issue #2: a replica applies its master's FLUSHDB / FLUSHALL as a range delete, which zeroes its cached
@@ -214,6 +214,8 @@ TEST_F(ReplicationIT, ReplicatedFlushZeroesReplicaDbSize) {
   Follow(*replica);
   auto m = Client(master);
   auto r = Client(*replica);
+  // DBSIZE answers the stored count, so this sees the flush hook, not an exact recount
+  ASSERT_EQ(r->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
   for (int i = 0; i < 10; ++i) ASSERT_EQ(m->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
   ASSERT_EQ(m->Command({"SELECT", "2"}).str, "OK");
   ASSERT_EQ(m->Command({"SET", "x", "v"}).str, "OK");

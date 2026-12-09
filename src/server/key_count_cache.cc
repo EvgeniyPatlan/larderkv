@@ -19,7 +19,8 @@ KeyCountCache::KeyCountCache(Engine& engine, ScanExecutor& scans, const Clock& c
       scans_(scans),
       clock_(clock),
       options_(std::move(options)),
-      max_age_ms_(options_.max_age_ms) {}
+      max_age_ms_(options_.max_age_ms),
+      exact_under_ms_(options_.exact_under_ms) {}
 
 std::optional<uint64_t> KeyCountCache::Get(uint8_t db) const {
   const std::lock_guard lock(mu_);
@@ -75,6 +76,14 @@ void KeyCountCache::MaybeRefresh() {
     run = ClaimLocked();
   }
   Submit(run);
+}
+
+bool KeyCountCache::ExactIsCheap() const {
+  const std::lock_guard lock(mu_);
+  if (!has_counts_ || options_.seq() == published_seq_) return false;  // none yet, or exact already
+  if (max_age_ms_.load(std::memory_order_relaxed) == 0) return true;
+  const int64_t under = exact_under_ms_.load(std::memory_order_relaxed);
+  return under > 0 && published_took_ms_ <= under;
 }
 
 void KeyCountCache::WhenFresh(bool require_new, FreshFn cb) {
@@ -202,6 +211,7 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
       stale_ = overlapped;
       published_started_ms_ = run.started_ms;
       published_seq_ = run.seq;
+      published_took_ms_ = clock_.NowMs() - run.started_ms;
       published = counts_;
     } else if (!IsScanCancelled(status) && status.code() != StatusCode::kUserError) {
       spdlog::warn("key recount failed: {}", status.ToString());  // a load or a full pool is no failure

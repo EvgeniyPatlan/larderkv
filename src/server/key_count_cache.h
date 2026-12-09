@@ -36,6 +36,7 @@ class KeyCountCache {
     std::function<uint64_t()> seq;         // moves on every committed write (the replog's last seq)
     std::function<bool()> is_replica;      // read as a recount starts
     int64_t max_age_ms = 60000;            // dbsize-max-age-ms
+    int64_t exact_under_ms = 100;          // dbsize-exact-under-ms
     size_t chunk_entries = kChunkEntries;  // tests shrink it
     std::function<void()> after_chunk;     // tests: runs on the pool between two chunks
     std::function<void()> before_submit;   // tests: runs as a claimed run is submitted; may throw
@@ -54,6 +55,10 @@ class KeyCountCache {
   // StartRecount if the counts are older than max_age_ms and seq moved since that recount started, or a
   // flush overlapped it (stale).
   void MaybeRefresh();
+  // Whether a plain DBSIZE should wait for a new recount (WhenFresh(true)) rather than answer from the
+  // counts: there are counts, seq moved since their recount started, and either max_age_ms is 0 or that
+  // recount took at most exact_under_ms (0 turns that rule off) from claim to publish, by the clock.
+  bool ExactIsCheap() const;
   // cb gets the counts once there are some (require_new false: at once if there are), or once a recount
   // that started after this call has finished (require_new true). Starts the recount it needs.
   void WhenFresh(bool require_new, FreshFn cb);
@@ -65,6 +70,7 @@ class KeyCountCache {
   // The node's role changed: recount, again after the running one if there is one (it counted the old way).
   void OnRoleChanged();
   void SetMaxAgeMs(int64_t ms) { max_age_ms_.store(ms, std::memory_order_relaxed); }
+  void SetExactUnderMs(int64_t ms) { exact_under_ms_.store(ms, std::memory_order_relaxed); }
 
  private:
   // What a recount started from.
@@ -98,6 +104,7 @@ class KeyCountCache {
   const Clock& clock_;
   const Options options_;
   std::atomic<int64_t> max_age_ms_;
+  std::atomic<int64_t> exact_under_ms_;
 
   mutable std::mutex mu_;
   bool has_counts_ = false;
@@ -110,6 +117,7 @@ class KeyCountCache {
   uint64_t last_id_ = 0;
   int64_t published_started_ms_ = 0;
   uint64_t published_seq_ = 0;
+  int64_t published_took_ms_ = 0;  // how long the published recount ran, claim to publish
   std::vector<Waiter> waiters_;
 };
 

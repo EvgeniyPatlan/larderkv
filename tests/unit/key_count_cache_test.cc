@@ -357,6 +357,35 @@ TEST_F(KeyCountCacheTest, ListenerReportsCommittedFlushes) {
             encoding::kNumDatabases);  // a load's wipe
 }
 
+// The exact-DBSIZE rule: only after a write, and only when the last recount was quick (claim to publish, by
+// the cache's clock) or max_age_ms is 0.
+TEST_F(KeyCountCacheTest, ExactIsCheapAfterWritesWhenTheLastRecountWasQuick) {
+  Set(0, "a");
+  Set(0, "b");
+  after_chunk = [this] { h.clock().Advance(150); };  // two chunks: the recount takes 150 ms
+  Make(/*chunk=*/1);
+  EXPECT_FALSE(cache->ExactIsCheap());  // no counts yet: DBSIZE parks for the first anyway
+  auto slow = WhenFresh(false);
+  ASSERT_TRUE(Wait(slow).status.ok());
+  EXPECT_FALSE(cache->ExactIsCheap());  // nothing written since
+  Set(0, "c");
+  EXPECT_FALSE(cache->ExactIsCheap());  // 150 ms > 100 ms
+  cache->SetMaxAgeMs(0);
+  EXPECT_TRUE(cache->ExactIsCheap());  // max age 0: always exact
+  cache->SetMaxAgeMs(kMaxAge);
+  cache->SetExactUnderMs(150);
+  EXPECT_TRUE(cache->ExactIsCheap());
+  cache->SetExactUnderMs(0);
+  EXPECT_FALSE(cache->ExactIsCheap());  // the duration rule off
+  after_chunk = nullptr;
+  cache->SetExactUnderMs(100);
+  auto quick = WhenFresh(true);
+  ASSERT_TRUE(Wait(quick).status.ok());
+  EXPECT_FALSE(cache->ExactIsCheap());  // nothing written since
+  Set(0, "d");
+  EXPECT_TRUE(cache->ExactIsCheap());  // 0 ms
+}
+
 // Final review M2: a throw while submitting a claimed run ends that run, so later recounts still start.
 TEST_F(KeyCountCacheTest, ThrowingSubmitEndsTheRun) {
   Set(0, "a");

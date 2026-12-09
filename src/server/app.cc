@@ -152,6 +152,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   count_options.seq = [this] { return repl_log_->last(); };  // every commit, a replica's applied ones too
   count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()
   count_options.max_age_ms = startup.dbsize_max_age_ms;
+  count_options.exact_under_ms = startup.dbsize_exact_under_ms;
   key_counts_ = std::make_unique<KeyCountCache>(*engine_, *scans_, clock_, std::move(count_options));
   commit_listener_->SetCounts(key_counts_.get());  // before any commit: Create's Recover comes later
   ExpireReaper::Options reaper_options;
@@ -321,6 +322,7 @@ Status App::CreateReplication() {
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
     key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
+    key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
     ConfigureFlushGuard(v);
     replication_->RefreshConfig([this] { return config_->Snapshot(); });
   });

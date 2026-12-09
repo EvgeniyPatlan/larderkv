@@ -45,7 +45,7 @@ TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Foc
       ASSERT_EQ(c->Command({"SET", "e" + std::to_string(i), "v", "PX", "3000"}).str, "OK");
     }
     // Still live and not yet reaped, so the later count really comes from the restart.
-    EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 50);
+    EXPECT_EQ(c->Command({"DBSIZE"}).integer, 50);
     EXPECT_EQ(InfoField(*c, "stats", "expired_keys"), 0);
     EXPECT_EQ(s.Terminate(), 0);
   }
@@ -54,7 +54,7 @@ TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Foc
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"GET", "e0"}).type, RespValue::Type::kNull);
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
   int64_t expired = 0;
   for (int i = 0; i < 100 && expired < 50; ++i) {
     expired = InfoField(*c, "stats", "expired_keys");
@@ -84,12 +84,12 @@ TEST(PersistenceIT, FlushDbOnHighDbLeavesOtherDbsOnRealBackend) {
   EXPECT_EQ(c->Command({"SET", "zero", "v0"}).str, "OK");
   EXPECT_EQ(c->Command({"SELECT", "15"}).str, "OK");
   EXPECT_EQ(c->Command({"SET", "fifteen", "v15"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 1);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 1);
   EXPECT_EQ(c->Command({"FLUSHDB"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
   EXPECT_EQ(c->Command({"SELECT", "0"}).str, "OK");
   EXPECT_EQ(c->Command({"GET", "zero"}).str, "v0");
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 1);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 1);
 }
 
 }  // namespace

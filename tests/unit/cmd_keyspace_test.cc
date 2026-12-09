@@ -132,6 +132,7 @@ TEST_F(KeyspaceCmds, DbSizeScanRepliesOk) {
 }
 
 TEST_F(KeyspaceCmds, DbSizeFreshSeesNewKeys) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
   EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));            // the cached count: young, so no recount yet
@@ -141,6 +142,7 @@ TEST_F(KeyspaceCmds, DbSizeFreshSeesNewKeys) {
 }
 
 TEST_F(KeyspaceCmds, DbSizeRefreshesWhenOldAndWritten) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
   EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
   h.clock().Advance(h.services.config().Snapshot().dbsize_max_age_ms + 1);
@@ -150,6 +152,58 @@ TEST_F(KeyspaceCmds, DbSizeRefreshesWhenOldAndWritten) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
+}
+
+// Plain DBSIZE after writes waits for an exact recount when the last one was cheap (dbsize-exact-under-ms,
+// 100 by default; the harness's clock does not move during one, so each takes 0 ms), as Redis's is exact.
+TEST_F(KeyspaceCmds, DbSizeIsExactAfterWritesWhenARecountIsCheap) {
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), "");  // parked for a recount started after the call
+  EXPECT_EQ(h.TakeParked(CommandHarness::kParkedWait), std::vector<std::string>{Int(1)});
+  EXPECT_EQ(h.Run({"DEL", "x"}), Int(1));
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+}
+
+// No write since the last recount: its count is exact, so DBSIZE answers at once without another recount.
+TEST_F(KeyspaceCmds, DbSizeWithoutWritesAnswersAtOnce) {
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
+  const uint64_t started = h.services.key_counts().started();
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(1));
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(1));
+  EXPECT_EQ(h.services.key_counts().started(), started);
+}
+
+// A plain DBSIZE that would wait for an exact count, with the scan pool's queue full, answers the stored
+// count rather than an error; DBSIZE FRESH reports the full queue.
+TEST_F(KeyspaceCmds, DbSizeWithAFullScanQueueAnswersTheStoredCount) {
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  test::ScanPoolHold hold(h.services.scans());
+  while (h.services.scans().Submit({nullptr, [] {}, {}})) {
+  }
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), Err(kErrScanQueueFull));
+}
+
+// A recount too slow for the rule (here: the rule off) leaves plain DBSIZE instant and behind.
+TEST_F(KeyspaceCmds, DbSizeAfterASlowRecountAnswersAtOnce) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(0));
+}
+
+// dbsize-max-age-ms 0 waits for an exact count after any write, whatever a recount costs.
+TEST_F(KeyspaceCmds, DbSizeMaxAgeZeroIsAlwaysExact) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());
+  ASSERT_TRUE(h.services.config_.Set("dbsize-max-age-ms", "0", true).ok());
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  for (int i = 1; i <= 3; ++i) {
+    EXPECT_EQ(h.Run({"SET", "k" + std::to_string(i), "1"}), kOk);
+    EXPECT_EQ(h.Run({"DBSIZE"}), Int(i));
+  }
 }
 
 // INFO keyspace prints the same cached counts, and refreshes them as DBSIZE does (final review I2); another
@@ -198,6 +252,7 @@ TEST_F(KeyspaceCmds, DbSizeInsideMultiExact) {
 }
 
 TEST_F(KeyspaceCmds, FlushAllZeroesDbSizeAtOnce) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"SET", "a", "1"}), kOk);
   h.session.db = 2;
   EXPECT_EQ(h.Run({"SET", "b", "1"}), kOk);
@@ -211,6 +266,7 @@ TEST_F(KeyspaceCmds, FlushAllZeroesDbSizeAtOnce) {
 // The count drops when the flush commits (FlushCountListener), not when a queued FLUSHALL runs: an EXEC whose
 // commit fails leaves it as it was (R13 #1).
 TEST_F(KeyspaceCmds, FlushInAFailedExecKeepsDbSize) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"MSET", "a", "1", "b", "2"}), kOk);
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(2));
   EXPECT_EQ(h.Run({"MULTI"}), kOk);
@@ -226,6 +282,7 @@ TEST_F(KeyspaceCmds, FlushInAFailedExecKeepsDbSize) {
 }
 
 TEST_F(KeyspaceCmds, FlushDbZeroesOnlyThatDbsSize) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"SET", "a", "1"}), kOk);
   h.session.db = 2;
   EXPECT_EQ(h.Run({"SET", "b", "1"}), kOk);

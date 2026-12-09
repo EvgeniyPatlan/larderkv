@@ -70,7 +70,7 @@ void ExpectDiscarded(TestServer& r, RespClient& rc) {
   EXPECT_NE(r.StderrSinceStart().find("interrupted full synchronisation"), std::string::npos)
       << r.StderrSinceStart();
   EXPECT_EQ(rc.Command({"DBSIZE"}).integer, 0);  // the startup recount's (issue #2); parks until it is done
-  EXPECT_EQ(rc.Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(rc.Command({"DBSIZE"}).integer, 0);
   EXPECT_EQ(Digest(rc), kZeroDigest);
   EXPECT_EQ(rc.Command({"EXISTS", "standalone-key"}).integer, 0);  // wiped by the start txn, not revived
 }
@@ -147,7 +147,7 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
                {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval"}, .dir = dir.str()});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
-  ASSERT_EQ(rc->Command({"DBSIZE", "FRESH"}).integer, 1);  // the cache holds the pre-load count
+  ASSERT_EQ(rc->Command({"DBSIZE"}).integer, 1);  // the cache holds the pre-load count
   Follow(r, m);
   ASSERT_TRUE(WaitFor([&] { return LoadStarted(*rc); }, 10s));
   std::this_thread::sleep_for(1s);  // the master writes ~60 KB in milliseconds; the replica needs 6 s
@@ -157,7 +157,7 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   // Issue #2 (spec §7.6): the load dropped the cached count and its end recounts; a plain DBSIZE never
   // answers the pre-load 1 (it parks until that recount is done).
   EXPECT_EQ(rc->Command({"DBSIZE"}).integer, kSmall);
-  ASSERT_EQ(rc->Command({"DBSIZE", "FRESH"}).integer, kSmall) << "the end txn did not commit";
+  ASSERT_EQ(rc->Command({"DBSIZE"}).integer, kSmall) << "the end txn did not commit";
   rc.reset();
   r.Kill9();
   r.Restart(ReplicaOfArgs(m));
@@ -165,7 +165,7 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   ASSERT_NE(rc, nullptr);
   EXPECT_EQ(r.StderrSinceStart().find("interrupted full synchronisation"), std::string::npos)
       << r.StderrSinceStart();
-  EXPECT_EQ(rc->Command({"DBSIZE", "FRESH"}).integer, kSmall);
+  EXPECT_EQ(rc->Command({"DBSIZE"}).integer, kSmall);
   EXPECT_EQ(Digest(*rc), digest);
   m.Resume();
   ASSERT_TRUE(WaitConnected(r, 120s));
@@ -198,7 +198,7 @@ TEST(FullSync, MasterKill9DuringTransferThenConverges) {
   load.Stop();
   ReportLoad(load);
   ASSERT_TRUE(WaitFor([&] { return !Loading(*rc); }, 70s));
-  EXPECT_EQ(rc->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(rc->Command({"DBSIZE"}).integer, 0);
   EXPECT_EQ(Digest(*rc), kZeroDigest);
   m.Restart({"--sync-mode", "full"});  // rdb-key-save-delay was runtime-only: back to 0
   ASSERT_TRUE(WaitConnected(r, 120s));

@@ -64,7 +64,7 @@ TEST(MultiIT, ExecDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-
   ASSERT_EQ(r.type, RespValue::Type::kArray);
   ASSERT_EQ(r.elements.size(), 40U);
   for (const auto& e : r.elements) EXPECT_EQ(e.integer, 1);
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
 }
 
 TEST(MultiIT, ExecIsIsolatedFromConcurrentWriters) {  // Review Focus #2

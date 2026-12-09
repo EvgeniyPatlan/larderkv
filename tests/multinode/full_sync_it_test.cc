@@ -160,7 +160,7 @@ TEST(FullSyncIT, MasterSilentDuringTheTransferTimesOutThenRetries) {  // Review 
   ASSERT_TRUE(WaitFor([&] { return Loading(*rc); }, 10s));
   m.Pause();
   ASSERT_TRUE(WaitFor([&] { return !Loading(*rc); }, 10s));
-  EXPECT_EQ(rc->Command({"DBSIZE", "FRESH"}).integer, 0);  // the partial load was discarded, never served
+  EXPECT_EQ(rc->Command({"DBSIZE"}).integer, 0);  // the partial load was discarded, never served
   m.Resume();
   ASSERT_EQ(mc->Command({"CONFIG", "SET", "rdb-key-save-delay", "0"}).str, "OK");
   ASSERT_TRUE(WaitConnected(r, 60s));

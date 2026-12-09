@@ -123,7 +123,11 @@ class FakeServerServices final : public ServerServices {
     // B1: every meta Put of the (empty) storage feeds the filter, so it is complete from the start.
     storage_.SetMetaPutHook(&special_keys_);
     special_keys_.MarkReady();
-    config_.SetOnChange([this](const ConfigValues& v) { special_keys_.set_enabled(v.blind_set); });
+    config_.SetOnChange([this](const ConfigValues& v) {
+      special_keys_.set_enabled(v.blind_set);
+      key_counts_.SetMaxAgeMs(v.dbsize_max_age_ms);
+      key_counts_.SetExactUnderMs(v.dbsize_exact_under_ms);
+    });
     replication_.log = &repl_log_;
     engine_.SetScanBarrier(&scans_);
     commit_listener_.SetCounts(&key_counts_);
@@ -160,6 +164,7 @@ class FakeServerServices final : public ServerServices {
     o.seq = [this] { return repl_log_.last(); };
     o.is_replica = [this] { return replication().IsReplica(); };
     o.max_age_ms = config_.Snapshot().dbsize_max_age_ms;
+    o.exact_under_ms = config_.Snapshot().dbsize_exact_under_ms;
     return o;
   }
 

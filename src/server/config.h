@@ -101,6 +101,9 @@ struct ConfigValues {
   uint64_t scan_queue_max = 64;
   // DBSIZE's cached count is recounted once it is older than this and keys were written since (runtime).
   int64_t dbsize_max_age_ms = 60000;
+  // A plain DBSIZE after writes waits for an exact recount when the last one took at most this long (0 =
+  // never by this rule; dbsize-max-age-ms 0 always waits) (runtime).
+  int64_t dbsize_exact_under_ms = 100;
 
   // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
   // after <ms> from another thread (startup only).

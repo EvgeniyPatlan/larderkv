@@ -320,7 +320,7 @@ TEST(ManifestDamage, AnEmptyDirectoryStarts) {
   TestServer srv(LARDERKV_SERVER_BIN, {.extra_args = kLostNameArgs, .dir = dir.str()});
   auto c = srv.Connect();
   ASSERT_NE(c, nullptr);
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
   EXPECT_EQ(srv.Terminate(), 0);
 }
 

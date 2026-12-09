@@ -70,7 +70,7 @@ TEST(ScriptingIT, EvalDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-ra
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 40; ++i) ASSERT_EQ(c->Command({"HSET", "h" + std::to_string(i), "f", "v"}).integer, 1);
   EXPECT_EQ(c->Command({"EVAL", "for i=0,39 do redis.call('del','h'..i) end return 1", "0"}).integer, 1);
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
 }
 
 TEST(ScriptingIT, KillDuringEvalIsAllOrNothing) {  // Review Focus #1

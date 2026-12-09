@@ -84,8 +84,8 @@ func TestKeyspace(t *testing.T) {
 	})
 
 	t.Run("DBSize", func(t *testing.T) {
-		// larderkv: DBSIZE answers from a background count; DBSIZE FRESH waits for a new one (Kvrocks: dbsize scan)
-		require.EqualValues(t, 6, rdb.Do(ctx, "dbsize", "fresh").Val())
+		// larderkv: DBSIZE is exact; no "scan" mode
+		require.EqualValues(t, 6, rdb.Do(ctx, "dbsize").Val())
 	})
 
 	t.Run("KEYS with non-trivial patterns", func(t *testing.T) {
@@ -130,8 +130,8 @@ func TestKeyspace(t *testing.T) {
 	t.Run("DEL all keys", func(t *testing.T) {
 		vals := rdb.Keys(ctx, "*").Val()
 		require.EqualValues(t, len(vals), rdb.Del(ctx, vals...).Val())
-		// larderkv: DBSIZE answers from a background count; DBSIZE FRESH waits for a new one (Kvrocks: dbsize scan)
-		require.EqualValues(t, 0, rdb.Do(ctx, "dbsize", "fresh").Val())
+		// larderkv: DBSIZE is exact; no "scan" mode
+		require.EqualValues(t, 0, rdb.Do(ctx, "dbsize").Val())
 	})
 
 	t.Run("EXISTS", func(t *testing.T) {

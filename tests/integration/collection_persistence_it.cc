@@ -85,7 +85,7 @@ TEST(CollectionPersistenceIT, CollectionsThatExpiredWhileDownAreReaped) {
   TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
   int64_t expired = 0;
   for (int i = 0; i < 100 && expired < 20; ++i) {
     expired = InfoField(*c, "stats", "expired_keys");
