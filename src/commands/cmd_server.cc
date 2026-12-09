@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "commands/all_commands.h"
@@ -9,6 +11,7 @@
 #include "commands/server_services.h"
 #include "common/string_util.h"
 #include "script/script_engine.h"
+#include "server/key_count_cache.h"
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
 
@@ -144,8 +147,21 @@ void UnknownSub(ExecContext& ctx, const std::string& sub, std::string_view cmd) 
                   std::string(cmd) + " HELP.");
 }
 
+// Whether FormatInfo prints the section `name` for these arguments.
+bool InfoShows(const std::vector<std::string>& sections, std::string_view name) {
+  if (sections.empty()) return true;
+  return std::any_of(sections.begin(), sections.end(), [name](const std::string& s) {
+    return EqualsIgnoreCase(s, name) || EqualsIgnoreCase(s, "default") || EqualsIgnoreCase(s, "all") ||
+           EqualsIgnoreCase(s, "everything");
+  });
+}
+
 void Info(ExecContext& ctx, const ArgList& argv) {
-  ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), {argv.begin() + 1, argv.end()}));
+  const std::vector<std::string> sections(argv.begin() + 1, argv.end());
+  // Keyspace shows the cached key counts: as with DBSIZE, an old count after writes starts a recount (issue
+  // #2), so a monitor scraping INFO sees it move.
+  if (InfoShows(sections, "keyspace")) ctx.server.key_counts().MaybeRefresh();
+  ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), sections));
 }
 
 void ConfigGet(ExecContext& ctx, const ArgList& argv) {

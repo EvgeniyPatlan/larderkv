@@ -28,7 +28,7 @@ class KeyCountCache {
   using Counts = std::array<uint64_t, encoding::kNumDatabases>;
   // Called once, from whichever thread ends the wait, never under the cache's lock. Not ok: the recount
   // failed (ScanCancelledStatus() for a load's cancel, kErrScanQueueFull / kErrShuttingDown when the pool
-  // refused it); counts are then all 0.
+  // refused it, kInternal when submitting it threw); counts are then all 0.
   using FreshFn = std::function<void(Status, const Counts&)>;
   static constexpr size_t kChunkEntries = 65536;
 
@@ -38,6 +38,7 @@ class KeyCountCache {
     int64_t max_age_ms = 60000;            // dbsize-max-age-ms
     size_t chunk_entries = kChunkEntries;  // tests shrink it
     std::function<void()> after_chunk;     // tests: runs on the pool between two chunks
+    std::function<void()> before_submit;   // tests: runs as a claimed run is submitted; may throw
   };
 
   KeyCountCache(Engine& engine, ScanExecutor& scans, const Clock& clock, Options options);

@@ -8,6 +8,7 @@
 #include "commands/reply_util.h"
 #include "common/crc16.h"
 #include "encoding/key_codec.h"
+#include "server/key_count_cache.h"
 #include "support/command_harness.h"
 #include "types/errors.h"
 #include "types/format_version.h"
@@ -149,6 +150,33 @@ TEST_F(KeyspaceCmds, DbSizeRefreshesWhenOldAndWritten) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
+}
+
+// INFO keyspace prints the same cached counts, and refreshes them as DBSIZE does (final review I2); another
+// section leaves them alone.
+TEST_F(KeyspaceCmds, InfoKeyspaceRefreshesWhenOldAndWritten) {
+  KeyCountCache& counts = h.services.key_counts();
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  const int64_t max_age = h.services.config().Snapshot().dbsize_max_age_ms;
+  const uint64_t started = counts.started();
+  auto wait_count = [&](uint64_t n) {
+    const auto deadline = std::chrono::steady_clock::now() + CommandHarness::kParkedWait;
+    while (counts.Get(0) != n && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return counts.Get(0) == n;
+  };
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  h.clock().Advance(max_age + 1);
+  h.Run({"INFO", "stats"});
+  EXPECT_EQ(counts.started(), started);  // not a keyspace request
+  h.Run({"INFO", "keyspace"});
+  EXPECT_EQ(counts.started(), started + 1);
+  EXPECT_TRUE(wait_count(1));
+  EXPECT_EQ(h.Run({"SET", "y", "1"}), kOk);
+  h.clock().Advance(max_age + 1);
+  h.Run({"INFO"});  // every section, keyspace included
+  EXPECT_TRUE(wait_count(2));
 }
 
 // Redis 7.2's DBSIZE takes no argument: anything but SCAN / FRESH gets its arity error, word for word.

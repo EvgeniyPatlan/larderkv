@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <set>
 #include <string>
 #include <thread>
@@ -10,10 +12,12 @@
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
 #include "server/parked_call.h"
+#include "server/scan_executor.h"
 #include "support/command_harness.h"
 #include "support/scan_reply.h"
 #include "types/cursor_store.h"
 #include "types/scan.h"
+#include "types/string_type.h"
 
 namespace larderkv {
 namespace {
@@ -28,14 +32,21 @@ using test::ScanReply;
 struct ScanCmds : ::testing::Test {
   CommandHarness h;
   std::string Run(std::initializer_list<const char*> a) { return h.Run(ArgList(a.begin(), a.end())); }
-  void FillKeys(int n) {  // MSET in batches: one SET per key is too slow for tens of thousands
+  // Writes "k<i>" = "v" straight through the engine, 1000 keys per exclusive write: one MSET per key batch
+  // costs too much under TSan (its per-key stripe locks, and a batch over 64 locks trips TSan's deadlock
+  // detector).
+  void FillKeys(int n) {
     for (int base = 0; base < n; base += 1000) {
-      ArgList argv = {"MSET"};
-      for (int i = base; i < std::min(n, base + 1000); ++i) {
-        argv.push_back("k" + std::to_string(i));
-        argv.push_back("v");
-      }
-      h.Run(argv);
+      const Status st = h.services.engine().WriteExclusive([&](WriteTxn& txn, int64_t now_ms) {
+        for (int i = base; i < std::min(n, base + 1000); ++i) {
+          SetResult ignored;
+          if (Status s = StringSet(txn, 0, "k" + std::to_string(i), "v", SetOptions{}, now_ms, &ignored);
+              !s.ok())
+            return s;
+        }
+        return Status::Ok();
+      });
+      ASSERT_TRUE(st.ok()) << st.ToString();
     }
   }
   std::multiset<std::string> FullScan(std::vector<std::string> extra = {}) {
@@ -347,6 +358,50 @@ TEST_F(ScanCmds, KeysWhenThePoolQueueIsFullIsBusy) {
 TEST_F(ScanCmds, KeysAfterThePoolStoppedIsShuttingDown) {
   h.services.scans().Stop();
   EXPECT_EQ(Run({"KEYS", "*"}), Err("ERR server is shutting down"));
+}
+
+// The hidden scan-key-delay-us knob for one test (it is process-wide).
+struct ScopedScanKeyDelay {
+  explicit ScopedScanKeyDelay(int us) { SetScanKeyDelayUs(us); }
+  ~ScopedScanKeyDelay() { SetScanKeyDelayUs(0); }
+  ScopedScanKeyDelay(const ScopedScanKeyDelay&) = delete;
+  ScopedScanKeyDelay& operator=(const ScopedScanKeyDelay&) = delete;
+};
+
+TEST(ScanCancelPoll, EveryKCancelCheckEveryEntriesOrEveryEntryWithTheDelay) {
+  std::atomic<bool> cancel{true};
+  EXPECT_TRUE(ScanCancelPoll(0, &cancel));
+  EXPECT_FALSE(ScanCancelPoll(1, &cancel));
+  EXPECT_TRUE(ScanCancelPoll(kCancelCheckEvery, &cancel));
+  EXPECT_FALSE(ScanCancelPoll(0, nullptr));
+  const ScopedScanKeyDelay delay(2000);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_TRUE(ScanCancelPoll(1, &cancel));
+  EXPECT_GE(std::chrono::steady_clock::now() - t0, std::chrono::microseconds(2000));
+  EXPECT_FALSE(ScanCancelPoll(1, nullptr));
+}
+
+// Final review M3: a KEYS that shutdown cancels, queued or running, answers as shutdown, not as a load.
+TEST_F(ScanCmds, KeysQueuedAtShutdownIsShuttingDown) {
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  std::thread stop([&] { h.services.scans().Stop(); });  // waits for the hold too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrShuttingDown)});
+  hold.Release();
+  stop.join();
+}
+
+TEST_F(ScanCmds, KeysRunningAtShutdownIsShuttingDown) {
+  FillKeys(100);
+  const ScopedScanKeyDelay delay(100'000);  // 0.1 s per key: the scan runs for 10 s unless cancelled
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (h.services.scans().running() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(h.services.scans().running(), 1u);
+  h.services.scans().Stop();
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrShuttingDown)});
 }
 
 // A full-sync load cancels the queued job: its client gets -LOADING, as for any command during a load.

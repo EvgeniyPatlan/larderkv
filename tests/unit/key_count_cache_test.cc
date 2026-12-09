@@ -10,7 +10,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "encoding/key_codec.h"
@@ -353,6 +355,24 @@ TEST_F(KeyCountCacheTest, ListenerReportsCommittedFlushes) {
   for (uint8_t db : {0, 3}) EXPECT_EQ(cache->Get(db), 0u) << int(db);
   EXPECT_EQ(FlushedDbs({{ColumnFamily::kMeta, std::string(1, '\0'), "", false}}).size(),
             encoding::kNumDatabases);  // a load's wipe
+}
+
+// Final review M2: a throw while submitting a claimed run ends that run, so later recounts still start.
+TEST_F(KeyCountCacheTest, ThrowingSubmitEndsTheRun) {
+  Set(0, "a");
+  KeyCountCache::Options o = Opts();
+  bool throw_next = true;
+  o.before_submit = [&throw_next] {
+    if (std::exchange(throw_next, false)) throw std::runtime_error("no memory");
+  };
+  cache = std::make_unique<KeyCountCache>(h.services.engine(), pool, h.clock(), std::move(o));
+  auto f = WhenFresh(false);
+  const Fresh r = Wait(f);
+  EXPECT_EQ(r.status.code(), StatusCode::kInternal) << r.status.ToString();
+  EXPECT_FALSE(cache->running());
+  cache->StartRecount();
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->Get(0), 1u);
 }
 
 TEST_F(KeyCountCacheTest, StoppedPoolFailsWaiters) {

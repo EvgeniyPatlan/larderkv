@@ -133,6 +133,17 @@ TEST(ParkedCallTest, DebugParkParksThenDeliversOk) {
   EXPECT_EQ(h.Run({"DEBUG", "PARK", "x"}), Err(kErrNotInteger));
 }
 
+// M8: <ms> is capped, so a parked call cannot hold its thread for long; the cap itself parks.
+TEST(ParkedCallTest, DebugParkCapsTheDelay) {
+  CommandHarness h;
+  ASSERT_TRUE(h.services.config_.Set("debug-park-command", "yes", false).ok());
+  EXPECT_EQ(h.Run({"DEBUG", "PARK", "60001"}), Err("ERR DEBUG PARK takes at most 60000 ms"));
+  EXPECT_EQ(h.session.parked, nullptr);
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);  // inside MULTI it would sleep inline: refused there too
+  EXPECT_EQ(h.Run({"DEBUG", "PARK", "999999999"}), "+QUEUED\r\n");
+  EXPECT_EQ(h.Run({"EXEC"}), "*1\r\n" + Err("ERR DEBUG PARK takes at most 60000 ms"));
+}
+
 TEST(ParkedCallTest, DebugParkInsideMultiRunsInline) {
   CommandHarness h;
   ASSERT_TRUE(h.services.config_.Set("debug-park-command", "yes", false).ok());

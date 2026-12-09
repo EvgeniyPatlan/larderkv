@@ -124,25 +124,35 @@ void KeyCountCache::OnRoleChanged() {
   StartRecount();
 }
 
+// The run is claimed (running_ set): every path out ends it with Finish, a throw building the job too.
 void KeyCountCache::Submit(const Run& run) {
-  auto cancel = std::make_shared<std::atomic<bool>>(false);  // set by a load's barrier and Stop (R1)
-  ScanExecutor::Job job;
-  job.cancel = cancel;
-  job.run = [this, run, cancel] {
-    Status st;
-    Counts counts{};
-    try {
-      st = Count(run, *cancel, &counts);
-    } catch (const std::exception& e) {
-      st = Status::Internal(std::string("key recount: ") + e.what());
-    } catch (...) {
-      st = Status::Internal("key recount: unknown exception");
-    }
-    Finish(run, std::move(st), counts);
-  };
-  job.on_dropped = [this, run] { Finish(run, ScanCancelledStatus(), {}); };
-  if (scans_.Submit(std::move(job))) return;
-  Finish(run, Status::UserError(std::string(scans_.stopped() ? kErrShuttingDown : kErrScanQueueFull)), {});
+  Status refused;
+  try {
+    if (options_.before_submit) options_.before_submit();
+    auto cancel = std::make_shared<std::atomic<bool>>(false);  // set by a load's barrier and Stop (R1)
+    ScanExecutor::Job job;
+    job.cancel = cancel;
+    job.run = [this, run, cancel] {
+      Status st;
+      Counts counts{};
+      try {
+        st = Count(run, *cancel, &counts);
+      } catch (const std::exception& e) {
+        st = Status::Internal(std::string("key recount: ") + e.what());
+      } catch (...) {
+        st = Status::Internal("key recount: unknown exception");
+      }
+      Finish(run, std::move(st), counts);
+    };
+    job.on_dropped = [this, run] { Finish(run, ScanCancelledStatus(), {}); };
+    if (scans_.Submit(std::move(job))) return;
+    refused = Status::UserError(std::string(scans_.stopped() ? kErrShuttingDown : kErrScanQueueFull));
+  } catch (const std::exception& e) {
+    refused = Status::Internal(std::string("submitting a key recount: ") + e.what());
+  } catch (...) {
+    refused = Status::Internal("submitting a key recount: unknown exception");
+  }
+  Finish(run, std::move(refused), {});
 }
 
 // R12: on a pool thread; each chunk over a fresh view opened with the job's cancel flag, and nothing else

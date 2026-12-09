@@ -122,10 +122,15 @@ void DebugDigestSlots(ExecContext& ctx, const ArgList& argv) {
 }
 
 // Issue #2, test only (debug-park-command, startup only; ruling R3): parks the call, and a detached thread
-// delivers +OK after <ms>. Where the call cannot park (MULTI) it sleeps inline. Not in DEBUG HELP.
+// delivers +OK after <ms>. Where the call cannot park (MULTI) it sleeps inline. Not in DEBUG HELP. <ms> is at
+// most kMaxDebugParkMs, so a parked call (and its thread) cannot outlive a test by much.
+constexpr int64_t kMaxDebugParkMs = 60000;
 void DebugPark(ExecContext& ctx, const std::string& arg) {
   int64_t ms = 0;
   if (!ParseInt64(arg, &ms) || ms < 0) return ctx.reply.Error(kErrNotInteger);
+  if (ms > kMaxDebugParkMs) {
+    return ctx.reply.Error("ERR DEBUG PARK takes at most " + std::to_string(kMaxDebugParkMs) + " ms");
+  }
   std::shared_ptr<ParkedCall> parked = ParkCall(ctx);
   if (parked == nullptr) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));

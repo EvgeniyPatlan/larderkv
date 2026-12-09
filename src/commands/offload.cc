@@ -26,9 +26,15 @@ std::string EncodedError(int protocol, std::string_view message) {
   return reply.Take();
 }
 
-// A failure's reply: a cancelled scan answers as a load does (spec §7.6), the rest as inline.
-std::string FailureReply(int protocol, uint64_t client_id, const Status& st) {
-  if (IsScanCancelled(st)) return EncodedError(protocol, kErrLoading);
+// A cancelled job's reply: the pool stopping is shutdown, any other cancel a load (spec §7.6); a client that
+// left gets neither (Deliver drops it).
+std::string CancelledReply(int protocol, const ScanExecutor& pool) {
+  return EncodedError(protocol, pool.stopped() ? kErrShuttingDown : kErrLoading);
+}
+
+// A failure's reply: a cancelled scan as CancelledReply says, the rest as inline.
+std::string FailureReply(int protocol, uint64_t client_id, const Status& st, const ScanExecutor& pool) {
+  if (IsScanCancelled(st)) return CancelledReply(protocol, pool);
   resp::ReplyBuilder reply(protocol);
   ReplyError(reply, client_id, st);
   return reply.Take();
@@ -36,14 +42,15 @@ std::string FailureReply(int protocol, uint64_t client_id, const Status& st) {
 
 // One pool job: open the view (the gate is held only for that), run the work, encode its reply. The view
 // is closed before the reply leaves.
-std::string RunJob(Engine& engine, const OffloadWork& work, const std::atomic<bool>& cancel,
-                   bool allow_while_loading, int protocol, uint64_t client_id) {
+std::string RunJob(Engine& engine, const ScanExecutor& pool, const OffloadWork& work,
+                   const std::atomic<bool>& cancel, bool allow_while_loading, int protocol,
+                   uint64_t client_id) {
   try {
     Result<ScanView> scan = engine.OpenScanView(allow_while_loading, &cancel);
-    if (!scan.ok()) return FailureReply(protocol, client_id, scan.status());
+    if (!scan.ok()) return FailureReply(protocol, client_id, scan.status(), pool);
     resp::ReplyBuilder reply(protocol);
     const Status st = work(*scan->view, scan->now_ms, cancel, reply);
-    if (!st.ok()) return FailureReply(protocol, client_id, st);
+    if (!st.ok()) return FailureReply(protocol, client_id, st, pool);
     return reply.Take();
   } catch (const std::exception& e) {
     spdlog::error("command failed for client id={}: {}", client_id, e.what());
@@ -77,12 +84,12 @@ void RunOffloaded(ExecContext& ctx, OffloadWork work, bool allow_while_loading) 
   ScanExecutor& pool = ctx.server.scans();
   ScanExecutor::Job job;
   job.cancel = parked->shared_cancel_flag();  // one flag: disconnect, load and shutdown (ruling R1)
-  job.run = [parked, work = std::move(work), &engine, cancel = job.cancel, allow_while_loading, protocol,
-             client_id] {
-    parked->Deliver(RunJob(engine, work, *cancel, allow_while_loading, protocol, client_id));
+  job.run = [parked, work = std::move(work), &engine, &pool, cancel = job.cancel, allow_while_loading,
+             protocol, client_id] {
+    parked->Deliver(RunJob(engine, pool, work, *cancel, allow_while_loading, protocol, client_id));
   };
-  // Cancelled while queued: by a load (or shutdown), or by the client leaving, whose reply Deliver drops.
-  job.on_dropped = [parked, protocol] { parked->Deliver(EncodedError(protocol, kErrLoading)); };
+  // Cancelled while queued: by a load, by shutdown, or by the client leaving, whose reply Deliver drops.
+  job.on_dropped = [parked, protocol, &pool] { parked->Deliver(CancelledReply(protocol, pool)); };
   if (pool.Submit(std::move(job))) return;
   parked->Deliver(EncodedError(protocol, pool.stopped() ? kErrShuttingDown : kErrScanQueueFull));
 }
