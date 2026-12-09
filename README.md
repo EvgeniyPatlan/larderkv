@@ -19,7 +19,7 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 - `SELECT` across 16 databases.
 - `DBSIZE` answers from a per-database count that a background scan refreshes (`dbsize-max-age-ms`, default 60000), so it does not stall the server on a large keyspace. `DBSIZE SCAN` starts a recount and replies `+OK` (as in Kvrocks); `DBSIZE FRESH` waits for a recount that started after the call. Flushes zero the count, replicas included.
 - `KEYS` and `DEBUG DIGEST` run on a scan pool (`scan-threads`, `scan-queue-max`), not on the network threads. `KEYS` still reads one snapshot, so it is point-in-time. `scan_jobs_running` in `INFO stats` counts the running scans.
-- A replica's full-sync load cancels running scans and their clients get `-LOADING`. So does a shutdown, just before the connection closes. A client that disconnects cancels its own scan.
+- A replica's full-sync load cancels running scans and their clients get `-LOADING`. At shutdown a waiting client gets `-LOADING` or `-ERR server is shutting down` (a `DBSIZE FRESH` waiter or a refused new scan gets the latter), just before the connection closes. A client that disconnects cancels its own scan.
 - One `SCAN` call examines at most 32768 entries, so a huge `COUNT` returns fewer keys per call, which Redis allows.
 - Inside `MULTI` or Lua, `KEYS`, `DBSIZE` and `DEBUG DIGEST` still run inline and can stall the server on a huge keyspace.
 
