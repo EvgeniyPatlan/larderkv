@@ -126,6 +126,7 @@ class FakeServerServices final : public ServerServices {
     config_.SetOnChange([this](const ConfigValues& v) { special_keys_.set_enabled(v.blind_set); });
     replication_.log = &repl_log_;
     engine_.SetScanBarrier(&scans_);
+    commit_listener_.SetCounts(&key_counts_);
     if (Status st = repl_log_.Recover(); !st.ok())
       throw std::runtime_error("ReplLog::Recover: " + st.ToString());
     const Status st = oids_.Init();
@@ -186,7 +187,8 @@ class FakeServerServices final : public ServerServices {
                        return repl_log_.CommitStandalone(ops);
                      }};  // after storage_ and repl_log_
   // Declared after what it references.
-  Engine engine_{storage_, locks_, clock_, nullptr, &watches_, &repl_log_};
+  FlushCountListener commit_listener_{nullptr};  // tells key_counts_ about committed flushes
+  Engine engine_{storage_, locks_, clock_, &commit_listener_, &watches_, &repl_log_};
   // Before scans_, whose jobs use it: the pool stops (joining them) first.
   KeyCountCache key_counts_{engine_, scans_, clock_, CountOptions()};
   // After engine_ (its barrier, woken through it): stopped, so it holds no job, before engine_ goes.

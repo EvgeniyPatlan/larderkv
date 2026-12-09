@@ -106,6 +106,9 @@ class App final : public ServerServices {
   ScriptEngine scripts_;                            // before engine_: its busy guard refers to it
   WatchRegistry watches_;                           // before engine_ and the reaper: it must outlive them
   std::unique_ptr<CompactionScheduler> scheduler_;  // compacts storage_; the engine feeds it
+  // The engine's commit listener: feeds scheduler_ and tells key_counts_ about committed flushes (issue #2).
+  // Outlives engine_; its pointers are not used once engine_ is gone.
+  std::unique_ptr<FlushCountListener> commit_listener_;
   // stop-writes-on-flush-error; reads storage_ from its thread, stopped in Stop() before storage_ goes.
   std::unique_ptr<FlushErrorGuard> flush_guard_;
   std::unique_ptr<Engine> engine_;

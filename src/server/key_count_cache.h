@@ -12,6 +12,7 @@
 #include "common/clock.h"
 #include "common/status.h"
 #include "encoding/key_codec.h"
+#include "exec/commit_listener.h"
 
 namespace larderkv {
 
@@ -55,7 +56,8 @@ class KeyCountCache {
   // cb gets the counts once there are some (require_new false: at once if there are), or once a recount
   // that started after this call has finished (require_new true). Starts the recount it needs.
   void WhenFresh(bool require_new, FreshFn cb);
-  // After FLUSHDB/FLUSHALL committed: those dbs count 0, and a running recount's result for them is dropped.
+  // A FLUSHDB/FLUSHALL committed (FlushCountListener): those dbs count 0, and a running recount's result for
+  // them is dropped.
   void OnFlushed(const std::vector<uint8_t>& dbs);
   // A full-sync load started or ended (under the engine gate): the counts are dropped until a later recount.
   void OnDatasetReplaced();
@@ -108,6 +110,23 @@ class KeyCountCache {
   int64_t published_started_ms_ = 0;
   uint64_t published_seq_ = 0;
   std::vector<Waiter> waiters_;
+};
+
+// The dbs whose whole meta range `deletes` remove: what a committed FLUSHDB or FLUSHALL deletes (also a
+// replica's applied one, a batch's, and a load's wipe). Sorted, unique.
+std::vector<uint8_t> FlushedDbs(const std::vector<RangeDelete>& deletes);
+
+// The Engine's CommitListener: forwards to `next` (the compaction scheduler; may be null) and tells the
+// count cache about flushes as they commit (issue #2). Set the cache before the Engine is shared.
+class FlushCountListener final : public CommitListener {
+ public:
+  explicit FlushCountListener(CommitListener* next) : next_(next) {}
+  void SetCounts(KeyCountCache* counts) { counts_ = counts; }
+  void OnCommitted(const std::vector<RangeDelete>& deletes) override;
+
+ private:
+  CommitListener* const next_;
+  KeyCountCache* counts_ = nullptr;
 };
 
 }  // namespace larderkv

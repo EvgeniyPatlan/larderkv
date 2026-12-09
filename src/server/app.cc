@@ -136,8 +136,9 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   };
   flush_guard_ = std::make_unique<FlushErrorGuard>(std::move(fo));
   ConfigureFlushGuard(config_->Snapshot());
-  engine_ =
-      std::make_unique<Engine>(*storage_, *locks_, clock_, scheduler_.get(), &watches_, repl_log_.get());
+  commit_listener_ = std::make_unique<FlushCountListener>(scheduler_.get());
+  engine_ = std::make_unique<Engine>(*storage_, *locks_, clock_, commit_listener_.get(), &watches_,
+                                     repl_log_.get());
   special_key_service_ = std::make_unique<SpecialKeyService>(special_keys_, *storage_, *engine_);
   engine_->SetBusyGuard([this] { return scripts_.TimedOut(); }, std::string(kErrBusyScript));  // H6
   scripts_.SetOnTimeout([this] { engine_->WakeWaiters(); });  // the script thread holds the gate: no lock
@@ -150,6 +151,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()
   count_options.max_age_ms = startup.dbsize_max_age_ms;
   key_counts_ = std::make_unique<KeyCountCache>(*engine_, *scans_, clock_, std::move(count_options));
+  commit_listener_->SetCounts(key_counts_.get());  // before any commit: Create's Recover comes later
   ExpireReaper::Options reaper_options;
   reaper_options.begin_write = [this] { return pause_.BeginBackgroundWrite(); };  // D21: CLIENT PAUSE waits
   reaper_options.end_write = [this] { pause_.EndWrite(); };

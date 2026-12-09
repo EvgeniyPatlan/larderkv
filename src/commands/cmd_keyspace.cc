@@ -120,7 +120,8 @@ void DbSizeWait(ExecContext& ctx, bool require_new) {
       });
 }
 
-// DBSIZE [SCAN | FRESH] (issue #2, spec §7.3): the session db's count from KeyCountCache, at once; an old
+// DBSIZE [SCAN | FRESH] (issue #2, spec §7.3): the session db's count from KeyCountCache (a committed flush
+// zeroes it through FlushCountListener), at once; an old
 // count after writes also starts a recount. Before the first recount, it parks until one ends. SCAN (as in
 // Kvrocks) starts a recount and replies OK; FRESH parks until a recount started after the call ends. Inside
 // MULTI or Lua, DBSIZE and DBSIZE FRESH count inline, exactly, as before.
@@ -131,7 +132,7 @@ void DbSize(ExecContext& ctx, const ArgList& argv) {
     return ctx.reply.SimpleString("OK");
   }
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "FRESH")) return DbSizeWait(ctx, /*require_new=*/true);
-  if (argv.size() != 1) return ctx.reply.Error(kErrSyntax);
+  if (argv.size() != 1) return ctx.reply.Error(ArityError("dbsize"));  // Redis 7.2 takes no argument
   if (ctx.block == nullptr) return DbSizeInline(ctx);
   if (const std::optional<uint64_t> n = counts.Get(ctx.session.db)) {
     ctx.reply.Integer(static_cast<int64_t>(*n));
@@ -154,7 +155,6 @@ void FlushDbCmd(ExecContext& ctx, const ArgList& argv) {
   const Status st =
       ctx.server.engine().WriteExclusive([db](WriteTxn& txn, int64_t) { return FlushDb(txn, db); }, {db});
   if (!st.ok()) return ReplyError(ctx, st);
-  ctx.server.key_counts().OnFlushed({db});
   ctx.reply.SimpleString("OK");
 }
 
@@ -167,7 +167,6 @@ void FlushAllCmd(ExecContext& ctx, const ArgList& argv) {
   const Status st =
       ctx.server.engine().WriteExclusive([](WriteTxn& txn, int64_t) { return FlushAll(txn); }, all);
   if (!st.ok()) return ReplyError(ctx, st);
-  ctx.server.key_counts().OnFlushed(all);
   ctx.reply.SimpleString("OK");
 }
 

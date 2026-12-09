@@ -11,7 +11,10 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
+#include "encoding/key_codec.h"
+#include "exec/commit_listener.h"
 #include "exec/scan_barrier.h"
 #include "server/scan_executor.h"
 #include "support/command_harness.h"
@@ -40,6 +43,12 @@ class Latch {
   std::mutex mu_;
   std::condition_variable cv_;
   bool open_ = false;
+};
+
+// A CommitListener that counts its calls.
+struct RecordingNext final : CommitListener {
+  void OnCommitted(const std::vector<RangeDelete>&) override { ++calls; }
+  int calls = 0;
 };
 
 struct Fresh {
@@ -268,6 +277,82 @@ TEST_F(KeyCountCacheTest, CancelledRecountFailsWaiters) {
   EXPECT_TRUE(IsScanCancelled(r.status)) << r.status.ToString();
   EXPECT_FALSE(cache->HasCounts());
   EXPECT_FALSE(cache->running());
+}
+
+// A load that ends while a recount runs: its end hook's StartRecount is a no-op, and the run, from before the
+// dataset was replaced, is discarded. The cache owes and starts another (R13 #2).
+TEST_F(KeyCountCacheTest, RunAcrossADatasetReplaceIsRerun) {
+  Set(0, "a");
+  Set(0, "b");
+  Latch paused;
+  Latch release;
+  std::atomic<int> chunks{0};
+  after_chunk = [&] {
+    if (++chunks != 1) return;
+    paused.Open();
+    release.WaitFor(10s);
+  };
+  Make(/*chunk=*/1);
+  cache->StartRecount();
+  ASSERT_TRUE(paused.WaitFor(10s));
+  cache->OnDatasetReplaced();  // the load's start and end
+  cache->StartRecount();       // the end hook: one is running
+  EXPECT_EQ(cache->started(), 1u);
+  release.Open();
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->started(), 2u);
+  EXPECT_EQ(cache->Get(0), 2u);
+}
+
+// A role change during a recount that then fails (a load's cancel) still gets its recount (R13 #3).
+TEST_F(KeyCountCacheTest, RoleChangeDuringAFailedRunIsRerun) {
+  Set(0, "gone", "10");
+  h.clock().Advance(100);
+  Latch paused;
+  std::atomic<int> chunks{0};
+  after_chunk = [&] {
+    if (++chunks != 1) return;
+    paused.Open();
+    flags_set.WaitFor(10s);  // the next chunk's view sees the flag
+  };
+  Make(/*chunk=*/1);
+  Set(0, "live");
+  cache->StartRecount();
+  ASSERT_TRUE(paused.WaitFor(10s));
+  replica = true;
+  cache->OnRoleChanged();
+  pool.CancelAllAndWait();
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->started(), 2u);
+  EXPECT_EQ(cache->Get(0), 2u);  // the rerun counted as a replica
+}
+
+// FlushCountListener: a committed delete of a db's whole meta range is a flush of that db.
+TEST_F(KeyCountCacheTest, ListenerReportsCommittedFlushes) {
+  Set(0, "a");
+  Set(2, "b");
+  Set(3, "c");
+  Make();
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  RecordingNext next;
+  FlushCountListener listener(&next);
+  listener.SetCounts(cache.get());
+  const std::vector<RangeDelete> db2{{ColumnFamily::kMeta, encoding::DbPrefix(2), "", true}};
+  listener.OnCommitted(db2);  // FLUSHDB of db 2
+  EXPECT_EQ(next.calls, 1);
+  EXPECT_EQ(cache->Get(2), 0u);
+  EXPECT_EQ(cache->Get(0), 1u);
+  const std::vector<RangeDelete> part{{ColumnFamily::kMeta, encoding::DbPrefix(3) + "x", "", true},
+                                      {ColumnFamily::kSubkey, encoding::DbPrefix(3), "", true}};
+  listener.OnCommitted(part);  // part of db 3's keys; another CF's whole db: not a flush
+  EXPECT_EQ(cache->Get(3), 1u);
+  const std::vector<RangeDelete> all{
+      {ColumnFamily::kMeta, encoding::DbPrefix(0), encoding::DbPrefix(encoding::kNumDatabases), false}};
+  listener.OnCommitted(all);  // FLUSHALL
+  for (uint8_t db : {0, 3}) EXPECT_EQ(cache->Get(db), 0u) << int(db);
+  EXPECT_EQ(FlushedDbs({{ColumnFamily::kMeta, std::string(1, '\0'), "", false}}).size(),
+            encoding::kNumDatabases);  // a load's wipe
 }
 
 TEST_F(KeyCountCacheTest, StoppedPoolFailsWaiters) {

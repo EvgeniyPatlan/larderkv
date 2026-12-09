@@ -208,6 +208,29 @@ TEST_F(ReplicationIT, ReplicaHidesExpiredKeysButKeepsThemUntilMasterDeletes) {
   EXPECT_TRUE(WaitFor([&] { return r->Command({"DBSIZE", "FRESH"}).integer == 0; }, 10s));
 }
 
+// Issue #2: a replica applies its master's FLUSHDB / FLUSHALL as a range delete, which zeroes its cached
+// DBSIZE when it commits; no recount is needed (the count would otherwise stay up to dbsize-max-age-ms).
+TEST_F(ReplicationIT, ReplicatedFlushZeroesReplicaDbSize) {
+  Follow(*replica);
+  auto m = Client(master);
+  auto r = Client(*replica);
+  for (int i = 0; i < 10; ++i) ASSERT_EQ(m->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
+  ASSERT_EQ(m->Command({"SELECT", "2"}).str, "OK");
+  ASSERT_EQ(m->Command({"SET", "x", "v"}).str, "OK");
+  ASSERT_TRUE(Synced(*m, *r));
+  ASSERT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, 10);
+  ASSERT_EQ(r->Command({"SELECT", "2"}).str, "OK");
+  ASSERT_EQ(r->Command({"DBSIZE"}).integer, 1);
+  ASSERT_EQ(m->Command({"FLUSHDB"}).str, "OK");
+  ASSERT_TRUE(Synced(*m, *r));
+  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 0);
+  ASSERT_EQ(r->Command({"SELECT", "0"}).str, "OK");
+  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 10);
+  ASSERT_EQ(m->Command({"FLUSHALL"}).str, "OK");
+  ASSERT_TRUE(Synced(*m, *r));
+  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 0);
+}
+
 TEST_F(ReplicationIT, PromotionKeepsDataAndAcceptsWrites) {
   Follow(*replica);
   auto m = Client(master);

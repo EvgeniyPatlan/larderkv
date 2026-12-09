@@ -210,7 +210,7 @@ func TestReplicationBasics(t *testing.T) {
 	t.Run("FLUSHALL should be replicated", func(t *testing.T) {
 		require.NoError(t, masterClient.FlushAll(ctx).Err())
 		time.Sleep(100 * time.Millisecond)
-		// larderkv: DBSIZE FRESH for Kvrocks' DBSIZE SCAN + DBSIZE (a replica's count misses a replicated flush)
+		// larderkv: DBSIZE FRESH for Kvrocks' DBSIZE SCAN + DBSIZE
 		require.Eventually(t, func() bool {
 			masterDBSize, err := masterClient.Do(ctx, "dbsize", "fresh").Result()
 			require.NoError(t, err)

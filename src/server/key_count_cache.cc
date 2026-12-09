@@ -175,7 +175,10 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
   {
     const std::lock_guard lock(mu_);
     running_ = false;
-    if (status.ok() && run.epoch != epoch_) status = ScanCancelledStatus();  // a load replaced the dataset
+    // A load replaced the dataset during the run: discard it, and recount (the load's end hook found this
+    // run going and did not start one).
+    const bool replaced = run.epoch != epoch_;
+    if (status.ok() && replaced) status = ScanCancelledStatus();
     if (status.ok()) {
       bool overlapped = false;
       for (size_t db = 0; db < counts_.size(); ++db) {
@@ -201,8 +204,9 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
       ready.push_back({std::move(it->cb), status});
       it = waiters_.erase(it);
     }
-    // Owed: a later run for a waiter that came during this one, or for a role change during it.
-    next = !waiters_.empty() || (rerun_ && status.ok());
+    // Owed: a later run for a waiter that came during this one, a role change during it, or a dataset
+    // replaced under it. None once the pool stopped.
+    next = !waiters_.empty() || (!scans_.stopped() && (rerun_ || replaced));
     if (next) next_run = ClaimLocked();
   }
   for (Ready& r : ready) {
@@ -215,6 +219,29 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
     }
   }
   if (next) Submit(next_run);
+}
+
+std::vector<uint8_t> FlushedDbs(const std::vector<RangeDelete>& deletes) {
+  std::vector<uint8_t> out;
+  for (uint8_t db = 0; db < encoding::kNumDatabases; ++db) {
+    const std::string lo = encoding::DbPrefix(db);
+    const std::string hi = encoding::DbPrefix(static_cast<uint8_t>(db + 1));
+    for (const RangeDelete& d : deletes) {
+      if (d.cf != ColumnFamily::kMeta) continue;
+      const bool whole = d.is_prefix ? lo.starts_with(d.lo) : d.lo <= lo && (d.hi.empty() || hi <= d.hi);
+      if (whole) {
+        out.push_back(db);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+void FlushCountListener::OnCommitted(const std::vector<RangeDelete>& deletes) {
+  if (next_ != nullptr) next_->OnCommitted(deletes);
+  if (counts_ == nullptr) return;
+  if (const std::vector<uint8_t> dbs = FlushedDbs(deletes); !dbs.empty()) counts_->OnFlushed(dbs);
 }
 
 }  // namespace larderkv

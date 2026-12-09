@@ -151,10 +151,13 @@ TEST_F(KeyspaceCmds, DbSizeRefreshesWhenOldAndWritten) {
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
 }
 
-TEST_F(KeyspaceCmds, DbSizeBadArgSyntaxError) {
-  EXPECT_EQ(h.Run({"DBSIZE", "NOW"}), Err(kErrSyntax));
-  EXPECT_EQ(h.Run({"DBSIZE", "SCAN", "FRESH"}), Err(kErrSyntax));
-  EXPECT_EQ(h.Run({"DBSIZE", ""}), Err(kErrSyntax));
+// Redis 7.2's DBSIZE takes no argument: anything but SCAN / FRESH gets its arity error, word for word.
+TEST_F(KeyspaceCmds, DbSizeBadArgArityError) {
+  const std::string arity = Err("ERR wrong number of arguments for 'dbsize' command");
+  EXPECT_EQ(h.Run({"DBSIZE", "NOW"}), arity);
+  EXPECT_EQ(h.Run({"DBSIZE", "SCAN", "FRESH"}), arity);
+  EXPECT_EQ(h.Run({"DBSIZE", ""}), arity);
+  EXPECT_EQ(h.Run({"dbsize", "fresh"}), Int(0));
 }
 
 TEST_F(KeyspaceCmds, DbSizeInsideMultiExact) {
@@ -174,6 +177,23 @@ TEST_F(KeyspaceCmds, FlushAllZeroesDbSizeAtOnce) {
   EXPECT_EQ(h.Run({"FLUSHALL"}), kOk);
   EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(0));  // no recount needed
   h.session.db = 0;
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(0));
+}
+
+// The count drops when the flush commits (FlushCountListener), not when a queued FLUSHALL runs: an EXEC whose
+// commit fails leaves it as it was (R13 #1).
+TEST_F(KeyspaceCmds, FlushInAFailedExecKeepsDbSize) {
+  EXPECT_EQ(h.Run({"MSET", "a", "1", "b", "2"}), kOk);
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(2));
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  EXPECT_EQ(h.Run({"FLUSHALL"}), "+QUEUED\r\n");
+  h.services.storage_.fail_commit_in = 1;
+  EXPECT_EQ(h.Run({"EXEC"}).rfind('-', 0), 0u);
+  EXPECT_EQ(h.Run({"GET", "a"}), Bulk("1"));
+  EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(2));
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  EXPECT_EQ(h.Run({"FLUSHALL"}), "+QUEUED\r\n");
+  EXPECT_EQ(h.Run({"EXEC"}), "*1\r\n" + kOk);
   EXPECT_EQ(h.Dispatch({"DBSIZE"}), Int(0));
 }
 
