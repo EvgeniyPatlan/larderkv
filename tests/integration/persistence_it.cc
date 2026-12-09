@@ -38,7 +38,8 @@ TEST(PersistenceIT, ValuesAndTtlsSurviveRestart) {  // Review Focus #5
 TEST(PersistenceIT, KeysThatExpiredWhileDownAreHiddenAndReaped) {  // Review Focus #5
   TempDir dir("larderkv-persist");
   {
-    TestServer s(LARDERKV_SERVER_BIN, {.dir = dir.str()});
+    // plain DBSIZE always exact
+    TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--dbsize-max-age-ms", "0"}, .dir = dir.str()});
     auto c = s.Connect();
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 50; ++i) {
@@ -78,7 +79,8 @@ TEST(PersistenceIT, InfoReportsStorageFields) {
 }
 
 TEST(PersistenceIT, FlushDbOnHighDbLeavesOtherDbsOnRealBackend) {
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->Command({"SET", "zero", "v0"}).str, "OK");

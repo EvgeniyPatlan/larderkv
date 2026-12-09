@@ -37,7 +37,8 @@ TEST(ListZsetIT, LargeListAcrossManyFlushes) {
 }
 
 TEST(ListZsetIT, ExpiredListsAndZsetsAreReaped) {
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"RPUSH", "l", "a"}).integer, 1);

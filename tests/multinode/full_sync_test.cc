@@ -143,8 +143,9 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   if (HasFatalFailure()) return;
   const std::string digest = Digest(*mc);
   TempDir dir("larderkv-l5-end");
-  TestServer r(LARDERKV_SERVER_BIN,
-               {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval"}, .dir = dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval",
+                                                    "--dbsize-max-age-ms", "0"},
+                                     .dir = dir.str()});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
   ASSERT_EQ(rc->Command({"DBSIZE"}).integer, 1);  // the cache holds the pre-load count

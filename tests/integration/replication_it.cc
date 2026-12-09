@@ -184,6 +184,7 @@ TEST_F(ReplicationIT, ReplicaHidesExpiredKeysButKeepsThemUntilMasterDeletes) {
   Follow(*replica);
   auto m = Client(master);
   auto r = Client(*replica);
+  ASSERT_EQ(r->Command({"CONFIG", "SET", "dbsize-max-age-ms", "0"}).str, "OK");  // plain DBSIZE always exact
   // The master must be paused while `e` is still live there, or its reaper's DEL could reach the replica
   // first. A sync slower than the margin (a loaded machine) retries with a fresh key once the old one
   // is gone from both nodes.

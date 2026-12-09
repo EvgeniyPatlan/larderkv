@@ -28,7 +28,7 @@ var supportedConfigs = map[string]bool{
 	"requirepass": true, "maxclients": true, "workers": true,
 	"replica-announce-ip": true, "replica-announce-port": true, "masterauth": true, "repl-timeout": true,
 	"repl-backlog-size": true, "replica-serve-stale-data": true, "min-replicas-to-write": true,
-	"min-replicas-max-lag": true, "key-load-delay": true, "rdb-key-save-delay": true,
+	"min-replicas-max-lag": true, "key-load-delay": true, "rdb-key-save-delay": true, "dbsize-max-age-ms": true,
 	"bind": true, "cluster-enabled": true, // larderkv: cluster knobs added in M7a
 	"migrate-type": true, "migrate-batch-size-kb": true, "migrate-batch-rate-limit-mb": true,
 	"migrate-sequence-gap": true, "migrate-delay-ms": true, // larderkv: migration knobs added in M7b

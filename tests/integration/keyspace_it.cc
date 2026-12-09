@@ -32,11 +32,12 @@ TEST(KeyspaceIT, SelectIsPerConnection) {
 }
 
 TEST(KeyspaceIT, FlushAllAndDbSize) {
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // a small keyspace: exact after writes, as in Redis
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);
   EXPECT_EQ(c->Command({"DEL", "k0", "k1", "nope"}).integer, 2);
   EXPECT_EQ(c->Command({"DBSIZE"}).integer, 98);
   EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 98);
@@ -238,7 +239,12 @@ TEST_F(KeysOffloadIT, DbSizeAnswersFastDuringRecount) {
   EXPECT_LT(ms, kStallMs);
   EXPECT_NE(c->Command({"INFO", "stats"}).str.find("scan_jobs_running:1\r\n"), std::string::npos)
       << "the recount ended already: the scan is too short to test this";
-  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, n);  // let it end before the next test
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (c->Command({"INFO", "stats"}).str.find("scan_jobs_running:0\r\n") == std::string::npos &&
+         std::chrono::steady_clock::now() < deadline) {  // let it end before the next test
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, n);  // no write since: the recount's count, at once
 }
 
 // The R4 scenario in small: an exact DBSIZE parks only its own connection.

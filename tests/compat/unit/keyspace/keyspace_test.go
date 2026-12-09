@@ -32,7 +32,8 @@ import (
 )
 
 func TestKeyspace(t *testing.T) {
-	srv := util.StartServer(t, map[string]string{})
+	// larderkv: plain DBSIZE always exact (issue #2), as the DBSize cases expect
+	srv := util.StartServer(t, map[string]string{"dbsize-max-age-ms": "0"})
 	defer srv.Close()
 
 	ctx := context.Background()
