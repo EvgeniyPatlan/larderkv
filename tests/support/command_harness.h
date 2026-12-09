@@ -1,11 +1,13 @@
 #pragma once
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "commands/all_commands.h"
@@ -102,6 +104,19 @@ struct CommandHarness {
   std::vector<std::string> TakeUnblocked() {
     auto replies = link->Take();
     if (!replies.empty()) session.blocked.reset();
+    return replies;
+  }
+
+  // Waits up to `timeout` for the parked command's reply (delivered from another thread); clears
+  // session.parked as the connection does when it receives it.
+  std::vector<std::string> TakeParked(std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::vector<std::string> replies = link->Take();
+    while (replies.empty() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      replies = link->Take();
+    }
+    if (!replies.empty()) session.parked.reset();
     return replies;
   }
 

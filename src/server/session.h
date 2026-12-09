@@ -11,6 +11,7 @@
 namespace larderkv {
 
 class BlockedClient;  // server/blocking.h
+class ParkedCall;     // server/parked_call.h
 class WatchClient;    // server/watch.h
 
 // How another thread reaches a connection: implemented by net::Connection (M4 plan F5).
@@ -27,6 +28,9 @@ class ClientLink {
   // Thread-safe and non-blocking (M7a D21): CLIENT PAUSE ended, so the connection re-dispatches the command
   // it parked (Session::postponed) from the start, then the rest of its pipeline.
   virtual void Resume() = 0;
+  // Thread-safe and non-blocking (issue #2): the parked command's reply (ParkedCall::Deliver, at most once
+  // per park). The connection appends `reply` and resumes executing its pipelined input, as for Unblock.
+  virtual void DeliverParked(std::string reply) = 0;
 };
 
 // MULTI state (M5a plan G3).
@@ -81,6 +85,9 @@ struct Session {
   // CLIENT PAUSE (M7a D21): the command Dispatch parked instead of running; the connection executes nothing
   // more until ClientLink::Resume re-dispatches it.
   std::optional<std::vector<std::string>> postponed;
+  // Set while a command is parked off the worker (ParkCall, issue #2): the pipeline waits as for `blocked`,
+  // but the client is not blocked (no registry entry, no timeout).
+  std::shared_ptr<ParkedCall> parked;
   // Dispatch admitted a may-replicate command that ClientPause counts in flight; DispatchAndServe ends it
   // once the command and the waiters it served are done (M7a D21 barrier).
   bool write_in_flight = false;

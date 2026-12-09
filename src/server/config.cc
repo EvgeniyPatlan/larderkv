@@ -147,6 +147,10 @@ std::vector<Option> BaseOptions() {
       {"compression-start-level", false,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 0, 2, &c.compression_start_level); },
        [](const ConfigValues& c) { return std::to_string(c.compression_start_level); }},
+      {"debug-park-command", false,
+       [](ConfigValues& c, std::string_view v) { return YesNo(v, &c.debug_park_command); },
+       [](const ConfigValues& c) { return std::string(c.debug_park_command ? "yes" : "no"); }, false, false,
+       true},
       {"dir", false,
        [](ConfigValues& c, std::string_view v) {
          if (Status st = ValidateNoControlChars(v); !st.ok()) return st;

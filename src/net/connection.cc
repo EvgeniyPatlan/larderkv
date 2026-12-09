@@ -6,6 +6,7 @@
 #include <string_view>
 #include <utility>
 
+#include "server/parked_call.h"
 #include "types/errors.h"
 
 namespace larderkv::net {
@@ -27,6 +28,7 @@ Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExe
 
 Connection::~Connection() {
   if (session_.blocked) session_.blocked->Cancel();  // e.g. Server::Stop destroying pending handlers
+  if (session_.parked) session_.parked->Cancel();
   if (on_disconnect_) on_disconnect_(session_);
   if (counted_) stats_->connected.fetch_sub(1);
 }
@@ -55,8 +57,8 @@ void Connection::OnRead(std::error_code ec, size_t n) {
     spdlog::warn("closing client id={} addr={}: query buffer limit exceeded", session_.id, session_.peer);
     return Close();
   }
-  // While blocked or postponed, input is only buffered.
-  if (!session_.blocked && !session_.postponed && !session_.takeover) ProcessInput();
+  // While blocked, parked or postponed, input is only buffered.
+  if (!Waiting() && !session_.takeover) ProcessInput();
   AfterInput();
 }
 
@@ -81,7 +83,8 @@ void Connection::ProcessInput() {
   in_.erase(0, offset);
 }
 
-// Runs one command. False when the pipeline must stop after it: it blocked (F5) or was postponed (D21).
+// Runs one command. False when the pipeline must stop after it: it blocked (F5), parked (issue #2) or was
+// postponed (D21).
 bool Connection::Execute(const std::vector<std::string>& argv) {
   const size_t reply_mark = reply_.size();
   try {
@@ -96,7 +99,11 @@ bool Connection::Execute(const std::vector<std::string>& argv) {
     ArmBlockTimer();
     return false;
   }
-  return !session_.postponed;
+  return !session_.parked && !session_.postponed;  // parked: no timer, the reply comes via DeliverParked
+}
+
+bool Connection::Waiting() const {
+  return session_.blocked != nullptr || session_.parked != nullptr || session_.postponed.has_value();
 }
 
 void Connection::AfterInput() {
@@ -109,9 +116,9 @@ void Connection::AfterInput() {
     return Handoff();
   }
   if (session_.takeover) return;  // no new reads: the socket is about to change hands
-  // Blocked or postponed: keep reading (EOF detection, buffering). Otherwise read only when no write is in
-  // flight.
-  if (session_.blocked || session_.postponed || !writing_) DoRead();
+  // Blocked, parked or postponed: keep reading (EOF detection, buffering). Otherwise read only when no write
+  // is in flight.
+  if (Waiting() || !writing_) DoRead();
 }
 
 void Connection::StartWrite() {
@@ -139,6 +146,11 @@ void Connection::Unblock(std::string reply) {
 void Connection::UnblockAndClose(std::string reply) {
   asio::post(socket_.get_executor(),
              [self = shared_from_this(), r = std::move(reply)]() { self->OnUnblocked(r, true); });
+}
+
+void Connection::DeliverParked(std::string reply) {
+  asio::post(socket_.get_executor(),
+             [self = shared_from_this(), r = std::move(reply)]() { self->OnParkedReply(r); });
 }
 
 void Connection::Resume() {
@@ -174,6 +186,23 @@ void Connection::ResumeAfterBlock() {
   AfterInput();
 }
 
+// ParkedCall delivers at most once per park, and never after the Cancel that Close/Handoff issue before they
+// reset session_.parked, so a non-null session_.parked means this reply is the current park's (as for
+// OnUnblocked).
+void Connection::OnParkedReply(const std::string& reply) {
+  if (closed_ || !session_.parked) return;
+  reply_.Raw(reply);
+  session_.parked.reset();
+  ProcessInput();  // the pipelined commands behind the parked one (one may park or block again)
+  AfterInput();
+}
+
+void Connection::CancelParked() {
+  if (!session_.parked) return;
+  session_.parked->Cancel();
+  session_.parked.reset();
+}
+
 void Connection::ArmBlockTimer() {
   const auto deadline = session_.blocked->deadline();
   if (!deadline) return;  // timeout 0: wait forever
@@ -204,6 +233,7 @@ void Connection::Handoff() {
     session_.blocked->Cancel();
     session_.blocked.reset();
   }
+  CancelParked();
   if (reading_) {
     std::error_code ignored;
     socket_.cancel(ignored);  // OnRead runs with operation_aborted (or with data that already arrived)
@@ -238,6 +268,7 @@ void Connection::Close() {
     session_.blocked->Cancel();
     session_.blocked.reset();
   }
+  CancelParked();
   block_timer_.cancel();
   std::error_code ignored;
   socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);

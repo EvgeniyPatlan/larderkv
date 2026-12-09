@@ -1,11 +1,16 @@
 #include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "cluster/nodes_parser.h"
 #include "commands/all_commands.h"
 #include "commands/cmd_util.h"
+#include "commands/park.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/string_util.h"
@@ -15,7 +20,7 @@
 #include "types/special_key_filter.h"
 
 // DEBUG: only the DIGEST / DIGEST-VALUE subcommands (debug.c), with Redis's exact algorithm, plus the
-// LarderKV-only DIGEST-INDEX (M7a D23) and SPECIAL-KEYS (B1).
+// LarderKV-only DIGEST-INDEX (M7a D23), SPECIAL-KEYS (B1) and the test-only PARK (issue #2).
 namespace larderkv {
 namespace {
 
@@ -110,6 +115,22 @@ void DebugDigestSlots(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.SimpleString(DigestHex(d));
 }
 
+// Issue #2, test only (debug-park-command, startup only; ruling R3): parks the call, and a detached thread
+// delivers +OK after <ms>. Where the call cannot park (MULTI) it sleeps inline. Not in DEBUG HELP.
+void DebugPark(ExecContext& ctx, const std::string& arg) {
+  int64_t ms = 0;
+  if (!ParseInt64(arg, &ms) || ms < 0) return ctx.reply.Error(kErrNotInteger);
+  std::shared_ptr<ParkedCall> parked = ParkCall(ctx);
+  if (parked == nullptr) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    return ctx.reply.SimpleString("OK");
+  }
+  std::thread([parked, ms] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    parked->Deliver("+OK\r\n");
+  }).detach();
+}
+
 void Debug(ExecContext& ctx, const ArgList& argv) {
   const std::string sub = ToLower(argv[1]);
   if (sub == "help" && argv.size() == 2) return DebugHelp(ctx);
@@ -118,6 +139,9 @@ void Debug(ExecContext& ctx, const ArgList& argv) {
   if (sub == "digest-index" && argv.size() == 2) return DebugDigestIndex(ctx);
   if (sub == "digest-slots" && argv.size() >= 3) return DebugDigestSlots(ctx, argv);
   if (sub == "special-keys" && argv.size() == 2) return DebugSpecialKeys(ctx);
+  if (sub == "park" && argv.size() == 3 && ctx.server.config().Snapshot().debug_park_command) {
+    return DebugPark(ctx, argv[2]);
+  }
   ctx.reply.Error(SubcommandSyntaxError(argv[1], "DEBUG"));
 }
 

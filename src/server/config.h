@@ -95,6 +95,10 @@ struct ConfigValues {
   int migrate_batch_size_kb = 16;        // migrate-batch-size-kb: IMPORTDATA chunk size
   int migrate_batch_rate_limit_mb = 16;  // migrate-batch-rate-limit-mb: MiB/s of chunk bytes
   int migrate_delay_ms = 0;  // hidden test knob (D25): holds a job in its snapshot phase and fence
+
+  // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
+  // after <ms> from another thread (startup only).
+  bool debug_park_command = false;
 };
 
 class Config {
