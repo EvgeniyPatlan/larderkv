@@ -1,9 +1,5 @@
 #include "types/scan.h"
 
-#include <atomic>
-#include <chrono>
-#include <thread>
-
 #include "common/crc16.h"
 #include "common/glob.h"
 #include "common/string_util.h"
@@ -131,21 +127,6 @@ Status ScanKeys(ReadView& view, uint8_t db, const ScanPosition& position, size_t
   if (!st.ok()) return st;
   if (!(*it)->Valid()) out->next_position.clear();  // nothing left: iteration finished
   return Status::Ok();
-}
-
-namespace {
-std::atomic<int> scan_key_delay_us{0};
-}  // namespace
-
-void SetScanKeyDelayUs(int us) { scan_key_delay_us.store(us, std::memory_order_relaxed); }
-
-bool ScanCancelPoll(size_t n, const std::atomic<bool>* cancel) {
-  if (const int us = scan_key_delay_us.load(std::memory_order_relaxed); us > 0) {
-    std::this_thread::sleep_for(std::chrono::microseconds(us));
-  } else if (n % kCancelCheckEvery != 0) {
-    return false;
-  }
-  return cancel != nullptr && cancel->load(std::memory_order_acquire);
 }
 
 Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_t now_ms,
