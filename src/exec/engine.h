@@ -91,7 +91,7 @@ class Engine {
   // A Snapshot view kept past the call: the gate is held shared (busy and loading rules as Snapshot) only
   // while it opens. Exclusive commits (FLUSHALL, EXEC) do not wait for it; a full-sync load cancels its
   // scan through the ScanBarrier first. allow_while_loading: not refused while loading (DEBUG DIGEST, as a
-  // LoadingReadScope). kInternal inside a batch.
+  // LoadingReadScope). kInternal inside a batch: callers that cannot park (MULTI, Lua) use Snapshot inline.
   Result<ScanView> OpenScanView(bool allow_while_loading = false);
   // What BeginLoad calls under its exclusive barrier, before the wipe and any layout switch. Null: none.
   // Set before the Engine is shared.

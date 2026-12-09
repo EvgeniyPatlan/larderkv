@@ -35,7 +35,8 @@ void PutMeta(Storage& s, const std::string& key, const std::string& value) {
 
 size_t CountMeta(ReadView& view) {
   auto it = view.NewIterator(ColumnFamily::kMeta);
-  EXPECT_TRUE(it.ok());
+  EXPECT_TRUE(it.ok()) << it.status().ToString();
+  if (!it.ok()) return 0;
   size_t n = 0;
   for (Status st = (*it)->SeekToFirst(); st.ok() && (*it)->Valid(); st = (*it)->Next()) ++n;
   return n;

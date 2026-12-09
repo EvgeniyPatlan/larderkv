@@ -125,6 +125,9 @@ struct StorageOptions {
   // commits throttle from 3/4 of it and block at it. 0 = the count limit alone. A non-zero value under
   // 2 x memtable_size is raised to that, so one sealed memtable never blocks writers on its own.
   size_t memtable_queue_max_bytes = 0;
+  // Size at which the value log seals a segment (TidesDB vlog_segment_size; 0 = engine default, 256 MiB). A
+  // reclaim needs two segments and a segment's worth of dead bytes, so tests shrink it to make one happen.
+  size_t vlog_segment_size = 0;
 };
 
 // Storage backed by TidesDB. The only module that touches the TidesDB C API.

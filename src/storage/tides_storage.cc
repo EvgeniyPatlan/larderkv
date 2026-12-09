@@ -579,6 +579,7 @@ Result<std::unique_ptr<TidesStorage>> TidesStorage::Open(const StorageOptions& o
   if (o.flush_threads != 0) cfg.num_flush_threads = o.flush_threads;
   if (o.compaction_threads != 0) cfg.num_compaction_threads = o.compaction_threads;
   if (o.l0_stall_threshold != 0) cfg.memtable_l0_queue_stall_threshold = o.l0_stall_threshold;
+  if (o.vlog_segment_size != 0) cfg.vlog_segment_size = o.vlog_segment_size;
   cfg.memtable_whole_key_bloom = o.memtable_bloom ? 1 : 0;
   cfg.memtable_l0_queue_max_bytes = QueueBudget(o.memtable_queue_max_bytes, cfg.memtable_write_buffer_size);
   impl->memtable_queue_max_bytes = cfg.memtable_l0_queue_max_bytes;

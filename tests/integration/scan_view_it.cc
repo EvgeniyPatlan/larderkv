@@ -41,10 +41,11 @@ struct Store {
   SystemClock clock;
   std::unique_ptr<Engine> engine;
 
-  Store() {
+  explicit Store(size_t vlog_segment_size = 0) {
     StorageOptions o;
     o.path = (dir.path() / "db").string();
     o.sync_mode = SyncMode::kNone;
+    o.vlog_segment_size = vlog_segment_size;
     auto s = TidesStorage::Open(o);
     EXPECT_TRUE(s.ok()) << s.status().ToString();
     if (s.ok()) storage = std::move(s).value();
@@ -150,10 +151,16 @@ TEST(ScanViewIT, ViewSurvivesExecBatch) {
 }
 
 // Compacts the meta CF, then waits (up to `wait`) for a value-log reclaim after `gc_finished` to finish.
+// Compact answers Busy while the background scheduler compacts the family; that is retried.
 StorageStats CompactAndReclaim(TidesStorage& storage, uint64_t gc_finished, std::chrono::seconds wait) {
-  EXPECT_TRUE(storage.Compact(ColumnFamily::kMeta).ok());
-  StorageStats out;
   const auto deadline = std::chrono::steady_clock::now() + wait;
+  Status compacted = storage.Compact(ColumnFamily::kMeta);
+  while (compacted.code() == StatusCode::kBusy && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(50ms);
+    compacted = storage.Compact(ColumnFamily::kMeta);
+  }
+  EXPECT_TRUE(compacted.ok()) << compacted.ToString();
+  StorageStats out;
   for (;;) {
     auto st = storage.Stats();
     EXPECT_TRUE(st.ok());
@@ -167,12 +174,13 @@ StorageStats CompactAndReclaim(TidesStorage& storage, uint64_t gc_finished, std:
 
 // 1 KiB values reach TidesDB's separation threshold, so they live in the value log. Value-log GC is not
 // exposed by the Storage API or DEBUG: TidesDB queues a reclaim itself, after a compaction job and on every
-// scheduler tick, once the log has two segments and a segment's worth (256 MiB) of unreferenced bytes.
-// Three generations of 270k values (~810 MiB) meet that, and generation 0 alone fills the first segment.
+// scheduler tick, once the log has two segments and a segment's worth of unreferenced bytes. 4 MiB segments
+// (TidesDB's floor for a reclaim is a 4 MiB log) let three generations of 20k values (~60 MiB) meet that,
+// with generation 0 alone filling the first segments.
 TEST(ScanViewIT, ViewSurvivesCompactionAndVlogGc) {
-  Store s;
+  Store s(4u << 20);
   ASSERT_NE(s.engine, nullptr);
-  constexpr int kKeys = 270'000;
+  constexpr int kKeys = 20'000;
   constexpr size_t kSize = 1024;
   s.Fill(kKeys, 0, kSize);
   ASSERT_TRUE(s.storage->Checkpoint().ok());
@@ -185,11 +193,12 @@ TEST(ScanViewIT, ViewSurvivesCompactionAndVlogGc) {
     s.Fill(kKeys, gen, kSize);
     ASSERT_TRUE(s.storage->Checkpoint().ok());  // flush
   }
-  const StorageStats open = CompactAndReclaim(*s.storage, before->vlog.gc_finished, 60s);
+  const StorageStats open = CompactAndReclaim(*s.storage, before->vlog.gc_finished, 20s);
   RecordProperty("vlog_gc_while_open", std::to_string(open.vlog.gc_finished - before->vlog.gc_finished));
   RecordProperty("vlog_retired_while_open",
                  std::to_string(open.vlog.segments_retired - before->vlog.segments_retired));
   RecordProperty("vlog_file_mib", std::to_string(open.vlog.file_size >> 20));
+  RecordProperty("vlog_segments", std::to_string(open.vlog.segment_count));
   RecordProperty("vlog_live_mib", std::to_string(open.vlog.live_bytes >> 20));
   EXPECT_GT(open.vlog.gc_finished, before->vlog.gc_finished) << "no value-log reclaim ran";
 
@@ -206,7 +215,7 @@ TEST(ScanViewIT, ViewSurvivesCompactionAndVlogGc) {
   for (int gen = 3; gen <= 4 && closed.vlog.segments_retired == before->vlog.segments_retired; ++gen) {
     s.Fill(kKeys, gen, kSize);
     ASSERT_TRUE(s.storage->Checkpoint().ok());
-    closed = CompactAndReclaim(*s.storage, closed.vlog.gc_finished, 30s);
+    closed = CompactAndReclaim(*s.storage, closed.vlog.gc_finished, 10s);
   }
   RecordProperty("vlog_retired_after_close",
                  std::to_string(closed.vlog.segments_retired - before->vlog.segments_retired));
