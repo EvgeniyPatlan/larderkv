@@ -341,6 +341,18 @@ TEST(InfoReplication, KeyspaceHasSequenceInPlainInfoAndSection) {
   EXPECT_NE(FormatInfo(s, {}).find("# Replication\r\nrole:master"), std::string::npos);
 }
 
+// Issue #2: the per-db lines come from KeyCountCache, for dbs with keys (none before its first recount).
+TEST(InfoReplication, InfoKeyspaceListsDbs) {
+  ServerStats s = SampleStats();
+  s.repl = MasterRepl();
+  s.repl.applied_seq = 9;
+  s.db_keys[0] = 3;
+  s.db_keys[12] = 1;
+  EXPECT_EQ(FormatInfo(s, {"keyspace"}),
+            "# Keyspace\r\nsequence:9\r\ndb0:keys=3,expires=0,avg_ttl=0\r\n"
+            "db12:keys=1,expires=0,avg_ttl=0\r\n");
+}
+
 TEST(InfoReplication, StatsHasSyncCounters) {
   ServerStats s = SampleStats();
   s.repl.sync_full = 3;

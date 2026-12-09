@@ -156,7 +156,7 @@ TEST(TestServerIT, ManyKeyMsetRunsUnderEverySanitizer) {
     cmd.push_back("v");
   }
   EXPECT_EQ(c->Command(cmd).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 200);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 200);
 }
 
 // The states of every thread of `pid` ('T' = stopped), from /proc/<pid>/task/<tid>/stat.

@@ -96,7 +96,7 @@ func runSeed(t *testing.T, seed int64, ours, ref string) {
 	for step := 0; step < ops(); step++ {
 		cmd, norm := g.Next()
 		history = append(history, strconv.Quote(strings.Join(cmd, " ")))
-		ra, rawA, errA := a.DoRaw(cmd...)
+		ra, rawA, errA := a.DoRaw(forLarderKV(cmd)...)
 		rb, rawB, errB := b.DoRaw(cmd...)
 		if errA != nil || errB != nil {
 			t.Fatalf("seed %d step %d: transport error\nlarderkv: %v\nredis:   %v\nlast commands:\n  %s", seed, step,
@@ -113,6 +113,15 @@ func runSeed(t *testing.T, seed int64, ours, ref string) {
 		}
 	}
 	checkDigest(t, seed, ours, ref, history)
+}
+
+// forLarderKV is cmd as LarderKV gets it: its plain DBSIZE answers from a background count (issue #2), so the exact
+// count Redis gives is DBSIZE FRESH (inside MULTI or Lua both count inline).
+func forLarderKV(cmd []string) []string {
+	if len(cmd) == 1 && strings.EqualFold(cmd[0], "DBSIZE") {
+		return []string{"DBSIZE", "FRESH"}
+	}
+	return cmd
 }
 
 // checkDigest ends every stream with DEBUG DIGEST on fresh connections (the stream's may be inside MULTI

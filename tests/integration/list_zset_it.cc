@@ -45,7 +45,7 @@ TEST(ListZsetIT, ExpiredListsAndZsetsAreReaped) {
   ASSERT_EQ(c->Command({"PEXPIRE", "l", "50"}).integer, 1);
   ASSERT_EQ(c->Command({"PEXPIRE", "z", "50"}).integer, 1);
   ASSERT_TRUE(WaitFor([&] { return InfoField(*c, "stats", "expired_keys") == 2; }));
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
 }
 
 TEST(ListZsetIT, RenameAcrossSlotsKeepsElements) {

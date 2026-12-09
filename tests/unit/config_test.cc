@@ -92,6 +92,17 @@ TEST(Config, ScanPoolOptions) {  // issue #2: startup only
   EXPECT_FALSE(c.Set("scan-queue-max", "4", /*at_runtime=*/true).ok());
 }
 
+TEST(Config, DbSizeMaxAgeMs) {  // issue #2: runtime
+  EXPECT_EQ(Config().Snapshot().dbsize_max_age_ms, 60000);
+  Config c;
+  ASSERT_TRUE(c.Set("dbsize-max-age-ms", "0", /*at_runtime=*/true).ok());
+  EXPECT_EQ(c.Snapshot().dbsize_max_age_ms, 0);
+  ASSERT_TRUE(c.Set("dbsize-max-age-ms", "5000", true).ok());
+  EXPECT_EQ(c.Get("dbsize-max-age-ms")[0].second, "5000");
+  for (const char* bad : {"-1", "86400001", "x"})
+    EXPECT_FALSE(c.Set("dbsize-max-age-ms", bad, true).ok()) << bad;
+}
+
 TEST(Config, MemtableQueueMaxMemoryStartupOnly) {
   EXPECT_EQ(Config().Get("memtable-queue-max-memory")[0].second, std::to_string(2ULL << 30));
   Config c;
@@ -217,7 +228,7 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 55u);  // + scan-threads, scan-queue-max (issue #2)
+  EXPECT_EQ(c.Get("*").size(), 56u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms (issue #2)
 }
 
 TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {

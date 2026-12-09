@@ -99,6 +99,8 @@ struct ConfigValues {
   // Whole-keyspace scans (issue #2): the pool's threads and how many jobs may wait for one (startup only).
   uint64_t scan_threads = 2;
   uint64_t scan_queue_max = 64;
+  // DBSIZE's cached count is recounted once it is older than this and keys were written since (runtime).
+  int64_t dbsize_max_age_ms = 60000;
 
   // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
   // after <ms> from another thread (startup only).

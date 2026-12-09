@@ -133,7 +133,7 @@ void ExpectEverythingServed(TestServer& srv, const std::string& when) {
     }
   }
   EXPECT_EQ(missing, 0) << when << ": wrong of " << kRounds * kKeysPerRound * 3;
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kRounds * (kKeysPerRound * 3 - 1)) << when;
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kRounds * (kKeysPerRound * 3 - 1)) << when;
 }
 
 void RunDamagedManifest(bool clean_stop) {
@@ -320,7 +320,7 @@ TEST(ManifestDamage, AnEmptyDirectoryStarts) {
   TestServer srv(LARDERKV_SERVER_BIN, {.extra_args = kLostNameArgs, .dir = dir.str()});
   auto c = srv.Connect();
   ASSERT_NE(c, nullptr);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
   EXPECT_EQ(srv.Terminate(), 0);
 }
 

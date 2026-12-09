@@ -145,6 +145,11 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   scans_ = std::make_unique<ScanExecutor>(startup.scan_threads, startup.scan_queue_max,
                                           [this] { engine_->WakeWaiters(); });  // never takes the gate (R6)
   engine_->SetScanBarrier(scans_.get());
+  KeyCountCache::Options count_options;
+  count_options.seq = [this] { return repl_log_->last(); };  // every commit, a replica's applied ones too
+  count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()
+  count_options.max_age_ms = startup.dbsize_max_age_ms;
+  key_counts_ = std::make_unique<KeyCountCache>(*engine_, *scans_, clock_, std::move(count_options));
   ExpireReaper::Options reaper_options;
   reaper_options.begin_write = [this] { return pause_.BeginBackgroundWrite(); };  // D21: CLIENT PAUSE waits
   reaper_options.end_write = [this] { pause_.EndWrite(); };
@@ -276,8 +281,14 @@ Status App::CreateReplication() {
   repl::ReplicationManager::RoleHooks& h = o.role;
   h.engine = engine_.get();
   h.config = [this] { return config_->Snapshot(); };
-  h.stop_reaper = [this] { reaper_->Stop(); };    // role changes are serialised by the manager
-  h.start_reaper = [this] { reaper_->Start(); };  // D13: the reaper runs only on a master
+  h.stop_reaper = [this] {  // role changes are serialised by the manager
+    reaper_->Stop();
+    key_counts_->OnRoleChanged();  // a replica counts stored keys (issue #2)
+  };
+  h.start_reaper = [this] {  // D13: the reaper runs only on a master
+    reaper_->Start();
+    key_counts_->OnRoleChanged();  // a master counts live ones
+  };
   h.disconnect_blocked = [this](std::string_view error) { blocking_.DisconnectAll(error); };
   h.reinit_oids = [this] { return oids_->Init(); };
   h.set_replicaof = [this](const std::string& value) {
@@ -305,6 +316,7 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
+    key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
     ConfigureFlushGuard(v);
     replication_->RefreshConfig([this] { return config_->Snapshot(); });
   });
@@ -358,8 +370,16 @@ Status App::Start() {
   // Handle signals before any socket is bound: a SIGTERM arriving while starting up is
   // queued by asio and delivered once Run() arms the wait.
   signals_.emplace(main_ctx_, SIGINT, SIGTERM);
+  // Issue #2 (spec §7.6): a full-sync load drops DBSIZE's counts; its end recounts. Before the role starts
+  // the replica client, the only loader.
+  Engine::LoadHooks load_hooks;
+  load_hooks.replaced = [this] { key_counts_->OnDatasetReplaced(); };
+  load_hooks.ended = [this] { key_counts_->StartRecount(); };
+  engine_->SetLoadHooks(std::move(load_hooks));
   // A configured replica is fenced before the first client connects, so no write lands as a master.
   if (Status st = StartRole(); !st.ok()) return st;
+  // The keyspace is ready (Create discarded a half-loaded one); a no-op while the role hook's recount runs.
+  key_counts_->StartRecount();
   special_key_service_->Start();  // SETs read until its startup scan marks the filter ready
   if (Status st = server_->Start(); !st.ok()) return st;
   scheduler_->Start();
@@ -461,6 +481,7 @@ ServerStats App::Stats() const {
   s.blocked_clients = blocking_.blocked_clients() + pause_.parked();  // Redis counts postponed clients
   s.blocking_keys = blocking_.blocking_keys();
   s.scan_jobs_running = scans_ ? scans_->running() : 0;
+  for (uint8_t db = 0; db < encoding::kNumDatabases; ++db) s.db_keys[db] = key_counts_->Get(db).value_or(0);
   s.lua_memory = scripts_.lua_memory();
   s.cached_scripts = scripts_.cached_scripts();
   FillReplStats(s, v);

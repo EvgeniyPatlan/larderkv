@@ -230,7 +230,7 @@ TEST_F(LostValueIT, KeysDbsizeScanAndRandomkeyListIt) {
   EXPECT_EQ(got.size(), static_cast<size_t>(kPlain));
   const RespValue all = Cmd({"KEYS", "*"});
   ASSERT_EQ(all.type, RespValue::Type::kArray) << ToDebugString(all);
-  const RespValue size = Cmd({"DBSIZE"});
+  const RespValue size = Cmd({"DBSIZE", "FRESH"});
   ASSERT_EQ(size.type, RespValue::Type::kInteger) << ToDebugString(size);
   // expired ones (le*, xe) may or may not be reaped yet; the rest is stable
   EXPECT_GE(size.integer, static_cast<int64_t>(all.elements.size()) - 3);

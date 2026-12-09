@@ -84,9 +84,7 @@ Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
   }
   const Status st = RunLoadTxn(
       WithWipe(extra), [this](WriteTxn& t) { return repl_log_->CommitLoadStart(t); },
-      [this] {
-        if (observer_ != nullptr) observer_->OnDatasetReplaced();
-      });
+      [this] { DatasetReplaced(); });
   if (!st.ok()) loading_.store(false, std::memory_order_release);
   return st;
 }
@@ -112,7 +110,7 @@ Status Engine::BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, enc
       loading_.store(false, std::memory_order_release);  // nothing was wiped: the old layout stays
     }
   }
-  if (st.ok() && observer_ != nullptr) observer_->OnDatasetReplaced();
+  if (st.ok()) DatasetReplaced();
   return st;
 }
 
@@ -125,21 +123,32 @@ Status Engine::LoadChunk(const std::vector<encoding::ReplOp>& ops) {
 // barrier on, before CommitLoadStart committed; the marker is set only once it did.
 Status Engine::EndLoad(uint64_t seq, std::string_view record, const std::vector<encoding::ReplOp>& extra) {
   if (!loading() || !repl_log_->load_incomplete()) return Status::Internal("full-sync end outside a load");
-  return RunLoadTxn(
-      extra, [&](WriteTxn& t) { return repl_log_->CommitLoadEnd(t, seq, record); }, [this] { FinishLoad(); });
+  return LoadEnded(RunLoadTxn(
+      extra, [&](WriteTxn& t) { return repl_log_->CommitLoadEnd(t, seq, record); },
+      [this] { FinishLoad(); }));
 }
 
 Status Engine::AbortLoad() {
   if (repl_log_ == nullptr) return Status::Internal("full-sync abort without a log");
   if (!loading() && !repl_log_->load_incomplete()) return Status::Internal("no full-sync load to discard");
-  return RunLoadTxn(
-      WithWipe({}), [this](WriteTxn& t) { return repl_log_->CommitLoadAbort(t); }, [this] { FinishLoad(); });
+  return LoadEnded(RunLoadTxn(
+      WithWipe({}), [this](WriteTxn& t) { return repl_log_->CommitLoadAbort(t); }, [this] { FinishLoad(); }));
 }
 
 void Engine::FinishLoad() {
   if (listener_ != nullptr) listener_->OnCommitted(WipeDeletes());
-  if (observer_ != nullptr) observer_->OnDatasetReplaced();
+  DatasetReplaced();
   loading_.store(false, std::memory_order_release);
+}
+
+void Engine::DatasetReplaced() {
+  if (observer_ != nullptr) observer_->OnDatasetReplaced();
+  if (load_hooks_.replaced) load_hooks_.replaced();
+}
+
+Status Engine::LoadEnded(Status st) {
+  if (st.ok() && load_hooks_.ended) load_hooks_.ended();
+  return st;
 }
 
 }  // namespace larderkv

@@ -36,22 +36,26 @@ TEST(KeyspaceIT, FlushAllAndDbSize) {
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 100);
   EXPECT_EQ(c->Command({"DEL", "k0", "k1", "nope"}).integer, 2);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // the cached count, young
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 98);
   EXPECT_EQ(c->Command({"DBSIZE"}).integer, 98);
   EXPECT_EQ(c->Command({"FLUSHALL"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);  // a flush zeroes the count at once
+  EXPECT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
 }
 
-// Issue #2: KEYS runs on the scan pool and holds the engine gate only to open its view, so neither the other
-// clients of its worker nor an exclusive EXEC / FLUSHALL (and the clients queued behind that) wait for the
-// scan. One server per test process, with 2M keys: KEYS nomatch* then takes seconds on a debug build.
+// Issue #2: KEYS and DBSIZE's recount run on the scan pool and hold the engine gate only to open their views,
+// so neither the other clients of the worker nor an exclusive EXEC / FLUSHALL (and the clients queued behind
+// that) wait for the scan. One server per test process, with 2M keys: KEYS nomatch* then takes seconds on a
+// debug build. One worker: every client shares the scanning connection's.
 class KeysOffloadIT : public ::testing::Test {
  protected:
   static constexpr int kKeys = 2'000'000;
 
   static void SetUpTestSuite() {
-    server_ = new TestServer(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "2"}});
+    server_ = new TestServer(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1"}});
   }
   static void TearDownTestSuite() {
     delete server_;
@@ -192,11 +196,40 @@ class KeysCall {
 };
 
 TEST_F(KeysOffloadIT, KeysDoesNotBlockSameWorker) {
-  GetProbes probes(8);  // with 2 workers, some share the KEYS connection's worker
+  GetProbes probes(8);  // all on the KEYS connection's worker
   KeysCall keys;
   keys.Start();
   const int64_t keys_ms = keys.Finish();
   EXPECT_LT(probes.Stop(), 200) << "KEYS took " << keys_ms << " ms";
+}
+
+// A recount of 2M keys takes seconds; DBSIZE meanwhile answers from the previous count.
+TEST_F(KeysOffloadIT, DbSizeAnswersFastDuringRecount) {
+  auto c = Client();
+  ASSERT_NE(c, nullptr);
+  const int64_t n = c->Command({"DBSIZE", "FRESH"}).integer;
+  EXPECT_GE(n, kKeys);
+  ASSERT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
+  const auto t0 = std::chrono::steady_clock::now();
+  const RespValue r = c->Command({"DBSIZE"});
+  const int64_t ms = MsSince(t0);
+  EXPECT_EQ(r.integer, n) << ToDebugString(r);
+  EXPECT_LT(ms, 50);
+  EXPECT_NE(c->Command({"INFO", "stats"}).str.find("scan_jobs_running:1\r\n"), std::string::npos)
+      << "the recount ended already: the scan is too short to test this";
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, n);  // let it end before the next test
+}
+
+// The R4 scenario in small: an exact DBSIZE parks only its own connection.
+TEST_F(KeysOffloadIT, DbSizeDoesNotBlockSameWorker) {
+  GetProbes probes(12);  // all on the DBSIZE connection's worker
+  auto c = Client();
+  ASSERT_NE(c, nullptr);
+  const auto t0 = std::chrono::steady_clock::now();
+  const RespValue r = c->Command({"DBSIZE", "FRESH"});
+  const int64_t dbsize_ms = MsSince(t0);
+  EXPECT_GE(r.integer, kKeys) << ToDebugString(r);
+  EXPECT_LT(probes.Stop(), 200) << "DBSIZE FRESH took " << dbsize_ms << " ms";
 }
 
 TEST_F(KeysOffloadIT, ExecDuringKeysDoesNotFreeze) {

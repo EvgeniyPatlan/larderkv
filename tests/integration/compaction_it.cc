@@ -106,7 +106,7 @@ TEST(CompactionIT, FlushDbPhysicallyReclaimsThatDbsKeys) {
   EXPECT_EQ(c->Command({"FLUSHDB"}).str, "OK");
   // Only the two live keys and a few system records stay on disk once compaction has run.
   EXPECT_LE(WaitAtMost(*c, "sstable_keys", 20), 20);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0);
   EXPECT_EQ(c->Command({"SELECT", "3"}).str, "OK");
   EXPECT_EQ(c->Command({"GET", "live3"}).str, "v");
   EXPECT_EQ(c->Command({"SELECT", "0"}).str, "OK");
@@ -160,7 +160,7 @@ void ExpectFlushed(RespClient& c, int keys, const std::string& when) {
   std::vector<std::string> exists = {"EXISTS"};
   for (int i = 0; i < keys; i += 50) exists.push_back("k" + std::to_string(i));
   EXPECT_EQ(c.Command(exists).integer, 0) << when;
-  EXPECT_EQ(c.Command({"DBSIZE"}).integer, 0) << when;
+  EXPECT_EQ(c.Command({"DBSIZE", "FRESH"}).integer, 0) << when;
   EXPECT_EQ(c.Command({"SELECT", "0"}).str, "OK");
 }
 
@@ -187,7 +187,7 @@ TEST(CompactionIT, FlushedDbStaysEmptyThroughSplitMerges) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   ASSERT_GE(DeepestMetaLevel(*c), 3) << InfoStr(*c, "cf_meta_levels");
   EXPECT_EQ(c->Command({"SELECT", "1"}).str, "OK");
-  ASSERT_EQ(c->Command({"DBSIZE"}).integer, keys);
+  ASSERT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, keys);
 
   ASSERT_EQ(c->Command({"FLUSHDB"}).str, "OK");
   for (int round = 0; round < kRounds; ++round) {
@@ -197,13 +197,13 @@ TEST(CompactionIT, FlushedDbStaysEmptyThroughSplitMerges) {
     if (HasFailure()) return;
   }
   EXPECT_EQ(c->Command({"SELECT", "2"}).str, "OK");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, keys);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, keys);
 
   s.Restart();
   c = s.Connect();
   ASSERT_NE(c, nullptr);
   ExpectFlushed(*c, keys, "after a restart");
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kRounds * 3000);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kRounds * 3000);
 }
 
 TEST(CompactionIT, InfoReportsCompactionBytes) {

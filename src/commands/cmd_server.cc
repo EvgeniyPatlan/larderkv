@@ -117,7 +117,15 @@ std::string RenderSection(const std::string& name, const ServerStats& s) {
   if (name == "persistence") return Section("Persistence", PersistenceFields(s));
   if (name == "replication") return FormatReplicationSection(s.repl);
   if (name == "cluster") return Section("Cluster", {{"cluster_enabled", s.cluster_enabled ? "1" : "0"}});
-  if (name == "keyspace") return Section("Keyspace", {{"sequence", std::to_string(s.repl.applied_seq)}});
+  if (name == "keyspace") {
+    Fields f{{"sequence", std::to_string(s.repl.applied_seq)}};
+    for (size_t db = 0; db < s.db_keys.size(); ++db) {  // KeyCountCache's counts; no TTL stats (issue #2)
+      if (s.db_keys[db] == 0) continue;
+      f.emplace_back("db" + std::to_string(db),
+                     "keys=" + std::to_string(s.db_keys[db]) + ",expires=0,avg_ttl=0");
+    }
+    return Section("Keyspace", f);
+  }
   return "";
 }
 

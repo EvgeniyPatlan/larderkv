@@ -190,9 +190,9 @@ TEST(BlindSet, DbsizeCountsBlindSet) {
   CommandHarness h;
   EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
   EXPECT_EQ(h.Run({"SET", "n", "1"}), kOk);
-  EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), Int(1));
   EXPECT_EQ(h.Run({"SET", "n", "2"}), kOk);
-  EXPECT_EQ(h.Run({"DBSIZE"}), Int(1));
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), Int(1));
 }
 
 // One random command over 40 keys, or a clock move ({"@advance", ms}).

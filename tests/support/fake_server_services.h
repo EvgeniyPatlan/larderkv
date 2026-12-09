@@ -20,6 +20,7 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/key_count_cache.h"
 #include "server/scan_executor.h"
 #include "server/watch.h"
 #include "storage/memory_storage.h"
@@ -150,7 +151,16 @@ class FakeServerServices final : public ServerServices {
   migrate::MigrationService* migration() override { return migration_service; }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
   ScanExecutor& scans() override { return scans_; }
+  KeyCountCache& key_counts() override { return key_counts_; }
   bool WritesStopped() const override { return writes_stopped; }
+
+  KeyCountCache::Options CountOptions() {
+    KeyCountCache::Options o;
+    o.seq = [this] { return repl_log_.last(); };
+    o.is_replica = [this] { return replication().IsReplica(); };
+    o.max_age_ms = config_.Snapshot().dbsize_max_age_ms;
+    return o;
+  }
 
   CommandRegistry registry_;
   Config config_;
@@ -177,6 +187,8 @@ class FakeServerServices final : public ServerServices {
                      }};  // after storage_ and repl_log_
   // Declared after what it references.
   Engine engine_{storage_, locks_, clock_, nullptr, &watches_, &repl_log_};
+  // Before scans_, whose jobs use it: the pool stops (joining them) first.
+  KeyCountCache key_counts_{engine_, scans_, clock_, CountOptions()};
   // After engine_ (its barrier, woken through it): stopped, so it holds no job, before engine_ goes.
   ScanExecutor scans_{1, 64, [this] { engine_.WakeWaiters(); }};
 };

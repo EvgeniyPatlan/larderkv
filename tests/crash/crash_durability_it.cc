@@ -214,7 +214,8 @@ TEST(CrashDurability, FlushedFlushDbsSurviveKill9) {
     ASSERT_NE(c, nullptr);
     for (int db = 0; db < kDatabases; ++db) {
       Select(*c, db);
-      EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0) << "round " << round << ": db " << db << " came back";
+      EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 0)
+          << "round " << round << ": db " << db << " came back";
       EXPECT_EQ(c->Command({"EXISTS", "k", "h"}).integer, 0) << "round " << round << ": db " << db;
       ASSERT_EQ(c->Command({"SET", "new", "acked"}).str, "OK");
     }

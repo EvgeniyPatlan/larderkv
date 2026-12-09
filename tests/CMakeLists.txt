@@ -166,7 +166,9 @@ if(INTEGRATION_SOURCES AND TARGET larderkv-server)
       ListZsetIT.LargeListAcrossManyFlushes
       KeysOffloadIT.KeysDoesNotBlockSameWorker
       KeysOffloadIT.ExecDuringKeysDoesNotFreeze
-      KeysOffloadIT.FlushAllDuringKeysDoesNotFreeze)
+      KeysOffloadIT.FlushAllDuringKeysDoesNotFreeze
+      KeysOffloadIT.DbSizeAnswersFastDuringRecount
+      KeysOffloadIT.DbSizeDoesNotBlockSameWorker)
   list(JOIN SLOW_INTEGRATION_TESTS ":" slow_filter)
   set(slow_timeout 60)
   if(LARDERKV_SANITIZE)

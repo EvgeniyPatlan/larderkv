@@ -1,0 +1,113 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include "common/clock.h"
+#include "common/status.h"
+#include "encoding/key_codec.h"
+
+namespace larderkv {
+
+class Engine;
+class ScanExecutor;
+
+// DBSIZE's per-db key counts (issue #2, spec §7.3): a background recount on the scan pool walks the meta CF
+// in chunks, each over a fresh view (the gate is held only to open it), and publishes all 16 counts at once
+// with the time and seq at which it started. At most one recount runs. A replica counts stored keys
+// (kCountStoredKeys), a primary live keys at each chunk's clock. Thread-safe.
+class KeyCountCache {
+ public:
+  using Counts = std::array<uint64_t, encoding::kNumDatabases>;
+  // Called once, from whichever thread ends the wait, never under the cache's lock. Not ok: the recount
+  // failed (ScanCancelledStatus() for a load's cancel, kErrScanQueueFull / kErrShuttingDown when the pool
+  // refused it); counts are then all 0.
+  using FreshFn = std::function<void(Status, const Counts&)>;
+  static constexpr size_t kChunkEntries = 65536;
+
+  struct Options {
+    std::function<uint64_t()> seq;         // moves on every committed write (the replog's last seq)
+    std::function<bool()> is_replica;      // read as a recount starts
+    int64_t max_age_ms = 60000;            // dbsize-max-age-ms
+    size_t chunk_entries = kChunkEntries;  // tests shrink it
+    std::function<void()> after_chunk;     // tests: runs on the pool between two chunks
+  };
+
+  KeyCountCache(Engine& engine, ScanExecutor& scans, const Clock& clock, Options options);
+  KeyCountCache(const KeyCountCache&) = delete;
+  KeyCountCache& operator=(const KeyCountCache&) = delete;
+
+  std::optional<uint64_t> Get(uint8_t db) const;  // nullopt until the first recount completed
+  bool HasCounts() const;
+  bool running() const;      // a recount is claimed or running
+  uint64_t started() const;  // recounts started so far
+  // Starts a recount unless one is running.
+  void StartRecount();
+  // StartRecount if the counts are older than max_age_ms and seq moved since that recount started, or a
+  // flush overlapped it (stale).
+  void MaybeRefresh();
+  // cb gets the counts once there are some (require_new false: at once if there are), or once a recount
+  // that started after this call has finished (require_new true). Starts the recount it needs.
+  void WhenFresh(bool require_new, FreshFn cb);
+  // After FLUSHDB/FLUSHALL committed: those dbs count 0, and a running recount's result for them is dropped.
+  void OnFlushed(const std::vector<uint8_t>& dbs);
+  // A full-sync load started or ended (under the engine gate): the counts are dropped until a later recount.
+  void OnDatasetReplaced();
+  // The node's role changed: recount, again after the running one if there is one (it counted the old way).
+  void OnRoleChanged();
+  void SetMaxAgeMs(int64_t ms) { max_age_ms_.store(ms, std::memory_order_relaxed); }
+
+ private:
+  // What a recount started from.
+  struct Run {
+    uint64_t id = 0;
+    uint64_t epoch = 0;  // dataset generation (OnDatasetReplaced)
+    Counts gens{};       // per-db flush generations
+    bool replica = false;
+    int64_t started_ms = 0;
+    uint64_t seq = 0;
+  };
+  struct Waiter {
+    uint64_t min_id = 0;  // served by a recount with id >= min_id
+    FreshFn cb;
+  };
+  struct Ready {
+    FreshFn cb;
+    Status status;
+  };
+
+  // Under mu_: claims the next recount (running_ = true).
+  Run ClaimLocked();
+  // Submits `run`'s job; a refusal ends it as a failure.
+  void Submit(const Run& run);
+  Status Count(const Run& run, const std::atomic<bool>& cancel, Counts* counts) const;  // adds to counts
+  // Publishes or fails `run`, serves its waiters, and starts the next recount if one is owed.
+  void Finish(const Run& run, Status status, const Counts& counts);
+
+  Engine& engine_;
+  ScanExecutor& scans_;
+  const Clock& clock_;
+  const Options options_;
+  std::atomic<int64_t> max_age_ms_;
+
+  mutable std::mutex mu_;
+  bool has_counts_ = false;
+  Counts counts_{};
+  Counts gens_{};
+  uint64_t epoch_ = 0;
+  bool running_ = false;
+  bool rerun_ = false;  // OnRoleChanged during a recount
+  bool stale_ = false;  // a flush overlapped the last published recount
+  uint64_t last_id_ = 0;
+  int64_t published_started_ms_ = 0;
+  uint64_t published_seq_ = 0;
+  std::vector<Waiter> waiters_;
+};
+
+}  // namespace larderkv

@@ -99,6 +99,14 @@ class Engine {
   // What BeginLoad calls under its exclusive barrier, before the wipe and any layout switch. Null: none.
   // Set before the Engine is shared.
   void SetScanBarrier(ScanBarrier* barrier) { scan_barrier_ = barrier; }
+  // DBSIZE's cached counts follow loads (issue #2, spec §7.6). replaced: right after the observer's
+  // OnDatasetReplaced, as a load starts and as it ends. ended: once EndLoad or AbortLoad committed and
+  // loading is clear, outside the gate. Set before any load can run.
+  struct LoadHooks {
+    std::function<void()> replaced;
+    std::function<void()> ended;
+  };
+  void SetLoadHooks(LoadHooks hooks) { load_hooks_ = std::move(hooks); }
   // Locks `keys` of `db`, runs fn in one transaction and commits. fn runs again after a
   // commit conflict, so it must reset its outputs first (the Engine clears *also_modified for it).
   // A non-OK status from fn rolls the transaction back and is returned unchanged.
@@ -289,11 +297,13 @@ class Engine {
   Status BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, encoding::KeyLayout layout);
   Status RunLoadTxn(const std::vector<encoding::ReplOp>& ops, const std::function<Status(WriteTxn&)>& commit,
                     const std::function<void()>& committed);
-  void FinishLoad();         // under the gate, after EndLoad/AbortLoad committed
-  void CancelScans();        // under the exclusive gate, as BeginLoad starts: stops off-gate scans (§7.6)
-  bool AcquireShared();      // false: gave up because busy_
-  bool AcquireExclusive();   // false: gave up because busy_
-  bool BusyGuarded() const;  // busy_ is set and no WaitThroughBusyScope is alive on this thread
+  void FinishLoad();            // under the gate, after EndLoad/AbortLoad committed
+  void DatasetReplaced();       // the observer's OnDatasetReplaced, then load_hooks_.replaced
+  Status LoadEnded(Status st);  // st ok: load_hooks_.ended; returns st
+  void CancelScans();           // under the exclusive gate, as BeginLoad starts: stops off-gate scans (§7.6)
+  bool AcquireShared();         // false: gave up because busy_
+  bool AcquireExclusive();      // false: gave up because busy_
+  bool BusyGuarded() const;     // busy_ is set and no WaitThroughBusyScope is alive on this thread
   // AcquireShared that also gives up once *cancel is set (null: never). false: busy_ or cancelled.
   bool AcquireSharedUnless(const std::atomic<bool>* cancel);
   Status BusyStatus() const { return Status::UserError(busy_reply_); }
@@ -314,6 +324,7 @@ class Engine {
   WriteObserver* observer_;              // may be null; told which keys each commit modified
   ReplLog* repl_log_;                    // may be null; sequences every commit into the replog
   ScanBarrier* scan_barrier_ = nullptr;  // may be null; stops off-gate scans before a load
+  LoadHooks load_hooks_;                 // either may be empty
   Gate gate_;
   std::atomic<bool> loading_{false};  // M6b D6: raised under the exclusive gate
   std::function<bool()> busy_;        // empty: plain gate waits
