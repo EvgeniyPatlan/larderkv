@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/it_helpers.h"
 #include "support/resp_client.h"
 #include "support/test_server.h"
 
@@ -231,14 +232,20 @@ TEST_F(KeysOffloadIT, DbSizeAnswersFastDuringRecount) {
   ASSERT_NE(c, nullptr);
   const int64_t n = c->Command({"DBSIZE", "FRESH"}).integer;
   EXPECT_GE(n, kKeys);
+  // The recount that answered leaves the pool's running set just after its reply: wait, so DBSIZE SCAN starts
+  // a new one rather than joining the one that is ending.
+  ASSERT_TRUE(
+      WaitFor([&] { return InfoField(*c, "stats", "scan_jobs_running") == 0; }, std::chrono::seconds(2)));
   ASSERT_EQ(c->Command({"DBSIZE", "SCAN"}).str, "OK");
   const auto t0 = std::chrono::steady_clock::now();
   const RespValue r = c->Command({"DBSIZE"});
   const int64_t ms = MsSince(t0);
   EXPECT_EQ(r.integer, n) << ToDebugString(r);
   EXPECT_LT(ms, kStallMs);
-  EXPECT_NE(c->Command({"INFO", "stats"}).str.find("scan_jobs_running:1\r\n"), std::string::npos)
-      << "the recount ended already: the scan is too short to test this";
+  // DBSIZE SCAN queues the recount; a loaded host may take a moment to start it. It then runs ~5 s.
+  EXPECT_TRUE(
+      WaitFor([&] { return InfoField(*c, "stats", "scan_jobs_running") == 1; }, std::chrono::seconds(2)))
+      << "no recount running: the scan is too short to test this";
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   while (c->Command({"INFO", "stats"}).str.find("scan_jobs_running:0\r\n") == std::string::npos &&
          std::chrono::steady_clock::now() < deadline) {  // let it end before the next test
