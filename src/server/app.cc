@@ -9,6 +9,7 @@
 #include <csignal>
 #include <filesystem>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -403,7 +404,6 @@ void App::Run() {
     if (!ec) spdlog::info("received signal {}, shutting down", sig);
     main_ctx_.stop();
   });
-  if (!recount_tick_) recount_tick_.emplace(main_ctx_);
   ArmRecountTick();
   main_ctx_.run();
   Stop();
@@ -416,8 +416,8 @@ constexpr auto kRecountTickMs = std::chrono::milliseconds(1000);  // at most one
 // The handler runs on Run()'s thread inside main_ctx_.run(), which has returned before Stop() tears anything
 // down; the cancel and the stopped_ check keep a late tick from starting a recount.
 void App::ArmRecountTick() {
-  recount_tick_->expires_after(kRecountTickMs);
-  recount_tick_->async_wait([this](std::error_code ec) {
+  recount_tick_.expires_after(kRecountTickMs);
+  recount_tick_.async_wait([this](std::error_code ec) {
     if (ec || stopped_) return;
     key_counts_->AutoRefresh();
     ArmRecountTick();
@@ -434,7 +434,11 @@ void App::RequestShutdown() {
 void App::Stop() {
   if (stopped_) return;
   stopped_ = true;
-  if (recount_tick_) recount_tick_->cancel();  // before anything stops: no auto recount from here on
+  try {  // before anything stops: no auto recount from here on
+    recount_tick_.cancel();
+  } catch (const std::system_error& e) {  // asio reports a failed cancel by throwing; ~App must not
+    spdlog::warn("cannot cancel the DBSIZE recount tick: {}", e.what());
+  }
   // First: a running script holds the gate, and a replica's applier waits for it (F3), as do workers.
   scripts_.KillForShutdown();
   pause_.Shutdown();                           // parked connections die with the server

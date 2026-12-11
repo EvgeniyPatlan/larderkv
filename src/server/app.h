@@ -135,7 +135,7 @@ class App final : public ServerServices {
   asio::io_context main_ctx_;
   std::optional<asio::signal_set> signals_;  // registered in Start(), before accepting
   // Armed in Run(), cancelled first in Stop(); after main_ctx_ so it goes first. No tick without Run().
-  std::optional<asio::steady_timer> recount_tick_;
+  asio::steady_timer recount_tick_{main_ctx_};
   std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
   bool stopped_ = false;
 };
