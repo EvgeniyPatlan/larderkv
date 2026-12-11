@@ -479,6 +479,163 @@ TEST_F(KeyCountCacheTest, ThrowingSubmitEndsTheRun) {
   EXPECT_EQ(cache->Get(0), 1u);
 }
 
+// Auto-recount (the App's 1 s tick): after writes, a recount starts without a DBSIZE.
+TEST_F(KeyCountCacheTest, AutoRefreshRecountsAfterWrites) {
+  Set(0, "a");
+  Make();
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  Set(0, "b");
+  cache->AutoRefresh();  // young (max age is no rule here), but written
+  EXPECT_EQ(cache->started(), 2u);
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->Get(0), 2u);
+}
+
+TEST_F(KeyCountCacheTest, AutoRefreshSkipsWithoutWrites) {
+  Set(0, "a");
+  Make();
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  steady += 100000;
+  h.clock().Advance(kMaxAge + 1);
+  cache->AutoRefresh();  // nothing written since that recount started
+  EXPECT_EQ(cache->started(), 1u);
+}
+
+// pct 10: the next auto recount waits 9x the last one's duration after it finished.
+TEST_F(KeyCountCacheTest, AutoRefreshHonoursDutyCycle) {
+  Set(0, "a");
+  Set(0, "b");
+  steady = 1000;
+  after_chunk = [this] { steady += 100; };  // two chunks: the recount takes 100 ms
+  Make(/*chunk=*/1);
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  after_chunk = nullptr;
+  const int64_t finished = steady.load();
+  ASSERT_EQ(finished, 1100);
+  Set(0, "c");
+  steady = finished + 899;
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 1u);
+  steady = finished + 900;
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->Get(0), 3u);
+  Set(0, "d");
+  cache->SetAutoRecountPct(100);  // the last one took 0 ms; pct 100 has no gap anyway
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 3u);
+}
+
+TEST_F(KeyCountCacheTest, AutoRefreshOffAtZero) {
+  Set(0, "a");
+  KeyCountCache::Options o = Opts();
+  o.auto_recount_pct = 0;
+  cache = std::make_unique<KeyCountCache>(h.services.engine(), pool, h.clock(), std::move(o));
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  Set(0, "b");
+  steady += 100000;
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 1u);
+  cache->SetAutoRecountPct(10);  // CONFIG SET at runtime
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+  ASSERT_TRUE(WaitIdle());
+  Set(0, "c");
+  cache->SetAutoRecountPct(0);
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+}
+
+// A full-sync load drops the counts; its end hook recounts, not the tick.
+TEST_F(KeyCountCacheTest, AutoRefreshSkipsWithoutCounts) {
+  Set(0, "a");
+  Make();
+  cache->AutoRefresh();  // none yet
+  EXPECT_EQ(cache->started(), 0u);
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  cache->OnDatasetReplaced();
+  Set(0, "b");
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 1u);
+}
+
+TEST_F(KeyCountCacheTest, AutoRefreshSkipsWhileRunning) {
+  Set(0, "a");
+  Set(0, "b");
+  Make(/*chunk=*/1);
+  auto first = WhenFresh(false);
+  ASSERT_TRUE(Wait(first).status.ok());
+  Latch paused;
+  Latch release;
+  after_chunk = [&] {
+    paused.Open();
+    release.WaitFor(10s);
+  };
+  Set(0, "c");
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+  ASSERT_TRUE(paused.WaitFor(10s));
+  Set(0, "d");
+  cache->AutoRefresh();  // one is running: no second, and none owed afterwards
+  EXPECT_EQ(cache->started(), 2u);
+  release.Open();
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->started(), 2u);
+}
+
+// A flush overlapped the published recount (stale): the tick recounts even without a later write.
+TEST_F(KeyCountCacheTest, AutoRefreshRecountsWhenStale) {
+  Set(0, "a");
+  Set(3, "b");
+  std::atomic<int> chunks{0};
+  after_chunk = [&] {
+    if (++chunks == 1) cache->OnFlushed({0});
+  };
+  Make(/*chunk=*/1);
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  after_chunk = nullptr;
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->Get(0), 1u);
+}
+
+// A refused recount (a full queue) still counts as finished: the gap rule then applies to it (took 0 here).
+TEST_F(KeyCountCacheTest, AutoRefreshAfterAFailedRunUsesItsDuration) {
+  Set(0, "a");
+  KeyCountCache::Options o = Opts();
+  bool throw_next = false;
+  o.before_submit = [&throw_next, this] {
+    if (std::exchange(throw_next, false)) {
+      steady += 50;  // the failed run "took" 50 ms
+      throw std::runtime_error("no memory");
+    }
+  };
+  cache = std::make_unique<KeyCountCache>(h.services.engine(), pool, h.clock(), std::move(o));
+  auto f = WhenFresh(false);
+  ASSERT_TRUE(Wait(f).status.ok());
+  Set(0, "b");
+  throw_next = true;
+  cache->AutoRefresh();  // claimed, then failed
+  EXPECT_EQ(cache->started(), 2u);
+  EXPECT_FALSE(cache->running());
+  steady += 449;  // gap 9 x 50 = 450 ms after it finished
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 2u);
+  steady += 1;
+  cache->AutoRefresh();
+  EXPECT_EQ(cache->started(), 3u);
+  ASSERT_TRUE(WaitIdle());
+  EXPECT_EQ(cache->Get(0), 2u);
+}
+
 TEST_F(KeyCountCacheTest, StoppedPoolFailsWaiters) {
   Make();
   pool.Stop();

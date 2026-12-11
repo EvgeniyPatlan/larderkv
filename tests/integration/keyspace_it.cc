@@ -54,12 +54,47 @@ TEST(KeyspaceIT, DbSizeStoredCountWithoutTheExactRule) {
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
+  // No auto recount either: the stored count must stay at 100 after the DEL.
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-auto-recount-pct", "0"}).str, "OK");
   for (int i = 0; i < 100; ++i) ASSERT_EQ(c->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
   EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 100);
   EXPECT_EQ(c->Command({"DEL", "k0", "k1", "nope"}).integer, 2);
   EXPECT_EQ(c->Command({"DBSIZE"}).integer, 100);  // the stored count, young
   EXPECT_EQ(c->Command({"FLUSHALL"}).str, "OK");
   EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);  // a flush zeroes it at once
+}
+
+// Writes `n` keys "k<i>" through `c`.
+void SetKeys(RespClient& c, int n) {
+  for (int i = 0; i < n; ++i) ASSERT_EQ(c.Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
+}
+
+// The R4 case in small: after a bulk load, a plain DBSIZE catches up without DBSIZE SCAN or FRESH, from the
+// background recount (dbsize-auto-recount-pct, default 10); neither of the other rules recounts here.
+TEST(KeyspaceIT, PlainDbSizeCatchesUpWithoutScan) {
+  TestServer s(LARDERKV_SERVER_BIN);
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-max-age-ms", "3600000"}).str, "OK");
+  ASSERT_EQ(c->Command({"DBSIZE"}).integer, 0);  // the startup recount's
+  SetKeys(*c, 1000);
+  EXPECT_TRUE(WaitFor([&] { return c->Command({"DBSIZE"}).integer == 1000; }, std::chrono::seconds(5)))
+      << "DBSIZE " << c->Command({"DBSIZE"}).integer;
+}
+
+TEST(KeyspaceIT, AutoRecountOffKeepsStoredCount) {
+  TestServer s(LARDERKV_SERVER_BIN);
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-max-age-ms", "3600000"}).str, "OK");
+  ASSERT_EQ(c->Command({"CONFIG", "SET", "dbsize-auto-recount-pct", "0"}).str, "OK");
+  ASSERT_EQ(c->Command({"DBSIZE"}).integer, 0);  // the startup recount's
+  SetKeys(*c, 1000);
+  std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // two ticks and more
+  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 0);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 1000);
 }
 
 // Issue #2: KEYS and DBSIZE's recount run on the scan pool and hold the engine gate only to open their views,
@@ -73,8 +108,9 @@ class KeysOffloadIT : public ::testing::Test {
   static constexpr int kKeys = 5000;
 
   static void SetUpTestSuite() {
-    server_ = new TestServer(LARDERKV_SERVER_BIN,
-                             {.extra_args = {"--workers", "1", "--scan-key-delay-us", "1000"}});
+    // No auto recount: the tests count the scan jobs they start (scan_jobs_running).
+    server_ = new TestServer(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1", "--scan-key-delay-us",
+                                                                  "1000", "--dbsize-auto-recount-pct", "0"}});
   }
   static void TearDownTestSuite() {
     delete server_;

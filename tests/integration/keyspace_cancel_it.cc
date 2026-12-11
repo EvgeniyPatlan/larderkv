@@ -21,10 +21,10 @@ using namespace std::chrono_literals;
 
 constexpr int kKeys = 5000;
 
-// A server whose scans sleep `delay_us` per key.
+// A server whose scans sleep `delay_us` per key. No auto recount: the tests count the scan jobs they start.
 TestServer::Options SlowScans(int delay_us) {
   TestServer::Options o;
-  o.extra_args = {"--scan-key-delay-us", std::to_string(delay_us)};
+  o.extra_args = {"--scan-key-delay-us", std::to_string(delay_us), "--dbsize-auto-recount-pct", "0"};
   return o;
 }
 

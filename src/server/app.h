@@ -80,6 +80,8 @@ class App final : public ServerServices {
   void FillStorageStats(ServerStats& s) const;
   void FillReplStats(ServerStats& s, const ConfigValues& v) const;
   void ConfigureFlushGuard(const ConfigValues& v);
+  // DBSIZE's auto-recount tick (issue #2): KeyCountCache::AutoRefresh once a second on main_ctx_.
+  void ArmRecountTick();
   Status StartRole();  // the reaper on a master, the replica client when replicaof (or the topology) says so
 
   std::unique_ptr<Config> config_;
@@ -132,6 +134,8 @@ class App final : public ServerServices {
   std::unique_ptr<net::Server> server_;
   asio::io_context main_ctx_;
   std::optional<asio::signal_set> signals_;  // registered in Start(), before accepting
+  // Armed in Run(), cancelled first in Stop(); after main_ctx_ so it goes first. No tick without Run().
+  std::optional<asio::steady_timer> recount_tick_;
   std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
   bool stopped_ = false;
 };

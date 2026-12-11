@@ -22,7 +22,8 @@ KeyCountCache::KeyCountCache(Engine& engine, ScanExecutor& scans, const Clock& c
       clock_(clock),
       options_(std::move(options)),
       max_age_ms_(options_.max_age_ms),
-      exact_under_ms_(options_.exact_under_ms) {}
+      exact_under_ms_(options_.exact_under_ms),
+      auto_recount_pct_(options_.auto_recount_pct) {}
 
 std::optional<uint64_t> KeyCountCache::Get(uint8_t db) const {
   const std::lock_guard lock(mu_);
@@ -84,6 +85,21 @@ void KeyCountCache::MaybeRefresh() {
     if (running_ || !has_counts_) return;
     const bool old = clock_.NowMs() - published_started_ms_ > max_age_ms_.load(std::memory_order_relaxed);
     if (!stale_ && !(old && options_.seq() != published_seq_)) return;
+    run = ClaimLocked();
+  }
+  Submit(run);
+}
+
+void KeyCountCache::AutoRefresh() {
+  const int64_t pct = auto_recount_pct_.load(std::memory_order_relaxed);
+  if (pct <= 0) return;
+  Run run;
+  {
+    const std::lock_guard lock(mu_);
+    if (running_ || !has_counts_) return;
+    if (!stale_ && options_.seq() == published_seq_) return;
+    const int64_t gap = last_took_ms_ * (100 - pct) / pct;
+    if (SteadyMs() - last_finished_steady_ms_ < gap) return;
     run = ClaimLocked();
   }
   Submit(run);
@@ -258,6 +274,9 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
   {
     const std::lock_guard lock(mu_);
     running_ = false;
+    const int64_t finished_steady_ms = SteadyMs();
+    last_finished_steady_ms_ = finished_steady_ms;
+    last_took_ms_ = finished_steady_ms - run.started_steady_ms;
     // A load replaced the dataset during the run: discard it, and recount (the load's end hook found this
     // run going and did not start one).
     const bool replaced = run.epoch != epoch_;
@@ -275,7 +294,7 @@ void KeyCountCache::Finish(const Run& run, Status status, const Counts& counts) 
       stale_ = overlapped;
       published_started_ms_ = run.started_ms;
       published_seq_ = run.seq;
-      published_took_ms_ = SteadyMs() - run.started_steady_ms;
+      published_took_ms_ = last_took_ms_;
       published = counts_;
     } else if (!IsScanCancelled(status) && status.code() != StatusCode::kUserError) {
       spdlog::warn("key recount failed: {}", status.ToString());  // a load or a full pool is no failure

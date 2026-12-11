@@ -37,6 +37,7 @@ class KeyCountCache {
     std::function<bool()> is_replica;      // read as a recount starts
     int64_t max_age_ms = 60000;            // dbsize-max-age-ms
     int64_t exact_under_ms = 100;          // dbsize-exact-under-ms
+    int64_t auto_recount_pct = 10;         // dbsize-auto-recount-pct (AutoRefresh); 0 = off
     size_t chunk_entries = kChunkEntries;  // tests shrink it
     std::function<void()> after_chunk;     // tests: runs on the pool between two chunks
     std::function<void()> before_submit;   // tests: runs as a claimed run is submitted; may throw
@@ -57,6 +58,12 @@ class KeyCountCache {
   // StartRecount if the counts are older than max_age_ms and seq moved since that recount started, or a
   // flush overlapped it (stale).
   void MaybeRefresh();
+  // The App's periodic tick: StartRecount if auto_recount_pct > 0, there are counts, none is running, seq
+  // moved since the published recount started (or a flush overlapped it: stale), and at least
+  // took * (100 - pct) / pct ms passed since the last recount finished, by the monotonic clock (took: that
+  // recount's claim-to-finish time, whatever its outcome). pct 10 keeps recounting to ~10% of one scan
+  // thread.
+  void AutoRefresh();
   // Whether a plain DBSIZE should wait for an exact count (WhenExact) rather than answer from the counts:
   // there are counts, seq moved since their recount started, and either max_age_ms is 0 or that recount took
   // at most exact_under_ms (0 turns that rule off) from claim to publish, by the monotonic clock.
@@ -80,6 +87,7 @@ class KeyCountCache {
   void OnRoleChanged();
   void SetMaxAgeMs(int64_t ms) { max_age_ms_.store(ms, std::memory_order_relaxed); }
   void SetExactUnderMs(int64_t ms) { exact_under_ms_.store(ms, std::memory_order_relaxed); }
+  void SetAutoRecountPct(int64_t pct) { auto_recount_pct_.store(pct, std::memory_order_relaxed); }
 
  private:
   // What a recount started from.
@@ -119,6 +127,7 @@ class KeyCountCache {
   const Options options_;
   std::atomic<int64_t> max_age_ms_;
   std::atomic<int64_t> exact_under_ms_;
+  std::atomic<int64_t> auto_recount_pct_;
 
   mutable std::mutex mu_;
   bool has_counts_ = false;
@@ -133,6 +142,9 @@ class KeyCountCache {
   int64_t published_started_ms_ = 0;
   uint64_t published_seq_ = 0;
   int64_t published_took_ms_ = 0;  // how long the published recount ran, claim to publish
+  // The last recount to finish, whatever its outcome (AutoRefresh's gap): when, and how long it ran.
+  int64_t last_finished_steady_ms_ = 0;
+  int64_t last_took_ms_ = 0;
   std::vector<Waiter> waiters_;
 };
 

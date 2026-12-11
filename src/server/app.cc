@@ -153,6 +153,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()
   count_options.max_age_ms = startup.dbsize_max_age_ms;
   count_options.exact_under_ms = startup.dbsize_exact_under_ms;
+  count_options.auto_recount_pct = startup.dbsize_auto_recount_pct;
   key_counts_ = std::make_unique<KeyCountCache>(*engine_, *scans_, clock_, std::move(count_options));
   commit_listener_->SetCounts(key_counts_.get());  // before any commit: Create's Recover comes later
   ExpireReaper::Options reaper_options;
@@ -323,6 +324,7 @@ Status App::CreateReplication() {
     special_keys_.set_enabled(v.blind_set);
     key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
     key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
+    key_counts_->SetAutoRecountPct(v.dbsize_auto_recount_pct);
     ConfigureFlushGuard(v);
     replication_->RefreshConfig([this] { return config_->Snapshot(); });
   });
@@ -401,8 +403,25 @@ void App::Run() {
     if (!ec) spdlog::info("received signal {}, shutting down", sig);
     main_ctx_.stop();
   });
+  if (!recount_tick_) recount_tick_.emplace(main_ctx_);
+  ArmRecountTick();
   main_ctx_.run();
   Stop();
+}
+
+namespace {
+constexpr auto kRecountTickMs = std::chrono::milliseconds(1000);  // at most one auto recount start a second
+}  // namespace
+
+// The handler runs on Run()'s thread inside main_ctx_.run(), which has returned before Stop() tears anything
+// down; the cancel and the stopped_ check keep a late tick from starting a recount.
+void App::ArmRecountTick() {
+  recount_tick_->expires_after(kRecountTickMs);
+  recount_tick_->async_wait([this](std::error_code ec) {
+    if (ec || stopped_) return;
+    key_counts_->AutoRefresh();
+    ArmRecountTick();
+  });
 }
 
 void App::RequestShutdown() {
@@ -415,6 +434,7 @@ void App::RequestShutdown() {
 void App::Stop() {
   if (stopped_) return;
   stopped_ = true;
+  if (recount_tick_) recount_tick_->cancel();  // before anything stops: no auto recount from here on
   // First: a running script holds the gate, and a replica's applier waits for it (F3), as do workers.
   scripts_.KillForShutdown();
   pause_.Shutdown();                           // parked connections die with the server

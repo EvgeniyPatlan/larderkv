@@ -127,6 +127,18 @@ TEST(Config, DbSizeExactUnderMs) {  // issue #2: runtime
     EXPECT_FALSE(c.Set("dbsize-exact-under-ms", bad, true).ok()) << bad;
 }
 
+TEST(Config, DbSizeAutoRecountPct) {  // issue #2: runtime
+  EXPECT_EQ(Config().Snapshot().dbsize_auto_recount_pct, 10);
+  Config c;
+  EXPECT_EQ(c.Get("dbsize-auto-recount-pct"), (Config::Pairs{{"dbsize-auto-recount-pct", "10"}}));
+  ASSERT_TRUE(c.Set("dbsize-auto-recount-pct", "0", /*at_runtime=*/true).ok());
+  EXPECT_EQ(c.Snapshot().dbsize_auto_recount_pct, 0);
+  ASSERT_TRUE(c.Set("dbsize-auto-recount-pct", "100", true).ok());
+  EXPECT_EQ(c.Get("dbsize-auto-recount-pct")[0].second, "100");
+  for (const char* bad : {"-1", "101", "x"})
+    EXPECT_FALSE(c.Set("dbsize-auto-recount-pct", bad, true).ok()) << bad;
+}
+
 TEST(Config, MemtableQueueMaxMemoryStartupOnly) {
   EXPECT_EQ(Config().Get("memtable-queue-max-memory")[0].second, std::to_string(2ULL << 30));
   Config c;
@@ -252,8 +264,8 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 57u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms,
-                                      // dbsize-exact-under-ms (issue #2)
+  EXPECT_EQ(c.Get("*").size(), 58u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms,
+                                      // dbsize-exact-under-ms, dbsize-auto-recount-pct (issue #2)
 }
 
 TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {

@@ -217,6 +217,8 @@ TEST_F(ReplicationIT, ReplicatedFlushZeroesReplicaDbSize) {
   auto r = Client(*replica);
   // DBSIZE answers the stored count, so this sees the flush hook, not an exact recount
   ASSERT_EQ(r->Command({"CONFIG", "SET", "dbsize-exact-under-ms", "0"}).str, "OK");
+  // nor an auto recount (which would reach the same counts without the hook)
+  ASSERT_EQ(r->Command({"CONFIG", "SET", "dbsize-auto-recount-pct", "0"}).str, "OK");
   for (int i = 0; i < 10; ++i) ASSERT_EQ(m->Command({"SET", "k" + std::to_string(i), "v"}).str, "OK");
   ASSERT_EQ(m->Command({"SELECT", "2"}).str, "OK");
   ASSERT_EQ(m->Command({"SET", "x", "v"}).str, "OK");
