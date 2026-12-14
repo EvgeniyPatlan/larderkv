@@ -95,6 +95,26 @@ struct ConfigValues {
   int migrate_batch_size_kb = 16;        // migrate-batch-size-kb: IMPORTDATA chunk size
   int migrate_batch_rate_limit_mb = 16;  // migrate-batch-rate-limit-mb: MiB/s of chunk bytes
   int migrate_delay_ms = 0;  // hidden test knob (D25): holds a job in its snapshot phase and fence
+
+  // Whole-keyspace scans (issue #2): the pool's threads and how many jobs may wait for one (startup only).
+  uint64_t scan_threads = 2;
+  uint64_t scan_queue_max = 64;
+  // DBSIZE's cached count is recounted once it is older than this and keys were written since (runtime).
+  int64_t dbsize_max_age_ms = 60000;
+  // A plain DBSIZE after writes waits for an exact recount when the last one took at most this long (0 =
+  // never by this rule; dbsize-max-age-ms 0 always waits) (runtime).
+  int64_t dbsize_exact_under_ms = 100;
+  // While writes continue, DBSIZE's counts are recounted in the background, at most this percent of the
+  // time: the next recount waits (100 - pct) / pct times the last one's duration after it ended, and at most
+  // one starts per second (0 = off) (runtime).
+  int64_t dbsize_auto_recount_pct = 10;
+
+  // Hidden test knob (issue #2): enables DEBUG PARK <ms>, which parks the call off its worker and replies +OK
+  // after <ms> from another thread (startup only).
+  bool debug_park_command = false;
+  // Hidden test knob (issue #2): microseconds every whole-keyspace scan loop sleeps per entry, so a few
+  // thousand keys make a scan that lasts seconds (startup only; 0 = off).
+  int scan_key_delay_us = 0;
 };
 
 class Config {

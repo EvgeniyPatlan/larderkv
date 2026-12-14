@@ -48,6 +48,19 @@ TEST_F(ElementScan, HscanReturnsEveryFieldAndValueOnce) {
                                               "7"}));
 }
 
+TEST_F(ElementScan, HscanHugeCountIsCapped) {
+  for (int base = 0; base < 40000; base += 1000) {
+    ArgList argv = {"HSET", "h"};
+    for (int i = base; i < base + 1000; ++i) {
+      argv.push_back("f" + std::to_string(i));
+      argv.push_back("v");
+    }
+    h.Run(argv);
+  }
+  const ScanReply r = ParseScan(h.Run({"HSCAN", "h", "0", "COUNT", "1000000000"}));
+  EXPECT_NE(r.cursor, "0");
+}
+
 TEST_F(ElementScan, HscanMatchFiltersFieldsNotValues) {
   EXPECT_EQ(h.Run({"HSET", "h", "foo", "x", "bar", "foo", "fab", "y"}), Int(3));
   EXPECT_EQ(Full("HSCAN", "h", {"MATCH", "f*", "COUNT", "1"}),

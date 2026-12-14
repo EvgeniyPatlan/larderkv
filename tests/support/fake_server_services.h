@@ -20,6 +20,8 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/key_count_cache.h"
+#include "server/scan_executor.h"
 #include "server/watch.h"
 #include "storage/memory_storage.h"
 #include "support/fake_clock.h"
@@ -121,8 +123,14 @@ class FakeServerServices final : public ServerServices {
     // B1: every meta Put of the (empty) storage feeds the filter, so it is complete from the start.
     storage_.SetMetaPutHook(&special_keys_);
     special_keys_.MarkReady();
-    config_.SetOnChange([this](const ConfigValues& v) { special_keys_.set_enabled(v.blind_set); });
+    config_.SetOnChange([this](const ConfigValues& v) {
+      special_keys_.set_enabled(v.blind_set);
+      key_counts_.SetMaxAgeMs(v.dbsize_max_age_ms);
+      key_counts_.SetExactUnderMs(v.dbsize_exact_under_ms);
+    });
     replication_.log = &repl_log_;
+    engine_.SetScanBarrier(&scans_);
+    commit_listener_.SetCounts(&key_counts_);
     if (Status st = repl_log_.Recover(); !st.ok())
       throw std::runtime_error("ReplLog::Recover: " + st.ToString());
     const Status st = oids_.Init();
@@ -147,7 +155,20 @@ class FakeServerServices final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_manager; }
   migrate::MigrationService* migration() override { return migration_service; }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  ScanExecutor& scans() override { return scans_; }
+  KeyCountCache& key_counts() override { return key_counts_; }
   bool WritesStopped() const override { return writes_stopped; }
+
+  KeyCountCache::Options CountOptions() {
+    KeyCountCache::Options o;
+    o.seq = [this] { return repl_log_.last(); };
+    o.is_replica = [this] { return replication().IsReplica(); };
+    o.max_age_ms = config_.Snapshot().dbsize_max_age_ms;
+    o.exact_under_ms = config_.Snapshot().dbsize_exact_under_ms;
+    o.chunk_entries = kCountChunkEntries;
+    o.steady_ms = [this] { return steady_ms_.load(); };
+    return o;
+  }
 
   CommandRegistry registry_;
   Config config_;
@@ -166,6 +187,10 @@ class FakeServerServices final : public ServerServices {
   FaultyStorage storage_;
   LockManager locks_;
   FakeClock clock_;
+  // KeyCountCache's monotonic clock: recounts take 0 ms unless a test advances it.
+  std::atomic<int64_t> steady_ms_{0};
+  // Small recount chunks, so a test can see the cache act between them.
+  static constexpr size_t kCountChunkEntries = 256;
   BlockingRegistry blocking_;           // before engine_
   WatchRegistry watches_;               // before engine_
   ReplLog repl_log_{storage_, clock_};  // after storage_ and clock_
@@ -173,7 +198,12 @@ class FakeServerServices final : public ServerServices {
                        return repl_log_.CommitStandalone(ops);
                      }};  // after storage_ and repl_log_
   // Declared after what it references.
-  Engine engine_{storage_, locks_, clock_, nullptr, &watches_, &repl_log_};
+  FlushCountListener commit_listener_{nullptr};  // tells key_counts_ about committed flushes
+  Engine engine_{storage_, locks_, clock_, &commit_listener_, &watches_, &repl_log_};
+  // Before scans_, whose jobs use it: the pool stops (joining them) first.
+  KeyCountCache key_counts_{engine_, scans_, clock_, CountOptions()};
+  // After engine_ (its barrier, woken through it): stopped, so it holds no job, before engine_ goes.
+  ScanExecutor scans_{1, 64, [this] { engine_.WakeWaiters(); }};
 };
 
 }  // namespace larderkv::test

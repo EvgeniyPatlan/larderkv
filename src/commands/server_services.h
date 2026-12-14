@@ -1,9 +1,11 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "encoding/key_codec.h"
 #include "server/config.h"
 
 namespace larderkv {
@@ -20,8 +22,10 @@ class ClientPause;
 class CommandRegistry;
 class CursorStore;
 class Engine;
+class KeyCountCache;
 class OidAllocator;
 class Replication;
+class ScanExecutor;
 class ScriptEngine;
 class SpecialKeyFilter;
 class WatchRegistry;
@@ -114,7 +118,10 @@ struct ServerStats {
   uint64_t blocked_clients = 0;                 // clients waiting in a blocking command
   uint64_t lua_memory = 0;                      // bytes held by the Lua VM
   uint64_t cached_scripts = 0;
-  uint64_t blocking_keys = 0;         // distinct keys with at least one blocked client
+  uint64_t blocking_keys = 0;      // distinct keys with at least one blocked client
+  uint64_t scan_jobs_running = 0;  // ScanExecutor jobs inside their run (issue #2)
+  // INFO keyspace's db<N>:keys (issue #2): KeyCountCache's counts, all 0 before its first recount.
+  std::array<uint64_t, encoding::kNumDatabases> db_keys{};
   bool loading = false;               // INFO loading (M6b D11)
   int64_t loading_start_time = 0;     // unix seconds
   uint64_t loading_loaded_bytes = 0;  // LOAD payload bytes applied
@@ -155,6 +162,8 @@ class ServerServices {
   virtual cluster::ClusterManager* cluster() = 0;  // null unless cluster-enabled (M7a)
   virtual migrate::MigrationService* migration() = 0;  // null unless cluster-enabled (M7b)
   virtual SpecialKeyFilter& special_keys() = 0;        // blind SET (B1); fed by the storage hook
+  virtual ScanExecutor& scans() = 0;                   // whole-keyspace scans off the workers (issue #2)
+  virtual KeyCountCache& key_counts() = 0;             // DBSIZE's background count (issue #2)
   // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
   virtual bool WritesStopped() const = 0;
 };

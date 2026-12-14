@@ -1,8 +1,11 @@
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "commands/all_commands.h"
 #include "commands/command_rng.h"
+#include "commands/offload.h"
 #include "commands/reply_util.h"
 #include "commands/scan_args.h"
 #include "commands/server_services.h"
@@ -49,14 +52,17 @@ void Scan(ExecContext& ctx, const ArgList& argv) {
   for (const std::string& k : page.keys) ctx.reply.Bulk(k);
 }
 
+// On the scan pool, over one view for the whole call (issue #2).
 void Keys(ExecContext& ctx, const ArgList& argv) {
-  Engine& e = ctx.server.engine();
-  std::vector<std::string> keys;
-  const Status st = e.Snapshot(
-      [&](ReadView& v, int64_t now_ms) { return MatchingKeys(v, ctx.session.db, argv[1], now_ms, &keys); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.ArrayHeader(keys.size());
-  for (const std::string& k : keys) ctx.reply.Bulk(k);
+  RunOffloaded(ctx,
+               [db = ctx.session.db, pattern = argv[1]](
+                   ReadView& v, int64_t now_ms, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+                 std::vector<std::string> keys;
+                 if (Status st = MatchingKeys(v, db, pattern, now_ms, &keys, &cancel); !st.ok()) return st;
+                 reply.ArrayHeader(keys.size());
+                 for (const std::string& k : keys) reply.Bulk(k);
+                 return Status::Ok();
+               });
 }
 
 void RandomKeyCmd(ExecContext& ctx, const ArgList&) {

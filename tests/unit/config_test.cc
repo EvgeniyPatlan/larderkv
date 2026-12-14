@@ -75,6 +75,70 @@ TEST(Config, MemtableBloomDefaultsYesStartupOnly) {
   EXPECT_FALSE(c.Snapshot().memtable_bloom);
 }
 
+TEST(Config, ScanPoolOptions) {  // issue #2: startup only
+  const ConfigValues d = Config().Snapshot();
+  EXPECT_EQ(d.scan_threads, 2u);
+  EXPECT_EQ(d.scan_queue_max, 64u);
+  Config c;
+  ASSERT_TRUE(c.Set("scan-threads", "1", /*at_runtime=*/false).ok());
+  ASSERT_TRUE(c.Set("scan-queue-max", "1000", false).ok());
+  EXPECT_EQ(c.Snapshot().scan_threads, 1u);
+  EXPECT_EQ(c.Snapshot().scan_queue_max, 1000u);
+  EXPECT_EQ(c.Get("scan-threads")[0].second, "1");
+  EXPECT_EQ(c.Get("scan-queue-max")[0].second, "1000");
+  for (const char* bad : {"0", "65", "x"}) EXPECT_FALSE(c.Set("scan-threads", bad, false).ok()) << bad;
+  for (const char* bad : {"0", "1000001", "x"}) EXPECT_FALSE(c.Set("scan-queue-max", bad, false).ok()) << bad;
+  EXPECT_FALSE(c.Set("scan-threads", "4", /*at_runtime=*/true).ok());
+  EXPECT_FALSE(c.Set("scan-queue-max", "4", /*at_runtime=*/true).ok());
+}
+
+// Issue #2's hidden test knob: startup only, never listed by a pattern.
+TEST(Config, ScanKeyDelayUsIsAHiddenStartupKnob) {
+  EXPECT_EQ(Config().Snapshot().scan_key_delay_us, 0);
+  Config c;
+  ASSERT_TRUE(c.Set("scan-key-delay-us", "2500", /*at_runtime=*/false).ok());
+  EXPECT_EQ(c.Snapshot().scan_key_delay_us, 2500);
+  EXPECT_EQ(c.Get("scan-key-delay-us"), (Config::Pairs{{"scan-key-delay-us", "2500"}}));
+  for (const auto& [name, value] : c.Get("*")) EXPECT_NE(name, "scan-key-delay-us");
+  EXPECT_FALSE(c.Set("scan-key-delay-us", "1", /*at_runtime=*/true).ok());
+  for (const char* bad : {"-1", "1000001", "x"})
+    EXPECT_FALSE(c.Set("scan-key-delay-us", bad, false).ok()) << bad;
+}
+
+TEST(Config, DbSizeMaxAgeMs) {  // issue #2: runtime
+  EXPECT_EQ(Config().Snapshot().dbsize_max_age_ms, 60000);
+  Config c;
+  ASSERT_TRUE(c.Set("dbsize-max-age-ms", "0", /*at_runtime=*/true).ok());
+  EXPECT_EQ(c.Snapshot().dbsize_max_age_ms, 0);
+  ASSERT_TRUE(c.Set("dbsize-max-age-ms", "5000", true).ok());
+  EXPECT_EQ(c.Get("dbsize-max-age-ms")[0].second, "5000");
+  for (const char* bad : {"-1", "86400001", "x"})
+    EXPECT_FALSE(c.Set("dbsize-max-age-ms", bad, true).ok()) << bad;
+}
+
+TEST(Config, DbSizeExactUnderMs) {  // issue #2: runtime
+  EXPECT_EQ(Config().Snapshot().dbsize_exact_under_ms, 100);
+  Config c;
+  ASSERT_TRUE(c.Set("dbsize-exact-under-ms", "0", /*at_runtime=*/true).ok());
+  EXPECT_EQ(c.Snapshot().dbsize_exact_under_ms, 0);
+  ASSERT_TRUE(c.Set("dbsize-exact-under-ms", "250", true).ok());
+  EXPECT_EQ(c.Get("dbsize-exact-under-ms")[0].second, "250");
+  for (const char* bad : {"-1", "86400001", "x"})
+    EXPECT_FALSE(c.Set("dbsize-exact-under-ms", bad, true).ok()) << bad;
+}
+
+TEST(Config, DbSizeAutoRecountPct) {  // issue #2: runtime
+  EXPECT_EQ(Config().Snapshot().dbsize_auto_recount_pct, 10);
+  Config c;
+  EXPECT_EQ(c.Get("dbsize-auto-recount-pct"), (Config::Pairs{{"dbsize-auto-recount-pct", "10"}}));
+  ASSERT_TRUE(c.Set("dbsize-auto-recount-pct", "0", /*at_runtime=*/true).ok());
+  EXPECT_EQ(c.Snapshot().dbsize_auto_recount_pct, 0);
+  ASSERT_TRUE(c.Set("dbsize-auto-recount-pct", "100", true).ok());
+  EXPECT_EQ(c.Get("dbsize-auto-recount-pct")[0].second, "100");
+  for (const char* bad : {"-1", "101", "x"})
+    EXPECT_FALSE(c.Set("dbsize-auto-recount-pct", bad, true).ok()) << bad;
+}
+
 TEST(Config, MemtableQueueMaxMemoryStartupOnly) {
   EXPECT_EQ(Config().Get("memtable-queue-max-memory")[0].second, std::to_string(2ULL << 30));
   Config c;
@@ -200,7 +264,8 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 53u);
+  EXPECT_EQ(c.Get("*").size(), 58u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms,
+                                      // dbsize-exact-under-ms, dbsize-auto-recount-pct (issue #2)
 }
 
 TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {

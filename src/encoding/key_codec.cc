@@ -34,6 +34,10 @@ void PutSlot(std::string* out, uint16_t slot) {
 
 std::string DbPrefix(uint8_t db) { return std::string(1, static_cast<char>(db)); }
 
+uint8_t MetaKeyDb(std::string_view meta_key) {
+  return meta_key.empty() ? uint8_t{0} : static_cast<uint8_t>(meta_key.front());
+}
+
 std::string MetaSlotPrefix(uint8_t db, uint16_t slot) {
   assert(!Slotless());  // only cluster mode groups keys by slot
   std::string out = DbPrefix(db);

@@ -16,6 +16,11 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 - **`SLOWLOG`, `LATENCY LATEST`, `MEMORY USAGE`.**
 - **`CLIENT LIST`, `CLIENT INFO`.**
 
+**Whole-keyspace commands** (follow-ups to the `DBSIZE` / `KEYS` change for issue #2)
+- **`KEYS` and `DBSIZE` inside `MULTI`/`EXEC` or Lua.** They still run inline under the exclusive gate and stall the server on a huge keyspace.
+- **`DEBUG DIGEST` cancellation inside a key.** It polls its cancel flag only between keys, so one huge hash, set, sorted set or list delays a full sync's load barrier or SIGTERM until it is digested. Pass the cancel flag into the per-element loops.
+- **Other O(N) commands:** `ZRANK`/`ZCOUNT`/`ZLEXCOUNT` over a large range, `RENAMENX` across slots, `CLUSTER GETKEYSINSLOT`/`COUNTKEYSINSLOT`, `CLUSTERX FLUSHSLOTS`, `RANDOMKEY` over many expired keys, the truncated-key seek in `SCAN`, and `DEBUG DIGEST-INDEX`/`SPECIAL-KEYS`.
+
 **Small commands**
 - **Keyspace:** `TOUCH`, `COPY`, `MOVE`, `SWAPDB`.
 - **Server:** `TIME`, `LASTSAVE`, `OBJECT ENCODING`/`OBJECT FREQ`, `CONFIG GET databases`.

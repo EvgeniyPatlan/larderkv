@@ -65,7 +65,8 @@ constexpr int kKillIterations = 30000;
 constexpr auto kEvalReplyTimeout = std::chrono::seconds(60);
 
 TEST(ScriptingIT, EvalDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-per-commit limit
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   for (int i = 0; i < 40; ++i) ASSERT_EQ(c->Command({"HSET", "h" + std::to_string(i), "f", "v"}).integer, 1);

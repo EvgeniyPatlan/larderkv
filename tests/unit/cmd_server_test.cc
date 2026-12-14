@@ -129,6 +129,20 @@ TEST(ConfigCmd, GetAndSet) {
   EXPECT_EQ(h.Run({"CONFIG", "GET", "maxclients"}).rfind("%1\r\n", 0), 0u);
 }
 
+TEST(ConfigCmd, ScanPoolOptionsAreStartupOnly) {  // issue #2
+  CommandHarness h;
+  EXPECT_EQ(h.Run({"CONFIG", "GET", "scan-threads"}), "*2\r\n$12\r\nscan-threads\r\n$1\r\n2\r\n");
+  EXPECT_EQ(h.Run({"CONFIG", "GET", "scan-queue-max"}), "*2\r\n$14\r\nscan-queue-max\r\n$2\r\n64\r\n");
+  EXPECT_EQ(h.Run({"CONFIG", "SET", "scan-threads", "4"}).rfind("-ERR", 0), 0u);
+  EXPECT_EQ(h.Run({"CONFIG", "SET", "scan-queue-max", "8"}).rfind("-ERR", 0), 0u);
+}
+
+TEST(InfoScans, StatsSectionHasRunningScanJobs) {  // issue #2, ruling R2
+  CommandHarness h;
+  h.services.stats_.scan_jobs_running = 2;
+  EXPECT_NE(h.Run({"INFO", "stats"}).find("scan_jobs_running:2\r\n"), std::string::npos);
+}
+
 TEST(ConfigCmd, SetErrorsAreAtomicAndNamed) {
   CommandHarness h;
   const std::string r = h.Run({"CONFIG", "SET", "maxclients", "5", "port", "1"});
@@ -325,6 +339,18 @@ TEST(InfoReplication, KeyspaceHasSequenceInPlainInfoAndSection) {
   EXPECT_NE(FormatInfo(s, {}).find("# Keyspace\r\nsequence:9\r\n"), std::string::npos);
   EXPECT_EQ(FormatInfo(s, {"keyspace"}), "# Keyspace\r\nsequence:9\r\n");
   EXPECT_NE(FormatInfo(s, {}).find("# Replication\r\nrole:master"), std::string::npos);
+}
+
+// Issue #2: the per-db lines come from KeyCountCache, for dbs with keys (none before its first recount).
+TEST(InfoReplication, InfoKeyspaceListsDbs) {
+  ServerStats s = SampleStats();
+  s.repl = MasterRepl();
+  s.repl.applied_seq = 9;
+  s.db_keys[0] = 3;
+  s.db_keys[12] = 1;
+  EXPECT_EQ(FormatInfo(s, {"keyspace"}),
+            "# Keyspace\r\nsequence:9\r\ndb0:keys=3,expires=0,avg_ttl=0\r\n"
+            "db12:keys=1,expires=0,avg_ttl=0\r\n");
 }
 
 TEST(InfoReplication, StatsHasSyncCounters) {

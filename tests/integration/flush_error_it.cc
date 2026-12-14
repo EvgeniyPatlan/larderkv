@@ -119,7 +119,7 @@ TEST(FlushErrorIT, WritesAreRefusedWhileFlushesFailAndAcceptedOnceOneInstalls) {
   EXPECT_EQ(c->Command({"GET", "f7"}).str, std::string(kValueBytes, 'v'));
   EXPECT_EQ(c->Command({"DEL", "k1"}).integer, 1);
   EXPECT_EQ(c->Command({"UNLINK", "f0"}).integer, 1);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kFillKeys - 1 + 3);  // f* less f0; k0, k2, probe
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kFillKeys - 1 + 3);  // f* less f0; k0, k2, probe
   EXPECT_EQ(c->Command({"INCR", "n"}).str, refusal);
   EXPECT_EQ(c->Command({"HSET", "h", "a", "1"}).str, refusal);
   // a write that adds data is refused when queued, which dooms the transaction; one that only removes runs
@@ -165,7 +165,7 @@ TEST(FlushErrorIT, WritesAreRefusedWhileFlushesFailAndAcceptedOnceOneInstalls) {
   EXPECT_EQ(c->Command({"GET", "k2"}).str, "after");
   EXPECT_EQ(c->Command({"GET", "probe"}).str, "1");
   EXPECT_EQ(c->Command({"GET", "f2999"}).str, std::string(kValueBytes, 'v'));
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kFillKeys - 2 + 3);  // f* less f0 and f1; k0, k2, probe
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kFillKeys - 2 + 3);  // f* less f0 and f1; k0, k2, probe
 }
 
 TEST(FlushErrorIT, SwitchedOffWritesGoOnWhileFlushesFail) {
@@ -192,7 +192,7 @@ TEST(FlushErrorIT, SwitchedOffWritesGoOnWhileFlushesFail) {
       << FlushInfo(*c);
   // INFO shows the guard's reading, taken once a second
   EXPECT_TRUE(WaitFor([&] { return InfoString(*c, "persistence", "flush_status") == "ok"; }, seconds(5)));
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, 2 * kFillKeys);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, 2 * kFillKeys);
 }
 
 }  // namespace

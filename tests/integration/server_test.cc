@@ -174,5 +174,104 @@ TEST(ServerIT, RequirepassFromEnvironment) {
   EXPECT_EQ(s.Stderr().find("envpw"), std::string::npos);  // never logged
 }
 
+// Issue #2: a parked command (DEBUG PARK stands in for an offloaded scan) holds back only its own pipeline.
+using SteadyClock = std::chrono::steady_clock;
+
+int64_t MsSince(SteadyClock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - start).count();
+}
+
+TEST(ServerIT, PipelineAfterParkedCallKeepsOrder) {
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--debug-park-command", "yes"}});
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(c->Command({"SET", "k", "v"}).str, "OK");
+  const auto start = SteadyClock::now();
+  ASSERT_TRUE(c->SendRaw(EncodeCommand({"DEBUG", "PARK", "300"}) + EncodeCommand({"GET", "k"})));
+  auto parked = c->Read();
+  ASSERT_TRUE(parked.has_value());
+  EXPECT_EQ(parked->type, Type::kSimple) << ToDebugString(*parked);
+  EXPECT_EQ(parked->str, "OK");
+  auto get = c->Read();
+  ASSERT_TRUE(get.has_value());
+  EXPECT_EQ(get->str, "v");
+  EXPECT_GE(MsSince(start), 300);
+}
+
+TEST(ServerIT, ScanPoolIsConfiguredAndReported) {  // issue #2
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--scan-threads", "1", "--scan-queue-max", "8"}});
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  const RespValue threads = c->Command({"CONFIG", "GET", "scan-threads"});
+  ASSERT_EQ(threads.elements.size(), 2u) << ToDebugString(threads);
+  EXPECT_EQ(threads.elements[1].str, "1");
+  const RespValue queue = c->Command({"CONFIG", "GET", "scan-queue-max"});
+  ASSERT_EQ(queue.elements.size(), 2u) << ToDebugString(queue);
+  EXPECT_EQ(queue.elements[1].str, "8");
+  const std::string info = c->Command({"INFO", "stats"}).str;
+  EXPECT_NE(info.find("scan_jobs_running:0\r\n"), std::string::npos) << info;
+}
+
+TEST(ServerIT, ParkedCallIsNotBlocked) {
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--debug-park-command", "yes"}});
+  auto parked = s.Connect();
+  auto other = s.Connect();
+  ASSERT_NE(parked, nullptr);
+  ASSERT_NE(other, nullptr);
+  const int64_t id = parked->Command({"CLIENT", "ID"}).integer;
+  ASSERT_TRUE(parked->Send({"DEBUG", "PARK", "2000"}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the park has surely started
+  const std::string info = other->Command({"INFO", "clients"}).str;
+  EXPECT_NE(info.find("blocked_clients:0\r\n"), std::string::npos) << info;
+  // No CLIENT LIST exists yet, so there is no `b` flag to check.
+  const RespValue unblock = other->Command({"CLIENT", "UNBLOCK", std::to_string(id)});
+  EXPECT_EQ(unblock.type, Type::kInteger) << ToDebugString(unblock);
+  EXPECT_EQ(unblock.integer, 0);
+  auto r = parked->Read();
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r->str, "OK");
+}
+
+TEST(ServerIT, OtherClientsOnSameWorkerAnswerWhileParked) {
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1", "--debug-park-command", "yes"}});
+  auto parked = s.Connect();
+  auto other = s.Connect();
+  ASSERT_NE(parked, nullptr);
+  ASSERT_NE(other, nullptr);
+  ASSERT_EQ(other->Command({"PING"}).str, "PONG");
+  ASSERT_TRUE(parked->Send({"DEBUG", "PARK", "5000"}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto start = SteadyClock::now();
+  EXPECT_EQ(other->Command({"PING"}).str, "PONG");
+  // Loose enough for a sanitized build on a slow runner; a worker blocked by the park waits ~4.9 s.
+  EXPECT_LT(MsSince(start), 1000);
+  auto r = parked->Read();
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r->str, "OK");
+}
+
+// The reply of a call whose client went away is dropped; the server goes on.
+TEST(ServerIT, ParkedReplyAfterDisconnectIsDropped) {
+  TestServer s(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1", "--debug-park-command", "yes"}});
+  auto parked = s.Connect();
+  ASSERT_NE(parked, nullptr);
+  ASSERT_TRUE(parked->Send({"DEBUG", "PARK", "200"}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  parked->Close();
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  auto other = s.Connect();
+  ASSERT_NE(other, nullptr);
+  EXPECT_EQ(other->Command({"PING"}).str, "PONG");
+  EXPECT_TRUE(s.IsRunning());
+}
+
+TEST(ServerIT, DebugParkNeedsItsStartupOption) {
+  TestServer s(LARDERKV_SERVER_BIN);
+  auto c = s.Connect();
+  ASSERT_NE(c, nullptr);
+  EXPECT_EQ(c->Command({"DEBUG", "PARK", "10"}).str,
+            "ERR unknown subcommand or wrong number of arguments for 'PARK'. Try DEBUG HELP.");
+}
+
 }  // namespace
 }  // namespace larderkv::test

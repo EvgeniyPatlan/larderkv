@@ -209,6 +209,34 @@ TEST_F(EngineLoadTest, BeginEndAndAbortDirtyEveryWatcher) {
   EXPECT_TRUE(watcher->dirty());
 }
 
+// Issue #2 (spec §7.6): DBSIZE's counts are dropped as a load starts and ends (replaced) and recounted once
+// it ended, loading clear (ended). A refused step runs neither.
+TEST_F(EngineLoadTest, LoadHooksRunAsLoadsStartAndEnd) {
+  int replaced = 0;
+  int ended = 0;
+  bool loading_at_end = true;
+  replica.engine.SetLoadHooks({[&] { ++replaced; },
+                               [&] {
+                                 ++ended;
+                                 loading_at_end = replica.engine.loading();
+                               }});
+  ASSERT_TRUE(replica.engine.BeginLoad({}).ok());
+  EXPECT_EQ(replaced, 1);
+  EXPECT_EQ(ended, 0);
+  ASSERT_TRUE(replica.engine.EndLoad(0, "", {}).ok());
+  EXPECT_EQ(replaced, 2);
+  EXPECT_EQ(ended, 1);
+  EXPECT_FALSE(loading_at_end);
+  ASSERT_TRUE(replica.engine.BeginLoad({}).ok());
+  ASSERT_TRUE(replica.engine.AbortLoad().ok());
+  EXPECT_EQ(replaced, 4);
+  EXPECT_EQ(ended, 2);
+  EXPECT_FALSE(replica.engine.EndLoad(0, "", {}).ok());  // no load
+  EXPECT_FALSE(replica.engine.AbortLoad().ok());
+  EXPECT_EQ(replaced, 4);
+  EXPECT_EQ(ended, 2);
+}
+
 TEST_F(EngineLoadTest, AbortLoadDiscardsAPartialLoad) {
   ASSERT_TRUE(replica.engine.BeginLoad({}).ok());
   ASSERT_TRUE(
@@ -299,6 +327,25 @@ TEST(EngineLoadLayout, BeginLoadAdoptsTheLayoutAndRestoresItOnFailure) {
   EXPECT_EQ(encoding::CurrentKeyLayout(), encoding::KeyLayout::kSlotted);
   ASSERT_TRUE(replica.engine.AbortLoad().ok());  // an abort keeps it: the keyspace is empty in any layout
   EXPECT_EQ(encoding::CurrentKeyLayout(), encoding::KeyLayout::kSlotted);
+}
+
+// Issue #2: an adopting BeginLoad runs the replaced hook too, and only once its start txn committed.
+TEST(EngineLoadLayout, AdoptingLoadRunsTheLoadHooks) {
+  const encoding::ScopedKeyLayout slotless(encoding::KeyLayout::kSlotless);
+  FaultyStorage storage;
+  ReplicaStack replica(storage);
+  int replaced = 0;
+  int ended = 0;
+  replica.engine.SetLoadHooks({[&] { ++replaced; }, [&] { ++ended; }});
+  storage.fail_commit_in = 1;
+  EXPECT_FALSE(replica.engine.BeginLoad({}, encoding::KeyLayout::kSlotted).ok());
+  EXPECT_EQ(replaced, 0);
+  ASSERT_TRUE(replica.engine.BeginLoad({}, encoding::KeyLayout::kSlotted).ok());
+  EXPECT_EQ(replaced, 1);
+  EXPECT_EQ(ended, 0);
+  ASSERT_TRUE(replica.engine.AbortLoad().ok());
+  EXPECT_EQ(replaced, 2);
+  EXPECT_EQ(ended, 1);
 }
 
 // A LoadingReadScope reader (DEBUG DIGEST) runs during a load: when the layout is adopted, the wipe commits

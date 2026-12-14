@@ -242,11 +242,10 @@ func TestExpire(t *testing.T) {
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key1", 1500, "a").Err())
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key2", 1500, "a").Err())
 		require.NoError(t, rdb.Do(ctx, "PSETEX", "key3", 1500, "a").Err())
-		// larderkv: DBSIZE is exact; no "scan" mode
-		require.EqualValues(t, 3, rdb.DBSize(ctx).Val())
+		// larderkv: DBSIZE answers from a background count; DBSIZE FRESH waits for a new one (Kvrocks: dbsize scan)
+		require.EqualValues(t, 3, rdb.Do(ctx, "dbsize", "fresh").Val())
 		time.Sleep(2000 * time.Millisecond)
-		// larderkv: DBSIZE is exact; no "scan" mode
-		require.EqualValues(t, 0, rdb.DBSize(ctx).Val())
+		require.EqualValues(t, 0, rdb.Do(ctx, "dbsize", "fresh").Val())
 	})
 
 	t.Run("5 keys in, 5 keys out", func(t *testing.T) {

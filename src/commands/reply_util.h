@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -23,5 +24,7 @@ std::string SubcommandSyntaxError(std::string_view sub, std::string_view command
 // Error reply for a failed status: kUserError verbatim; storage failures per spec §5.4,
 // with details logged server-side and never sent to the client.
 void ReplyError(ExecContext& ctx, const Status& st);
+// The same, into `reply`, for a reply built off the worker (a scan pool job); client_id is for the log.
+void ReplyError(resp::ReplyBuilder& reply, uint64_t client_id, const Status& st);
 
 }  // namespace larderkv

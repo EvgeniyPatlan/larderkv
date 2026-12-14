@@ -1,5 +1,6 @@
 #include "commands/scan_args.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -28,7 +29,7 @@ Status ParseScanOptions(const ArgList& argv, size_t first, bool allow_type, Scan
       int64_t n = 0;
       if (!ParseInt64(value, &n)) return Status::UserError(std::string(kErrNotInteger));
       if (n < 1) return Status::UserError(std::string(kErrSyntax));
-      out->count = static_cast<size_t>(n);
+      out->count = std::min(static_cast<size_t>(n), kScanMaxExamined);
     } else if (EqualsIgnoreCase(argv[i], "MATCH")) {
       // Redis 7.2 scanGenericCommand: use_pattern unless the pattern is exactly "*".
       out->filter.pattern = value == "*" ? std::nullopt : std::optional<std::string_view>(value);

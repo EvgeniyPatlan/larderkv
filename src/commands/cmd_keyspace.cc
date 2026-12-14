@@ -1,19 +1,25 @@
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "cluster/cluster_errors.h"
 #include "commands/all_commands.h"
 #include "commands/cmd_util.h"
+#include "commands/park.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/string_util.h"
 #include "encoding/key_codec.h"
 #include "exec/engine.h"
+#include "exec/scan_barrier.h"
 #include "migrate/migration_service.h"
 #include "repl/replication.h"
+#include "server/key_count_cache.h"
+#include "server/parked_call.h"
 #include "types/keyspace.h"
 
 namespace larderkv {
@@ -68,10 +74,10 @@ void Select(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.SimpleString("OK");
 }
 
-// DBSIZE. A replica counts every stored key, expired ones included (M6a D13: it never deletes them
-// itself; the master's DEL does, as in Redis). A master's reaper removes them within a cycle, and until
-// then its DBSIZE hides them, as its reads do.
-void DbSize(ExecContext& ctx, const ArgList&) {
+// DBSIZE inline: a scan of the whole db on this thread. A replica counts every stored key, expired ones
+// included (M6a D13: it never deletes them itself; the master's DEL does, as in Redis). A master's reaper
+// removes them within a cycle, and until then its DBSIZE hides them, as its reads do.
+void DbSizeInline(ExecContext& ctx) {
   Engine& e = ctx.server.engine();
   const bool count_stored = ctx.server.replication().IsReplica();
   uint64_t n = 0;
@@ -80,6 +86,84 @@ void DbSize(ExecContext& ctx, const ArgList&) {
   });
   if (!st.ok()) return ReplyError(ctx, st);
   ctx.reply.Integer(static_cast<int64_t>(n));
+}
+
+std::string DbSizeReply(int protocol, uint64_t client_id, uint8_t db, const Status& st,
+                        const KeyCountCache::Counts& counts) {
+  resp::ReplyBuilder reply(protocol);
+  if (st.ok()) {
+    reply.Integer(static_cast<int64_t>(counts[db]));
+  } else if (IsScanCancelled(st)) {
+    reply.Error(kErrLoading);  // a load cancelled the recount (spec §7.6)
+  } else {
+    ReplyError(reply, client_id, st);
+  }
+  return reply.Take();
+}
+
+// How a parked DBSIZE waits for KeyCountCache.
+enum class DbSizeWaitFor {
+  kFresh,         // DBSIZE FRESH: a recount started after the call
+  kExact,         // counts that include the caller's writes, however long the recount takes
+  kExactBounded,  // the same, but at most dbsize-exact-under-ms; then the stored count
+};
+
+// Parks until the cache answers. Inline where the call cannot park (MULTI, Lua). A plain DBSIZE (kExact*)
+// gets the stored count instead of the queue-full error when the scan pool's queue is full.
+void DbSizeWait(ExecContext& ctx, DbSizeWaitFor wait) {
+  const std::shared_ptr<ParkedCall> parked = ParkCall(ctx);
+  if (parked == nullptr) return DbSizeInline(ctx);
+  // From here on every reply goes through parked->Deliver (ruling R8); the cache serves every waiter.
+  const int protocol = ctx.session.protocol;
+  const uint64_t client_id = ctx.session.id;
+  const uint8_t db = ctx.session.db;
+  const bool stored_if_busy = wait != DbSizeWaitFor::kFresh;
+  KeyCountCache& cache = ctx.server.key_counts();
+  KeyCountCache::FreshFn cb = [parked, protocol, client_id, db, stored_if_busy, &cache](
+                                  const Status& st, const KeyCountCache::Counts& counts) {
+    try {
+      if (stored_if_busy && st.code() == StatusCode::kUserError && st.message() == kErrScanQueueFull) {
+        if (const std::optional<uint64_t> n = cache.Get(db)) {
+          resp::ReplyBuilder reply(protocol);
+          reply.Integer(static_cast<int64_t>(*n));
+          parked->Deliver(reply.Take());
+          return;
+        }
+      }
+      parked->Deliver(DbSizeReply(protocol, client_id, db, st, counts));
+    } catch (...) {  // R12: a parked call always gets its reply
+      parked->Deliver("-" + std::string(kErrInternal) + "\r\n");
+    }
+  };
+  if (wait == DbSizeWaitFor::kFresh) return cache.WhenFresh(/*require_new=*/true, std::move(cb));
+  cache.WhenExact(wait == DbSizeWaitFor::kExactBounded, std::move(cb));
+}
+
+// DBSIZE [SCAN | FRESH] (issue #2, spec §7.3): the session db's count from KeyCountCache (a committed flush
+// zeroes it through FlushCountListener), at once; an old count after writes also starts a recount. After
+// writes, when the last recount was cheap, it waits for an exact count, but at most dbsize-exact-under-ms
+// (then the stored count); with dbsize-max-age-ms 0 it always waits for an exact one. Before the first
+// recount it parks until one that saw its writes ends. SCAN (as in Kvrocks) starts a recount and replies OK;
+// FRESH parks until a recount started after the call ends. Inside MULTI or Lua, DBSIZE and DBSIZE FRESH count
+// inline, exactly, as before.
+void DbSize(ExecContext& ctx, const ArgList& argv) {
+  KeyCountCache& counts = ctx.server.key_counts();
+  if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "SCAN")) {
+    counts.StartRecount();
+    return ctx.reply.SimpleString("OK");
+  }
+  if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "FRESH")) return DbSizeWait(ctx, DbSizeWaitFor::kFresh);
+  if (argv.size() != 1) return ctx.reply.Error(ArityError("dbsize"));  // Redis 7.2 takes no argument
+  if (ctx.block == nullptr) return DbSizeInline(ctx);
+  if (!counts.HasCounts()) return DbSizeWait(ctx, DbSizeWaitFor::kExact);  // first recount (startup, load)
+  if (counts.ExactIsCheap()) {
+    return DbSizeWait(ctx, counts.AlwaysExact() ? DbSizeWaitFor::kExact : DbSizeWaitFor::kExactBounded);
+  }
+  if (const std::optional<uint64_t> n = counts.Get(ctx.session.db)) {
+    ctx.reply.Integer(static_cast<int64_t>(*n));
+    return counts.MaybeRefresh();
+  }
+  DbSizeWait(ctx, DbSizeWaitFor::kExact);  // the counts were dropped meanwhile (a load began)
 }
 
 // FLUSHDB/FLUSHALL [ASYNC|SYNC]: both modes are O(1) prefix deletes here.
@@ -133,7 +217,7 @@ void RegisterKeyspaceCommands(CommandRegistry& r) {
   r.Register({"exists", -2, kCmdReadOnly | kCmdFast, 1, -1, 1, &Exists});
   r.Register({"type", 2, kCmdReadOnly | kCmdFast, 1, 1, 1, &Type});
   r.Register({"select", 2, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Select});
-  r.Register({"dbsize", 1, kCmdReadOnly | kCmdFast, 0, 0, 0, &DbSize});
+  r.Register({"dbsize", -1, kCmdReadOnly | kCmdFast, 0, 0, 0, &DbSize});
   r.Register({"flushdb", -1, kCmdWrite, 0, 0, 0, &FlushDbCmd});
   r.Register({"flushall", -1, kCmdWrite, 0, 0, 0, &FlushAllCmd});
   r.Register({"rename", 3, kCmdWrite, 1, 2, 1, &Rename});

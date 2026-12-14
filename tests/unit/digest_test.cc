@@ -5,6 +5,7 @@
 #include <rapidcheck/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -17,6 +18,7 @@
 #include "common/sha1.h"
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
+#include "exec/scan_barrier.h"
 #include "support/command_harness.h"
 
 namespace larderkv {
@@ -164,6 +166,24 @@ RC_GTEST_PROP(DigestProp, DatasetDigestMatchesTheRedisModel, ()) {
   if (!model.empty() && !model.begin()->second.empty()) {
     RC_ASSERT(got_value == ModelObject(Digest20{}, model.begin()->second.begin()->second));
   }
+}
+
+TEST(Digest, DatasetDigestStopsWhenCancelled) {
+  CommandHarness h;
+  h.FillKeys(0, 3000, "k");
+  const std::atomic<bool> cancel{true};
+  const Status st = h.services.engine().Snapshot([&](ReadView& v, int64_t) {
+    auto r = DatasetDigest(v, &cancel);
+    return r.ok() ? Status::Ok() : r.status();
+  });
+  EXPECT_TRUE(IsScanCancelled(st)) << st.ToString();
+  const std::atomic<bool> unset{false};
+  EXPECT_TRUE(h.services.engine()
+                  .Snapshot([&](ReadView& v, int64_t) {
+                    auto r = DatasetDigest(v, &unset);
+                    return r.ok() ? Status::Ok() : r.status();
+                  })
+                  .ok());
 }
 
 TEST(Digest, ValueDigestOfMissingKeyIsZeros) {

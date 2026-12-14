@@ -9,6 +9,7 @@
 #include <csignal>
 #include <filesystem>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -21,6 +22,7 @@
 #include "server/connection_block_handler.h"
 #include "types/errors.h"
 #include "types/format_version.h"
+#include "types/scan.h"
 #include "types/slot_keys.h"
 
 namespace larderkv {
@@ -136,11 +138,25 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   };
   flush_guard_ = std::make_unique<FlushErrorGuard>(std::move(fo));
   ConfigureFlushGuard(config_->Snapshot());
-  engine_ =
-      std::make_unique<Engine>(*storage_, *locks_, clock_, scheduler_.get(), &watches_, repl_log_.get());
+  commit_listener_ = std::make_unique<FlushCountListener>(scheduler_.get());
+  engine_ = std::make_unique<Engine>(*storage_, *locks_, clock_, commit_listener_.get(), &watches_,
+                                     repl_log_.get());
   special_key_service_ = std::make_unique<SpecialKeyService>(special_keys_, *storage_, *engine_);
   engine_->SetBusyGuard([this] { return scripts_.TimedOut(); }, std::string(kErrBusyScript));  // H6
   scripts_.SetOnTimeout([this] { engine_->WakeWaiters(); });  // the script thread holds the gate: no lock
+  const ConfigValues startup = config_->Snapshot();
+  scans_ = std::make_unique<ScanExecutor>(startup.scan_threads, startup.scan_queue_max,
+                                          [this] { engine_->WakeWaiters(); });  // never takes the gate (R6)
+  engine_->SetScanBarrier(scans_.get());
+  if (startup.scan_key_delay_us > 0) SetScanKeyDelayUs(startup.scan_key_delay_us);  // hidden test knob
+  KeyCountCache::Options count_options;
+  count_options.seq = [this] { return repl_log_->last(); };  // every commit, a replica's applied ones too
+  count_options.is_replica = [this] { return replication_->IsReplica(); };  // recounts start from Start()
+  count_options.max_age_ms = startup.dbsize_max_age_ms;
+  count_options.exact_under_ms = startup.dbsize_exact_under_ms;
+  count_options.auto_recount_pct = startup.dbsize_auto_recount_pct;
+  key_counts_ = std::make_unique<KeyCountCache>(*engine_, *scans_, clock_, std::move(count_options));
+  commit_listener_->SetCounts(key_counts_.get());  // before any commit: Create's Recover comes later
   ExpireReaper::Options reaper_options;
   reaper_options.begin_write = [this] { return pause_.BeginBackgroundWrite(); };  // D21: CLIENT PAUSE waits
   reaper_options.end_write = [this] { pause_.EndWrite(); };
@@ -272,8 +288,14 @@ Status App::CreateReplication() {
   repl::ReplicationManager::RoleHooks& h = o.role;
   h.engine = engine_.get();
   h.config = [this] { return config_->Snapshot(); };
-  h.stop_reaper = [this] { reaper_->Stop(); };    // role changes are serialised by the manager
-  h.start_reaper = [this] { reaper_->Start(); };  // D13: the reaper runs only on a master
+  h.stop_reaper = [this] {  // role changes are serialised by the manager
+    reaper_->Stop();
+    key_counts_->OnRoleChanged();  // a replica counts stored keys (issue #2)
+  };
+  h.start_reaper = [this] {  // D13: the reaper runs only on a master
+    reaper_->Start();
+    key_counts_->OnRoleChanged();  // a master counts live ones
+  };
   h.disconnect_blocked = [this](std::string_view error) { blocking_.DisconnectAll(error); };
   h.reinit_oids = [this] { return oids_->Init(); };
   h.set_replicaof = [this](const std::string& value) {
@@ -301,6 +323,9 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
+    key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
+    key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
+    key_counts_->SetAutoRecountPct(v.dbsize_auto_recount_pct);
     ConfigureFlushGuard(v);
     replication_->RefreshConfig([this] { return config_->Snapshot(); });
   });
@@ -354,8 +379,16 @@ Status App::Start() {
   // Handle signals before any socket is bound: a SIGTERM arriving while starting up is
   // queued by asio and delivered once Run() arms the wait.
   signals_.emplace(main_ctx_, SIGINT, SIGTERM);
+  // Issue #2 (spec §7.6): a full-sync load drops DBSIZE's counts; its end recounts. Before the role starts
+  // the replica client, the only loader.
+  Engine::LoadHooks load_hooks;
+  load_hooks.replaced = [this] { key_counts_->OnDatasetReplaced(); };
+  load_hooks.ended = [this] { key_counts_->StartRecount(); };
+  engine_->SetLoadHooks(std::move(load_hooks));
   // A configured replica is fenced before the first client connects, so no write lands as a master.
   if (Status st = StartRole(); !st.ok()) return st;
+  // The keyspace is ready (Create discarded a half-loaded one); a no-op while the role hook's recount runs.
+  key_counts_->StartRecount();
   special_key_service_->Start();  // SETs read until its startup scan marks the filter ready
   if (Status st = server_->Start(); !st.ok()) return st;
   scheduler_->Start();
@@ -371,8 +404,24 @@ void App::Run() {
     if (!ec) spdlog::info("received signal {}, shutting down", sig);
     main_ctx_.stop();
   });
+  ArmRecountTick();
   main_ctx_.run();
   Stop();
+}
+
+namespace {
+constexpr auto kRecountTickMs = std::chrono::milliseconds(1000);  // at most one auto recount start a second
+}  // namespace
+
+// The handler runs on Run()'s thread inside main_ctx_.run(), which has returned before Stop() tears anything
+// down; the cancel and the stopped_ check keep a late tick from starting a recount.
+void App::ArmRecountTick() {
+  recount_tick_.expires_after(kRecountTickMs);
+  recount_tick_.async_wait([this](std::error_code ec) {
+    if (ec || stopped_) return;
+    key_counts_->AutoRefresh();
+    ArmRecountTick();
+  });
 }
 
 void App::RequestShutdown() {
@@ -385,12 +434,18 @@ void App::RequestShutdown() {
 void App::Stop() {
   if (stopped_) return;
   stopped_ = true;
+  try {  // before anything stops: no auto recount from here on
+    recount_tick_.cancel();
+  } catch (const std::system_error& e) {  // asio reports a failed cancel by throwing; ~App must not
+    spdlog::warn("cannot cancel the DBSIZE recount tick: {}", e.what());
+  }
   // First: a running script holds the gate, and a replica's applier waits for it (F3), as do workers.
   scripts_.KillForShutdown();
   pause_.Shutdown();                           // parked connections die with the server
   if (trimmer_) trimmer_->Stop();              // it calls into replication_ and trims the replog
   if (migration_) migration_->Shutdown();      // M7b: its threads write and talk to peers
   if (replication_) replication_->Shutdown();  // replica links first: senders read the replog (M6a)
+  scans_->Stop();                              // before server_: jobs deliver through its io_contexts (R9)
   server_->Stop();                             // no command can touch storage after this
   flush_guard_->Stop();                        // reads storage_
   reaper_.reset();                             // joins the reaper thread; it writes through engine_
@@ -455,6 +510,8 @@ ServerStats App::Stats() const {
   s.flush_writes_stopped = flushes.refusing;
   s.blocked_clients = blocking_.blocked_clients() + pause_.parked();  // Redis counts postponed clients
   s.blocking_keys = blocking_.blocking_keys();
+  s.scan_jobs_running = scans_ ? scans_->running() : 0;
+  for (uint8_t db = 0; db < encoding::kNumDatabases; ++db) s.db_keys[db] = key_counts_->Get(db).value_or(0);
   s.lua_memory = scripts_.lua_memory();
   s.cached_scripts = scripts_.cached_scripts();
   FillReplStats(s, v);

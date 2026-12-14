@@ -120,7 +120,7 @@ TEST(CollectionConcurrencyIT, ConcurrentCreatesCrossALeaseBoundary) {
   EXPECT_EQ(errors.load(), 0);
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kClients * kPerClient);
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kClients * kPerClient);
   for (int n = 0; n < kClients * kPerClient; n += 997) {
     const std::string key = "c" + std::to_string(n / kPerClient) + ":" + std::to_string(n % kPerClient);
     EXPECT_EQ(c->Command({"HGETALL", key}).elements.size(), 2u) << key;

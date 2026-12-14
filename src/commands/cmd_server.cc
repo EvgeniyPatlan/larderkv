@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "commands/all_commands.h"
@@ -9,6 +11,7 @@
 #include "commands/server_services.h"
 #include "common/string_util.h"
 #include "script/script_engine.h"
+#include "server/key_count_cache.h"
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
 
@@ -109,6 +112,7 @@ std::string RenderSection(const std::string& name, const ServerStats& s) {
                              {"blind_set_filter_bytes", std::to_string(s.blind_set_filter_bytes)},
                              {"blind_set_filter_rebuilds", std::to_string(s.blind_set_filter_rebuilds)},
                              {"blind_set_skipped_reads", std::to_string(s.blind_set_skipped_reads)},
+                             {"scan_jobs_running", std::to_string(s.scan_jobs_running)},
                              {"sync_full", std::to_string(s.repl.sync_full)},
                              {"sync_partial_ok", std::to_string(s.repl.sync_partial_ok)},
                              {"sync_partial_err", std::to_string(s.repl.sync_partial_err)}});
@@ -116,7 +120,15 @@ std::string RenderSection(const std::string& name, const ServerStats& s) {
   if (name == "persistence") return Section("Persistence", PersistenceFields(s));
   if (name == "replication") return FormatReplicationSection(s.repl);
   if (name == "cluster") return Section("Cluster", {{"cluster_enabled", s.cluster_enabled ? "1" : "0"}});
-  if (name == "keyspace") return Section("Keyspace", {{"sequence", std::to_string(s.repl.applied_seq)}});
+  if (name == "keyspace") {
+    Fields f{{"sequence", std::to_string(s.repl.applied_seq)}};
+    for (size_t db = 0; db < s.db_keys.size(); ++db) {  // KeyCountCache's counts; no TTL stats (issue #2)
+      if (s.db_keys[db] == 0) continue;
+      f.emplace_back("db" + std::to_string(db),
+                     "keys=" + std::to_string(s.db_keys[db]) + ",expires=0,avg_ttl=0");
+    }
+    return Section("Keyspace", f);
+  }
   return "";
 }
 
@@ -135,8 +147,21 @@ void UnknownSub(ExecContext& ctx, const std::string& sub, std::string_view cmd) 
                   std::string(cmd) + " HELP.");
 }
 
+// Whether FormatInfo prints the section `name` for these arguments.
+bool InfoShows(const std::vector<std::string>& sections, std::string_view name) {
+  if (sections.empty()) return true;
+  return std::any_of(sections.begin(), sections.end(), [name](const std::string& s) {
+    return EqualsIgnoreCase(s, name) || EqualsIgnoreCase(s, "default") || EqualsIgnoreCase(s, "all") ||
+           EqualsIgnoreCase(s, "everything");
+  });
+}
+
 void Info(ExecContext& ctx, const ArgList& argv) {
-  ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), {argv.begin() + 1, argv.end()}));
+  const std::vector<std::string> sections(argv.begin() + 1, argv.end());
+  // Keyspace shows the cached key counts: as with DBSIZE, an old count after writes starts a recount (issue
+  // #2), so a monitor scraping INFO sees it move.
+  if (InfoShows(sections, "keyspace")) ctx.server.key_counts().MaybeRefresh();
+  ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), sections));
 }
 
 void ConfigGet(ExecContext& ctx, const ArgList& argv) {

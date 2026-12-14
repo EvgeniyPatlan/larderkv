@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
+#include <vector>
 
 #include "script/sha1hex.h"
 #include "support/command_harness.h"
@@ -123,6 +125,23 @@ TEST_F(CmdDebugTest, ExpiredButStoredKeysCount) {
   EXPECT_EQ(Run({"DEBUG", "DIGEST"}), before);
   EXPECT_EQ(Run({"DEBUG", "DIGEST-VALUE", "a"}),
             "*1\r\n" + Status("5279988c5d1911f474bcbbf2f0a87012d40f8459"));
+}
+
+// Issue #2: DEBUG DIGEST runs on the scan pool; the digest is the one the inline path (MULTI) computes.
+TEST_F(CmdDebugTest, DebugDigestOffloadedSameDigest) {
+  Run({"SET", "a", "1"});
+  Run({"HSET", "h", "f", "v"});
+  Run({"SELECT", "3"});
+  Run({"SADD", "s", "x", "y"});
+  Run({"MULTI"});
+  Run({"DEBUG", "DIGEST"});
+  const std::string inline_reply = Run({"EXEC"});
+  ASSERT_EQ(inline_reply.substr(0, 5), "*1\r\n+");
+  EXPECT_EQ(h.Dispatch({"DEBUG", "DIGEST"}), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
+  EXPECT_NE(inline_reply.substr(4), kZeros);
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
 }
 
 TEST_F(CmdDebugTest, DigestValueOfMissingKeyIsZeros) {

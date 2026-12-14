@@ -62,6 +62,13 @@ Status Engine::RunLoadTxn(const std::vector<encoding::ReplOp>& ops,
   return Status::Ok();
 }
 
+// Spec §7.6: scans read views opened outside the gate, so the gate alone no longer keeps them from the wipe
+// and the layout switch. Under the exclusive barrier, with loading raised: a later scan is refused unless it
+// allows loading (DEBUG DIGEST), like a LoadingReadScope reader.
+void Engine::CancelScans() {
+  if (scan_barrier_ != nullptr) scan_barrier_->CancelAllAndWait();
+}
+
 Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
                          std::optional<encoding::KeyLayout> layout) {
   if (repl_log_ == nullptr || !repl_log_->fenced())
@@ -73,12 +80,11 @@ Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);
+    CancelScans();
   }
   const Status st = RunLoadTxn(
       WithWipe(extra), [this](WriteTxn& t) { return repl_log_->CommitLoadStart(t); },
-      [this] {
-        if (observer_ != nullptr) observer_->OnDatasetReplaced();
-      });
+      [this] { DatasetReplaced(); });
   if (!st.ok()) loading_.store(false, std::memory_order_release);
   return st;
 }
@@ -93,6 +99,7 @@ Status Engine::BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, enc
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);
+    CancelScans();
     auto txn = storage_.BeginWrite();
     st = txn.status();
     if (st.ok()) st = ApplyReplOps(**txn, WithWipe(extra));  // destroying the txn rolls it back
@@ -103,7 +110,7 @@ Status Engine::BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, enc
       loading_.store(false, std::memory_order_release);  // nothing was wiped: the old layout stays
     }
   }
-  if (st.ok() && observer_ != nullptr) observer_->OnDatasetReplaced();
+  if (st.ok()) DatasetReplaced();
   return st;
 }
 
@@ -116,21 +123,32 @@ Status Engine::LoadChunk(const std::vector<encoding::ReplOp>& ops) {
 // barrier on, before CommitLoadStart committed; the marker is set only once it did.
 Status Engine::EndLoad(uint64_t seq, std::string_view record, const std::vector<encoding::ReplOp>& extra) {
   if (!loading() || !repl_log_->load_incomplete()) return Status::Internal("full-sync end outside a load");
-  return RunLoadTxn(
-      extra, [&](WriteTxn& t) { return repl_log_->CommitLoadEnd(t, seq, record); }, [this] { FinishLoad(); });
+  return LoadEnded(RunLoadTxn(
+      extra, [&](WriteTxn& t) { return repl_log_->CommitLoadEnd(t, seq, record); },
+      [this] { FinishLoad(); }));
 }
 
 Status Engine::AbortLoad() {
   if (repl_log_ == nullptr) return Status::Internal("full-sync abort without a log");
   if (!loading() && !repl_log_->load_incomplete()) return Status::Internal("no full-sync load to discard");
-  return RunLoadTxn(
-      WithWipe({}), [this](WriteTxn& t) { return repl_log_->CommitLoadAbort(t); }, [this] { FinishLoad(); });
+  return LoadEnded(RunLoadTxn(
+      WithWipe({}), [this](WriteTxn& t) { return repl_log_->CommitLoadAbort(t); }, [this] { FinishLoad(); }));
 }
 
 void Engine::FinishLoad() {
   if (listener_ != nullptr) listener_->OnCommitted(WipeDeletes());
-  if (observer_ != nullptr) observer_->OnDatasetReplaced();
+  DatasetReplaced();
   loading_.store(false, std::memory_order_release);
+}
+
+void Engine::DatasetReplaced() {
+  if (observer_ != nullptr) observer_->OnDatasetReplaced();
+  if (load_hooks_.replaced) load_hooks_.replaced();
+}
+
+Status Engine::LoadEnded(Status st) {
+  if (st.ok() && load_hooks_.ended) load_hooks_.ended();
+  return st;
 }
 
 }  // namespace larderkv

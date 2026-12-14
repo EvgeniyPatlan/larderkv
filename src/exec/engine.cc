@@ -49,6 +49,14 @@ bool Engine::AcquireShared() {
   return gate_.lock_shared_unless(busy_);
 }
 
+bool Engine::AcquireSharedUnless(const std::atomic<bool>* cancel) {
+  if (cancel == nullptr) return AcquireShared();
+  if (!BusyGuarded())
+    return gate_.lock_shared_unless([cancel] { return cancel->load(std::memory_order_acquire); });
+  return gate_.lock_shared_unless(
+      [this, cancel] { return cancel->load(std::memory_order_acquire) || busy_(); });
+}
+
 bool Engine::AcquireExclusive() {
   if (!BusyGuarded()) {
     gate_.lock();
@@ -82,6 +90,20 @@ Status Engine::Snapshot(const ReadFn& fn) {
   auto view = storage_.BeginSnapshot();
   if (!view.ok()) return view.status();
   return fn(**view, clock_.NowMs());
+}
+
+Result<ScanView> Engine::OpenScanView(bool allow_while_loading, const std::atomic<bool>* cancel) {
+  if (ActiveBatch() != nullptr) return Status::Internal("scan view inside a batch");  // it holds the gate
+  const auto cancelled = [cancel] { return cancel != nullptr && cancel->load(std::memory_order_acquire); };
+  if (cancelled()) return ScanCancelledStatus();
+  [[maybe_unused]] const ReentryCheck reentry;
+  if (!AcquireSharedUnless(cancel)) return cancelled() ? ScanCancelledStatus() : BusyStatus();
+  std::shared_lock gate(gate_, std::adopt_lock);
+  if (LoadingRefuses(/*read=*/true) && !allow_while_loading)
+    return Status::UserError(std::string(kErrLoading));
+  auto view = storage_.BeginSnapshot();
+  if (!view.ok()) return view.status();
+  return ScanView{std::move(view).value(), clock_.NowMs()};
 }
 
 Status Engine::Write(uint8_t db, const std::vector<std::string_view>& keys, const WriteFn& fn,

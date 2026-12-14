@@ -1,0 +1,30 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <functional>
+
+#include "commands/registry.h"
+#include "common/status.h"
+#include "resp/reply_builder.h"
+#include "storage/storage.h"
+
+// Whole-keyspace commands off the network worker (issue #2, spec §7.1, §7.4).
+namespace larderkv {
+
+// Writes the command's whole reply into `reply` and returns Ok, or returns the failure (whatever it wrote is
+// then discarded for the error reply). Runs on a scan pool thread: it must touch nothing of the calling
+// ExecContext (capture what it needs, such as the db, by value) and nothing that takes the engine gate. It
+// polls `cancel` (MatchingKeys / DatasetDigest do) and, once set, returns ScanCancelledStatus().
+using OffloadWork = std::function<Status(ReadView&, int64_t now_ms, const std::atomic<bool>& cancel,
+                                         resp::ReplyBuilder& reply)>;
+
+// Runs `work` on the scan pool over a view from Engine::OpenScanView (the gate is held only to open it), and
+// delivers its encoded reply to the parked caller. Inline (Engine::Snapshot, as before; a never-set cancel)
+// when ParkCall returns nullptr: MULTI, Lua, no link. The reply uses the session's protocol, copied at call
+// time. Errors: a failed status as ReplyError encodes it; a cancelled scan (a full-sync load) -LOADING; a
+// full pool queue kErrScanQueueFull, a stopped pool kErrShuttingDown; an exception kErrInternal. Once parked,
+// every reply goes through ParkedCall::Deliver (ruling R8); a disconnected client's reply is dropped.
+// allow_while_loading: as Engine::LoadingReadScope (DEBUG, CF6).
+void RunOffloaded(ExecContext& ctx, OffloadWork work, bool allow_while_loading = false);
+
+}  // namespace larderkv

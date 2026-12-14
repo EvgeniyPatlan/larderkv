@@ -69,6 +69,7 @@ std::unique_ptr<RespClient> Kill9AndRestartAgainstAFrozenMaster(TestServer& r, T
 void ExpectDiscarded(TestServer& r, RespClient& rc) {
   EXPECT_NE(r.StderrSinceStart().find("interrupted full synchronisation"), std::string::npos)
       << r.StderrSinceStart();
+  EXPECT_EQ(rc.Command({"DBSIZE"}).integer, 0);  // the startup recount's (issue #2); parks until it is done
   EXPECT_EQ(rc.Command({"DBSIZE"}).integer, 0);
   EXPECT_EQ(Digest(rc), kZeroDigest);
   EXPECT_EQ(rc.Command({"EXISTS", "standalone-key"}).integer, 0);  // wiped by the start txn, not revived
@@ -142,16 +143,21 @@ TEST(FullSync, ReplicaKill9AfterTheEndTxnBeforeAnAckKeepsTheCompleteKeyspace) {
   if (HasFatalFailure()) return;
   const std::string digest = Digest(*mc);
   TempDir dir("larderkv-l5-end");
-  TestServer r(LARDERKV_SERVER_BIN,
-               {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval"}, .dir = dir.str()});
+  TestServer r(LARDERKV_SERVER_BIN, {.extra_args = {"--key-load-delay", "2000", "--sync-mode", "interval",
+                                                    "--dbsize-max-age-ms", "0"},
+                                     .dir = dir.str()});
   auto rc = Client(r);
   ASSERT_TRUE(ForceFullSync(*rc));
+  ASSERT_EQ(rc->Command({"DBSIZE"}).integer, 1);  // the cache holds the pre-load count
   Follow(r, m);
   ASSERT_TRUE(WaitFor([&] { return LoadStarted(*rc); }, 10s));
   std::this_thread::sleep_for(1s);  // the master writes ~60 KB in milliseconds; the replica needs 6 s
   ASSERT_TRUE(Loading(*rc)) << "the load ended before the master was frozen";
   m.Pause();
   ASSERT_TRUE(WaitFor([&] { return !Loading(*rc); }, 60s));
+  // Issue #2 (spec §7.6): the load dropped the cached count and its end recounts; a plain DBSIZE never
+  // answers the pre-load 1 (it parks until that recount is done).
+  EXPECT_EQ(rc->Command({"DBSIZE"}).integer, kSmall);
   ASSERT_EQ(rc->Command({"DBSIZE"}).integer, kSmall) << "the end txn did not commit";
   rc.reset();
   r.Kill9();

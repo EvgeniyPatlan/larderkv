@@ -1,11 +1,14 @@
 #pragma once
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "common/status.h"
+#include "encoding/key_codec.h"
 #include "storage/storage.h"
 
 // Keyspace operations shared by every type (spec §12 M2 list).
@@ -29,6 +32,18 @@ Status FlushAll(WriteTxn& txn);
 // O(number of stored keys).
 inline constexpr int64_t kCountStoredKeys = 0;  // no deadline is <= 0
 Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms);
+
+// One chunk of a whole-store recount: walks the meta entries of all dbs strictly after `after` (empty = from
+// the start), at most `max_entries`, adding live keys (stored keys when now_ms == kCountStoredKeys; a lost
+// value counts, as in CountKeys) to counts[db]. last_key resumes the next chunk; done: nothing is left.
+// A set `cancel` is polled as ScanCancelPoll (types/scan.h) says and stops with ScanCancelledStatus().
+struct CountChunk {
+  std::array<uint64_t, encoding::kNumDatabases> counts{};
+  std::string last_key;
+  bool done = false;
+};
+Status CountKeysChunk(ReadView& view, std::string_view after, size_t max_entries, int64_t now_ms,
+                      const std::atomic<bool>* cancel, CountChunk* out);
 
 // EXPIRE options; every flag given is applied, as in Redis (XX LT is not the same as LT).
 struct ExpireCondition {

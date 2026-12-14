@@ -64,7 +64,8 @@ func TestDifferential(t *testing.T) {
 	if err != nil || !strings.Contains(info.Str, "redis_version:7.2.") {
 		t.Fatalf("reference at %s must be Redis 7.2.x", ref)
 	}
-	srv := util.StartServer(t, map[string]string{})
+	// larderkv: plain DBSIZE always exact (issue #2), so it answers as Redis does
+	srv := util.StartServer(t, map[string]string{"dbsize-max-age-ms": "0"})
 	defer srv.Close()
 	for _, seed := range seeds(t) {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) { runSeed(t, seed, srv.HostPort(), ref) })

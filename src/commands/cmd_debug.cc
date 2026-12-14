@@ -1,11 +1,18 @@
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "cluster/nodes_parser.h"
 #include "commands/all_commands.h"
 #include "commands/cmd_util.h"
+#include "commands/offload.h"
+#include "commands/park.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/string_util.h"
@@ -15,7 +22,7 @@
 #include "types/special_key_filter.h"
 
 // DEBUG: only the DIGEST / DIGEST-VALUE subcommands (debug.c), with Redis's exact algorithm, plus the
-// LarderKV-only DIGEST-INDEX (M7a D23) and SPECIAL-KEYS (B1).
+// LarderKV-only DIGEST-INDEX (M7a D23), SPECIAL-KEYS (B1) and the test-only PARK (issue #2).
 namespace larderkv {
 namespace {
 
@@ -39,13 +46,17 @@ void DebugHelp(ExecContext& ctx) {
   for (std::string_view line : kLines) ctx.reply.SimpleString(line);
 }
 
+// On the scan pool (issue #2); allowed while a full sync loads (CF6).
 void DebugDigest(ExecContext& ctx) {
-  Digest20 d{};
-  const Engine::LoadingReadScope during_load;  // CF6: DEBUG works while a full sync loads
-  const Status st =
-      ctx.server.engine().Snapshot([&d](ReadView& v, int64_t) { return MoveInto(DatasetDigest(v), &d); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.SimpleString(DigestHex(d));
+  RunOffloaded(
+      ctx,
+      [](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        Digest20 d{};
+        if (Status st = MoveInto(DatasetDigest(v, &cancel), &d); !st.ok()) return st;
+        reply.SimpleString(DigestHex(d));
+        return Status::Ok();
+      },
+      /*allow_while_loading=*/true);
 }
 
 // Each key from a raw read of its meta record: logically expired keys are included, as Redis's dictFind.
@@ -110,6 +121,27 @@ void DebugDigestSlots(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.SimpleString(DigestHex(d));
 }
 
+// Issue #2, test only (debug-park-command, startup only; ruling R3): parks the call, and a detached thread
+// delivers +OK after <ms>. Where the call cannot park (MULTI) it sleeps inline. Not in DEBUG HELP. <ms> is at
+// most kMaxDebugParkMs, so a parked call (and its thread) cannot outlive a test by much.
+constexpr int64_t kMaxDebugParkMs = 60000;
+void DebugPark(ExecContext& ctx, const std::string& arg) {
+  int64_t ms = 0;
+  if (!ParseInt64(arg, &ms) || ms < 0) return ctx.reply.Error(kErrNotInteger);
+  if (ms > kMaxDebugParkMs) {
+    return ctx.reply.Error("ERR DEBUG PARK takes at most " + std::to_string(kMaxDebugParkMs) + " ms");
+  }
+  std::shared_ptr<ParkedCall> parked = ParkCall(ctx);
+  if (parked == nullptr) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    return ctx.reply.SimpleString("OK");
+  }
+  std::thread([parked, ms] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    parked->Deliver("+OK\r\n");
+  }).detach();
+}
+
 void Debug(ExecContext& ctx, const ArgList& argv) {
   const std::string sub = ToLower(argv[1]);
   if (sub == "help" && argv.size() == 2) return DebugHelp(ctx);
@@ -118,6 +150,9 @@ void Debug(ExecContext& ctx, const ArgList& argv) {
   if (sub == "digest-index" && argv.size() == 2) return DebugDigestIndex(ctx);
   if (sub == "digest-slots" && argv.size() >= 3) return DebugDigestSlots(ctx, argv);
   if (sub == "special-keys" && argv.size() == 2) return DebugSpecialKeys(ctx);
+  if (sub == "park" && argv.size() == 3 && ctx.server.config().Snapshot().debug_park_command) {
+    return DebugPark(ctx, argv[2]);
+  }
   ctx.reply.Error(SubcommandSyntaxError(argv[1], "DEBUG"));
 }
 

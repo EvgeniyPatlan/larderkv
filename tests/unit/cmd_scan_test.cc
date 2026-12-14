@@ -1,14 +1,23 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <set>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "commands/reply_util.h"
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
+#include "server/parked_call.h"
+#include "server/scan_executor.h"
 #include "support/command_harness.h"
 #include "support/scan_reply.h"
 #include "types/cursor_store.h"
 #include "types/scan.h"
+#include "types/string_type.h"
 
 namespace larderkv {
 namespace {
@@ -23,6 +32,23 @@ using test::ScanReply;
 struct ScanCmds : ::testing::Test {
   CommandHarness h;
   std::string Run(std::initializer_list<const char*> a) { return h.Run(ArgList(a.begin(), a.end())); }
+  // Writes "k<i>" = "v" straight through the engine, 1000 keys per exclusive write: one MSET per key batch
+  // costs too much under TSan (its per-key stripe locks, and a batch over 64 locks trips TSan's deadlock
+  // detector).
+  void FillKeys(int n) {
+    for (int base = 0; base < n; base += 1000) {
+      const Status st = h.services.engine().WriteExclusive([&](WriteTxn& txn, int64_t now_ms) {
+        for (int i = base; i < std::min(n, base + 1000); ++i) {
+          SetResult ignored;
+          if (Status s = StringSet(txn, 0, "k" + std::to_string(i), "v", SetOptions{}, now_ms, &ignored);
+              !s.ok())
+            return s;
+        }
+        return Status::Ok();
+      });
+      ASSERT_TRUE(st.ok()) << st.ToString();
+    }
+  }
   std::multiset<std::string> FullScan(std::vector<std::string> extra = {}) {
     std::multiset<std::string> seen;
     std::string cursor = "0";
@@ -44,6 +70,24 @@ TEST_F(ScanCmds, FullIterationReturnsEveryKeyOnce) {
   const auto seen = FullScan({"COUNT", "7"});
   EXPECT_EQ(seen.size(), 200u);
   EXPECT_EQ(std::set<std::string>(seen.begin(), seen.end()).size(), 200u);
+}
+
+TEST_F(ScanCmds, ScanHugeCountIsCappedButComplete) {
+  constexpr int kKeys = 40000;
+  FillKeys(kKeys);
+  const ScanReply first = ParseScan(h.Run({"SCAN", "0", "COUNT", "1000000000"}));
+  EXPECT_NE(first.cursor, "0");
+  EXPECT_LE(first.keys.size(), 32768u);
+  const auto seen = FullScan({"COUNT", "1000000000"});
+  EXPECT_EQ(seen.size(), static_cast<size_t>(kKeys));
+  EXPECT_EQ(std::set<std::string>(seen.begin(), seen.end()).size(), static_cast<size_t>(kKeys));
+}
+
+TEST_F(ScanCmds, ScanHugeCountMatchNothingIsCapped) {
+  FillKeys(40000);
+  const ScanReply r = ParseScan(h.Run({"SCAN", "0", "MATCH", "nomatch*", "COUNT", "1000000000"}));
+  EXPECT_NE(r.cursor, "0");
+  EXPECT_TRUE(r.keys.empty());
 }
 
 TEST_F(ScanCmds, KeysPresentThroughoutAreReturnedDespiteConcurrentWrites) {
@@ -266,6 +310,111 @@ TEST_F(ScanCmds, Keys) {
   EXPECT_NE(r.find("$6\r\nfoobar\r\n"), std::string::npos);
   EXPECT_EQ(Run({"KEYS", "*"}).substr(0, 4), "*4\r\n");
   EXPECT_EQ(Run({"KEYS", "nomatch*"}), "*0\r\n");
+}
+
+// Issue #2: KEYS runs on the scan pool. The reply comes through the parked call, byte for byte the reply the
+// inline path (MULTI) gives.
+TEST_F(ScanCmds, KeysRepliesThroughLink) {
+  EXPECT_EQ(Run({"MSET", "foo", "1", "foobar", "2", "bar", "3"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "foo*"}), "+QUEUED\r\n");
+  const std::string inline_reply = Run({"EXEC"});
+  ASSERT_EQ(inline_reply.substr(0, 4), "*1\r\n");
+  EXPECT_EQ(h.Dispatch({"KEYS", "foo*"}), "");  // parked: nothing written on the worker
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+TEST_F(ScanCmds, KeysInsideMultiRunsInline) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + test::Arr({test::Bulk("a")}));
+  EXPECT_EQ(h.session.parked, nullptr);
+  EXPECT_EQ(h.link->parked_deliveries(), 0);
+}
+
+TEST_F(ScanCmds, KeysUsesSessionDbAtCallTime) {
+  EXPECT_EQ(Run({"SET", "in0", "1"}), kOk);
+  EXPECT_EQ(Run({"SELECT", "3"}), kOk);
+  EXPECT_EQ(Run({"SET", "in3", "1"}), kOk);
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");  // queued behind the hold
+  EXPECT_EQ(h.Dispatch({"SELECT", "0"}), kOk);
+  hold.Release();
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{test::Arr({test::Bulk("in3")})});
+}
+
+TEST_F(ScanCmds, KeysWhenThePoolQueueIsFullIsBusy) {
+  test::ScanPoolHold hold(h.services.scans());
+  int queued = 0;
+  while (h.services.scans().Submit({nullptr, [] {}, {}})) ++queued;
+  EXPECT_GT(queued, 0);
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");  // R8: the refusal comes through the parked call too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrScanQueueFull)});
+}
+
+TEST_F(ScanCmds, KeysAfterThePoolStoppedIsShuttingDown) {
+  h.services.scans().Stop();
+  EXPECT_EQ(Run({"KEYS", "*"}), Err("ERR server is shutting down"));
+}
+
+TEST(ScanCancelPoll, EveryKCancelCheckEveryEntriesOrEveryEntryWithTheDelay) {
+  std::atomic<bool> cancel{true};
+  EXPECT_TRUE(ScanCancelPoll(0, &cancel));
+  EXPECT_FALSE(ScanCancelPoll(1, &cancel));
+  EXPECT_TRUE(ScanCancelPoll(kCancelCheckEvery, &cancel));
+  EXPECT_FALSE(ScanCancelPoll(0, nullptr));
+  const test::ScopedScanKeyDelay delay(2000);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_TRUE(ScanCancelPoll(1, &cancel));
+  EXPECT_GE(std::chrono::steady_clock::now() - t0, std::chrono::microseconds(2000));
+  EXPECT_FALSE(ScanCancelPoll(1, nullptr));
+}
+
+// Final review M3: a KEYS that shutdown cancels, queued or running, answers as shutdown, not as a load.
+TEST_F(ScanCmds, KeysQueuedAtShutdownIsShuttingDown) {
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  std::thread stop([&] { h.services.scans().Stop(); });  // waits for the hold too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrShuttingDown)});
+  hold.Release();
+  stop.join();
+}
+
+TEST_F(ScanCmds, KeysRunningAtShutdownIsShuttingDown) {
+  FillKeys(100);
+  const test::ScopedScanKeyDelay delay(100'000);  // 0.1 s per key: the scan runs for 10 s unless cancelled
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (h.services.scans().running() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(h.services.scans().running(), 1u);
+  h.services.scans().Stop();
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrShuttingDown)});
+}
+
+// A full-sync load cancels the queued job: its client gets -LOADING, as for any command during a load.
+TEST_F(ScanCmds, KeysCancelledByALoadIsLoading) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  std::thread barrier([&] { h.services.scans().CancelAllAndWait(); });  // waits for the hold too
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrLoading)});
+  hold.Release();
+  barrier.join();
+}
+
+TEST_F(ScanCmds, KeysOfADisconnectedClientDeliversNothing) {
+  test::ScanPoolHold hold(h.services.scans());
+  EXPECT_EQ(h.Dispatch({"KEYS", "*"}), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  h.session.parked->Cancel();  // what the connection does when it closes
+  hold.Release();
+  EXPECT_TRUE(h.TakeParked(std::chrono::milliseconds(200)).empty());
+  EXPECT_EQ(h.link->parked_deliveries(), 0);
 }
 
 TEST_F(ScanCmds, RandomKey) {

@@ -26,6 +26,7 @@ struct ExpireKey {
 };
 
 std::string DbPrefix(uint8_t db);
+uint8_t MetaKeyDb(std::string_view meta_key);  // the db a meta key starts with (its DbPrefix byte)
 std::string EncodeMetaKey(uint8_t db, uint16_t slot, std::string_view user_key);
 std::string MetaKeyFor(uint8_t db, std::string_view user_key);  // slot = LayoutSlot(user_key)
 bool DecodeMetaKey(std::string_view encoded, MetaKey* out);

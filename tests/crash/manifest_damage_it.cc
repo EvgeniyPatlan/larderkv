@@ -133,7 +133,7 @@ void ExpectEverythingServed(TestServer& srv, const std::string& when) {
     }
   }
   EXPECT_EQ(missing, 0) << when << ": wrong of " << kRounds * kKeysPerRound * 3;
-  EXPECT_EQ(c->Command({"DBSIZE"}).integer, kRounds * (kKeysPerRound * 3 - 1)) << when;
+  EXPECT_EQ(c->Command({"DBSIZE", "FRESH"}).integer, kRounds * (kKeysPerRound * 3 - 1)) << when;
 }
 
 void RunDamagedManifest(bool clean_stop) {

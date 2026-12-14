@@ -23,6 +23,8 @@
 #include "server/compaction_scheduler.h"
 #include "server/config.h"
 #include "server/flush_error_guard.h"
+#include "server/key_count_cache.h"
+#include "server/scan_executor.h"
 #include "server/special_key_service.h"
 #include "server/watch.h"
 #include "storage/tides_storage.h"
@@ -61,6 +63,8 @@ class App final : public ServerServices {
   cluster::ClusterManager* cluster() override { return cluster_.get(); }
   migrate::MigrationService* migration() override { return migration_.get(); }
   SpecialKeyFilter& special_keys() override { return special_keys_; }
+  ScanExecutor& scans() override { return *scans_; }
+  KeyCountCache& key_counts() override { return *key_counts_; }
   bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
 
  private:
@@ -76,6 +80,8 @@ class App final : public ServerServices {
   void FillStorageStats(ServerStats& s) const;
   void FillReplStats(ServerStats& s, const ConfigValues& v) const;
   void ConfigureFlushGuard(const ConfigValues& v);
+  // DBSIZE's auto-recount tick (issue #2): KeyCountCache::AutoRefresh once a second on main_ctx_.
+  void ArmRecountTick();
   Status StartRole();  // the reaper on a master, the replica client when replicaof (or the topology) says so
 
   std::unique_ptr<Config> config_;
@@ -102,9 +108,18 @@ class App final : public ServerServices {
   ScriptEngine scripts_;                            // before engine_: its busy guard refers to it
   WatchRegistry watches_;                           // before engine_ and the reaper: it must outlive them
   std::unique_ptr<CompactionScheduler> scheduler_;  // compacts storage_; the engine feeds it
+  // The engine's commit listener: feeds scheduler_ and tells key_counts_ about committed flushes (issue #2).
+  // Outlives engine_; its pointers are not used once engine_ is gone.
+  std::unique_ptr<FlushCountListener> commit_listener_;
   // stop-writes-on-flush-error; reads storage_ from its thread, stopped in Stop() before storage_ goes.
   std::unique_ptr<FlushErrorGuard> flush_guard_;
   std::unique_ptr<Engine> engine_;
+  // Issue #2: runs whole-keyspace scans through engine_ and is its ScanBarrier. Stopped in Stop() before
+  // server_ (a job delivers to a connection, which needs the server's io_contexts); destroyed before engine_.
+  std::unique_ptr<ScanExecutor> scans_;
+  // Issue #2: DBSIZE's counts, recounted on scans_ (stopped, its jobs joined, in Stop()). First recount in
+  // Start(), then after loads (engine_'s load hooks), on role changes and as DBSIZE finds it old.
+  std::unique_ptr<KeyCountCache> key_counts_;
   // B1: builds and rebuilds special_keys_ through engine_ and storage_; after engine_ (destroyed first) and
   // stopped in Stop() before engine_.reset(). Started in Start().
   std::unique_ptr<SpecialKeyService> special_key_service_;
@@ -119,6 +134,8 @@ class App final : public ServerServices {
   std::unique_ptr<net::Server> server_;
   asio::io_context main_ctx_;
   std::optional<asio::signal_set> signals_;  // registered in Start(), before accepting
+  // Armed in Run(), cancelled first in Stop(); after main_ctx_ so it goes first. No tick without Run().
+  asio::steady_timer recount_tick_{main_ctx_};
   std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
   bool stopped_ = false;
 };

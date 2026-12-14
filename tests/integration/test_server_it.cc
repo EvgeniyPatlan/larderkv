@@ -147,7 +147,8 @@ TEST(TestServerIT, CleanServerRunHasNoSanitizerReport) {
 // CF-M6b-11: one command holding ~200 key stripes at once; without detect_deadlocks=0 a TSan child
 // aborts here (sanitizer_deadlock_detector.h:67, more than 64 held locks).
 TEST(TestServerIT, ManyKeyMsetRunsUnderEverySanitizer) {
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   std::vector<std::string> cmd = {"MSET"};

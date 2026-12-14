@@ -52,7 +52,8 @@ int64_t IntValue(RespClient& c, const std::string& key) {
 }
 
 TEST(MultiIT, ExecDeletingFortyCollectionsCommits) {  // D2: TidesDB's 32-range-per-commit limit
-  TestServer s(LARDERKV_SERVER_BIN);
+  TestServer s(LARDERKV_SERVER_BIN,
+               {.extra_args = {"--dbsize-max-age-ms", "0"}});  // plain DBSIZE always exact
   auto c = s.Connect();
   ASSERT_NE(c, nullptr);
   std::vector<std::vector<std::string>> dels;
