@@ -228,7 +228,15 @@ set(TIDESDB_PATCHES
   "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-close-leaves-queued-logs.patch"
   # test-only: the engine tests retry a column family claimed by a background flush or compaction until a 30 s
   # deadline rather than for 100 attempts a millisecond apart, which ran out under TSan
-  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-test-locked-retry-deadline.patch")
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-test-locked-retry-deadline.patch"
+  # a value-log reclaim's purge lets the readers and writers blocked on the index lock through between its
+  # chunks: it released the lock and took it straight back, a sched_yield apart, before a woken caller ran,
+  # so they waited out the whole pass. on a store of 28M values every worker of the server sat in a SET's
+  # commit for 0.5-1.3 s once every few minutes. callers blocked on the lock are counted, and the purge
+  # waits for the count to drain, up to 2 ms a chunk. the index lock also prefers a waiting writer on glibc:
+  # left to prefer readers, a flush asking once per value whether to respill it held every append off while
+  # it ran
+  "${CMAKE_CURRENT_LIST_DIR}/patches/tidesdb-vlog-index-lock-fairness.patch")
 # The patch step reruns only when its command changes, so the command carries a hash of the patches'
 # contents, which the script ignores. Editing a patch then reconfigures (CMAKE_CONFIGURE_DEPENDS) and
 # reruns the step, and on a tree patched with the old version the step fails, asking for a fresh fetch.
