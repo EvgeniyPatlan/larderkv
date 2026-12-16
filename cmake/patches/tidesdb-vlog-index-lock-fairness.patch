@@ -1,0 +1,474 @@
+diff --git a/src/sstable/vlog.c b/src/sstable/vlog.c
+index d3fd4c1..f3c2926 100644
+--- a/src/sstable/vlog.c
++++ b/src/sstable/vlog.c
+@@ -392,6 +392,31 @@ static void vlog_drop_unused(vlog_t *v, const uint32_t *unused, const size_t n)
+             (void)vlog_segment_retire(v, unused[i]);
+ }
+ 
++/**
++ * vlog_index_lock_init
++ * set up index_rw so a writer waiting for it goes before readers that arrive after it. glibc's
++ * default lets a new reader in whenever the lock is read-held, so readers taking it back to back --
++ * a flush asking vlog_should_respill once per value, gets resolving ids -- keep every append out for
++ * as long as they run. no holder takes index_rw again while holding it, which the nonrecursive kind
++ * requires. other libcs keep their default
++ * @param v vlog handle being opened
++ */
++static void vlog_index_lock_init(vlog_t *v)
++{
++#if defined(__GLIBC__)
++    pthread_rwlockattr_t attr;
++    if (pthread_rwlockattr_init(&attr) == 0)
++    {
++        const int kind_set =
++            pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP) == 0;
++        const int done = kind_set && pthread_rwlock_init(&v->index_rw, &attr) == 0;
++        pthread_rwlockattr_destroy(&attr);
++        if (done) return;
++    }
++#endif
++    pthread_rwlock_init(&v->index_rw, NULL);
++}
++
+ /**
+  * vlog_adopt_segments
+  * opens every segment already in the store directory, ascending, and rebuilds the index from them.
+@@ -478,7 +503,8 @@ int vlog_open(const char *dir, const vlog_config_t *config, vlog_t **out)
+     pthread_cond_init(&v->spare_cv, NULL);
+     atomic_init(&v->spare_state, VLOG_SPARE_NONE);
+     pthread_mutex_init(&v->sync_mu, NULL);
+-    pthread_rwlock_init(&v->index_rw, NULL);
++    vlog_index_lock_init(v);
++    atomic_init(&v->index_waiting, 0);
+ 
+     uint32_t unused[VLOG_MAX_SEGMENTS];
+     size_t n_unused = 0;
+@@ -631,7 +657,7 @@ static int vlog_append_indexed_timed(vlog_t *v, const uint64_t id, const uint8_t
+     if (rc == VLOG_OK)
+     {
+         const uint64_t t1 = timed ? tdb_monotonic_us() : 0;
+-        pthread_rwlock_wrlock(&v->index_rw);
++        vlog_index_wrlock(v);
+         const uint64_t t2 = timed ? tdb_monotonic_us() : 0;
+         rc = vlog_index_put(v, id, slot, offset, value_len, framed, chain);
+         pthread_rwlock_unlock(&v->index_rw);
+@@ -780,7 +806,7 @@ int vlog_read(vlog_t *v, vlog_id_t id, uint8_t **out_value, size_t *out_len)
+ {
+     if (!v || id == VLOG_ID_INVALID || !out_value || !out_len) return VLOG_ERR_INVALID;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     const vlog_index_entry_t *e = vlog_index_find(v, id);
+     uint64_t offset = 0, value_len = 0, disk_len = 0;
+     uint32_t slot = 0;
+@@ -854,7 +880,7 @@ int vlog_put_batch_flush(vlog_t *v, vlog_put_batch_t *batch)
+     /* the wait is what batching saves, so it is still counted: one wait per batch now, where it
+      * was one per value */
+     const uint64_t asked = tdb_monotonic_us();
+-    pthread_rwlock_wrlock(&v->index_rw);
++    vlog_index_wrlock(v);
+     atomic_fetch_add_explicit(&v->respill_lock_us, tdb_monotonic_us() - asked,
+                               memory_order_relaxed);
+     uint32_t done = 0;
+@@ -922,7 +948,7 @@ static int vlog_respill_once(vlog_t *v, vlog_id_t id, const uint8_t *ids, int id
+         id_count > TDB_ENCODING_PIPELINE_MAX || (id_count > 0 && !ids))
+         return VLOG_ERR_INVALID;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     const vlog_index_entry_t *e = vlog_index_find(v, id);
+     uint64_t offset = 0, value_len = 0, disk_len = 0;
+     uint32_t slot = 0;
+@@ -1125,7 +1151,7 @@ int vlog_get_chain_stats(vlog_t *v, vlog_chain_stats_t *out, size_t max, size_t
+     if (!v || !out || !out_count) return VLOG_ERR_INVALID;
+     *out_count = 0;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     for (int i = 0; i < v->chain_n && *out_count < max; i++)
+     {
+         vlog_chain_stats_t *e = &out[*out_count];
+@@ -1173,7 +1199,7 @@ int vlog_get_stats(vlog_t *v, vlog_stats_t *out)
+         vlog_segment_release(v, i);
+     }
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     out->used_bytes = v->used_bytes;
+     out->stored_bytes = v->stored_bytes;
+     out->value_count = v->bucket_count;
+@@ -1266,7 +1292,7 @@ int vlog_segment_of(vlog_t *v, vlog_id_t id, uint64_t *out_number, uint64_t *out
+ {
+     if (!v || id == VLOG_ID_INVALID || !out_number) return VLOG_ERR_INVALID;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     const vlog_index_entry_t *e = vlog_index_find(v, id);
+     int rc = VLOG_ERR_NOT_FOUND;
+     if (e)
+diff --git a/src/sstable/vlog_internal.h b/src/sstable/vlog_internal.h
+index 5811127..9529f2a 100644
+--- a/src/sstable/vlog_internal.h
++++ b/src/sstable/vlog_internal.h
+@@ -99,6 +99,10 @@ _Static_assert(VLOG_MAX_CHAINS <= (1u << VLOG_INDEX_CHAIN_BITS), "chain slot fit
+  * millions of values, and one pass over it under the write lock held every reader out for half a second
+  * or more per retired segment; a chunk this size is held for well under a millisecond */
+ #define VLOG_PURGE_CHUNK_BUCKETS 65536
++/* the longest a purge waits between chunks for the callers blocked on index_rw to get through. a
++ * steady stream of new ones would otherwise hold the purge off for good; at this bound a pass takes
++ * at most a few times its length while they keep arriving */
++#define VLOG_PURGE_HANDOFF_MAX_US 2000
+ 
+ /**
+  * vlog_segment_t
+@@ -237,6 +241,8 @@ typedef struct
+  *        lock rather than a mutex because resolving an id is a read and nothing else: every value a
+  *        scan dereferences goes through here, so a mutex made the store's own index the thing
+  *        concurrent readers waited on rather than the device
++ * @param index_waiting callers blocked taking index_rw through vlog_index_rdlock or
++ *        vlog_index_wrlock, so a purge releasing it between chunks can wait for them to get through
+  * @param shards the id map, split by the top bits of an id's hash
+  * @param bucket_cap buckets across every shard
+  * @param bucket_count occupied buckets across every shard
+@@ -291,6 +297,7 @@ struct vlog
+     vlog_segment_t segments[VLOG_MAX_SEGMENTS];
+ 
+     pthread_rwlock_t index_rw;
++    _Atomic(uint32_t) index_waiting;
+     vlog_index_shard_t shards[VLOG_INDEX_SHARDS];
+     size_t bucket_cap;
+     size_t bucket_count;
+@@ -324,6 +331,29 @@ struct vlog
+     _Atomic(int) builds_unslotted;
+ };
+ 
++/**
++ * vlog_index_rdlock, vlog_index_wrlock
++ * take index_rw, counted in index_waiting while blocked. every holder but a purge takes it through
++ * these: a purge releasing it between chunks waits for the count to drain, so a caller the release
++ * woke gets the lock before the purge takes it back rather than waiting out the whole pass
++ * @param v vlog handle
++ */
++static inline void vlog_index_rdlock(vlog_t *v)
++{
++    if (pthread_rwlock_tryrdlock(&v->index_rw) == 0) return;
++    atomic_fetch_add_explicit(&v->index_waiting, 1, memory_order_acq_rel);
++    pthread_rwlock_rdlock(&v->index_rw);
++    atomic_fetch_sub_explicit(&v->index_waiting, 1, memory_order_acq_rel);
++}
++
++static inline void vlog_index_wrlock(vlog_t *v)
++{
++    if (pthread_rwlock_trywrlock(&v->index_rw) == 0) return;
++    atomic_fetch_add_explicit(&v->index_waiting, 1, memory_order_acq_rel);
++    pthread_rwlock_wrlock(&v->index_rw);
++    atomic_fetch_sub_explicit(&v->index_waiting, 1, memory_order_acq_rel);
++}
++
+ /**
+  * vlog_segment_name
+  * formats a segment file name from its number
+diff --git a/src/sstable/vlog_reclaim.c b/src/sstable/vlog_reclaim.c
+index f1ecffc..d1cf332 100644
+--- a/src/sstable/vlog_reclaim.c
++++ b/src/sstable/vlog_reclaim.c
+@@ -55,7 +55,7 @@ int vlog_id_segment(vlog_t *v, const vlog_id_t id, uint64_t *out_segment)
+ {
+     if (!v || !out_segment) return VLOG_ERR_INVALID;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     const vlog_index_entry_t *e = vlog_index_find(v, id);
+     const int found = e != NULL;
+     const uint32_t slot = found ? vlog_entry_segment(e) : 0;
+@@ -95,6 +95,23 @@ static uint64_t vlog_build_floor(vlog_t *v)
+     return floor;
+ }
+ 
++/**
++ * vlog_purge_let_waiters_through
++ * between two chunks of a purge, with index_rw released: waits until every caller that was blocked
++ * on it has taken it, or VLOG_PURGE_HANDOFF_MAX_US passed. the release wakes them, but a woken
++ * thread needs a few microseconds to run, and the purge taking the lock straight back (a
++ * sched_yield apart, which returns at once while a CPU is free) left them blocked for the whole
++ * pass: 0.5-1.3 s on a store of 28M values, with every worker of a server stopped in a commit
++ * @param v vlog handle, index_rw not held
++ */
++static void vlog_purge_let_waiters_through(vlog_t *v)
++{
++    const uint64_t deadline = tdb_monotonic_us() + VLOG_PURGE_HANDOFF_MAX_US;
++    while (atomic_load_explicit(&v->index_waiting, memory_order_acquire) > 0 &&
++           tdb_monotonic_us() < deadline)
++        cpu_yield();
++}
++
+ /**
+  * vlog_index_purge_segments
+  * drops every index entry resolving into one of the marked segments, called before they are
+@@ -129,8 +146,8 @@ static void vlog_index_purge_segments(vlog_t *v, const uint8_t *doomed)
+                 const uint64_t hold = tdb_monotonic_us() - held;
+                 if (hold > hold_max) hold_max = hold;
+                 pthread_rwlock_unlock(&v->index_rw);
+-                /* the waiting readers and writers get the lock before this pass takes it back */
+-                cpu_yield();
++                vlog_purge_let_waiters_through(v);
++                /* taken directly, not counted: the purge is the one holder the count lets others past */
+                 pthread_rwlock_wrlock(&v->index_rw);
+                 held = tdb_monotonic_us();
+                 budget = VLOG_PURGE_CHUNK_BUCKETS;
+@@ -288,7 +305,7 @@ int vlog_should_respill(vlog_t *v, vlog_id_t id)
+ {
+     if (!v || id == VLOG_ID_INVALID) return 0;
+ 
+-    pthread_rwlock_rdlock(&v->index_rw);
++    vlog_index_rdlock(v);
+     const vlog_index_entry_t *e = vlog_index_find(v, id);
+     const int draining = e && atomic_load_explicit(&v->segments[vlog_entry_segment(e)].draining,
+                                                    memory_order_relaxed);
+diff --git a/test/vlog__tests.c b/test/vlog__tests.c
+index 760f0d1..39138ce 100644
+--- a/test/vlog__tests.c
++++ b/test/vlog__tests.c
+@@ -1693,6 +1693,232 @@ void test_index_grows_without_holding_readers_out(void)
+     vlog_close(v);
+ }
+ 
++/* a reclaim's purge lets the readers and writers waiting on the index through between its chunks. it
++ * released the lock and took it back at once, a sched_yield apart, which returns at once while a CPU
++ * is free: a reader or writer woken by the release had not run yet, so it waited out the whole pass.
++ * on a store of 28M values that was 0.5-1.3 s with every worker of a server blocked in a commit. the
++ * longest wait while the pass runs must be well under the pass (a write's time includes its device
++ * write and any preemption, so the bound is loose); the pass's length is asserted so the index is
++ * large enough to show it, and the times are printed */
++#define V_HANDOFF_VALUES   (4u * 1024 * 1024)
++#define V_HANDOFF_ROLL     2000
++#define V_HANDOFF_PASS_MIN 20000
++#define V_HANDOFF_SHARE    2
++
++typedef struct
++{
++    vlog_t *v;
++    _Atomic(int) stop;
++    _Atomic(int) *during; /* set while the reclaim runs; only those waits are recorded */
++    uint64_t wait_max_us;
++    uint64_t writes;
++} handoff_writer_t;
++
++typedef struct
++{
++    vlog_t *v;
++    vlog_id_t id;
++    _Atomic(int) stop;
++    _Atomic(int) *during;
++    uint64_t wait_max_us;
++} handoff_reader_t;
++
++/* resolves one id over and over, recording the longest a lookup took while the reclaim ran */
++static void *handoff_reader(void *arg)
++{
++    handoff_reader_t *r = arg;
++    while (!atomic_load_explicit(&r->stop, memory_order_acquire))
++    {
++        uint64_t segment = 0, bytes = 0;
++        const int during = atomic_load_explicit(r->during, memory_order_acquire);
++        const uint64_t t0 = tdb_monotonic_us();
++        (void)vlog_segment_of(r->v, r->id, &segment, &bytes);
++        const uint64_t took = tdb_monotonic_us() - t0;
++        if (during && took > r->wait_max_us) r->wait_max_us = took;
++    }
++    return NULL;
++}
++
++/* appends a value over and over, recording the longest one took -- what a SET's commit saw */
++static void *handoff_writer(void *arg)
++{
++    handoff_writer_t *w = arg;
++    uint8_t *val = pattern(V_SMALL, 31);
++    while (!atomic_load_explicit(&w->stop, memory_order_acquire))
++    {
++        const int during = atomic_load_explicit(w->during, memory_order_acquire);
++        const uint64_t t0 = tdb_monotonic_us();
++        vlog_id_t id = 0;
++        if (vlog_write(w->v, val, V_SMALL, NULL, 0, &id, NULL) != VLOG_OK) break;
++        const uint64_t took = tdb_monotonic_us() - t0;
++        if (during && took > w->wait_max_us) w->wait_max_us = took;
++        w->writes++;
++    }
++    free(val);
++    return NULL;
++}
++
++void test_reclaim_purge_lets_waiters_through(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_STEADY_TARGET);
++    uint8_t *val = pattern(V_SMALL, 30);
++    (void)put(v, val, V_SMALL);
++    const uint32_t doomed = atomic_load(&v->active_slot);
++
++    /* the entries a purge drops, published straight into the index under the segment the reclaim
++     * retires, so the index and not the device is what the pass costs */
++    vlog_put_batch_t *batch = calloc(1, sizeof(*batch));
++    ASSERT_TRUE(batch != NULL);
++    const uint64_t first = vlog_next_id(v);
++    for (uint64_t i = 0; i < V_HANDOFF_VALUES; i++)
++    {
++        batch->puts[batch->count++] = (vlog_pending_put_t){
++            .id = first + i, .offset = 4096, .value_len = V_SMALL, .disk_len = 64, .slot = doomed};
++        if (batch->count == VLOG_PUT_BATCH_MAX)
++            ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK);
++    }
++    ASSERT_TRUE(vlog_put_batch_flush(v, batch) == VLOG_OK);
++    free(batch);
++    vlog_raise_next_id(v, first + V_HANDOFF_VALUES - 1);
++    /* the doomed segment is sealed once appends roll past it */
++    vlog_id_t kept = VLOG_ID_INVALID;
++    for (int i = 0; i < V_HANDOFF_ROLL; i++) kept = put(v, val, V_SMALL);
++    ASSERT_TRUE(atomic_load(&v->active_slot) != doomed);
++    free(val);
++
++    _Atomic(int) during = 0;
++    handoff_reader_t r = {.v = v, .id = kept, .during = &during};
++    handoff_writer_t w = {.v = v, .during = &during};
++    pthread_t rt, wt;
++    ASSERT_EQ(pthread_create(&rt, NULL, handoff_reader, &r), 0);
++    ASSERT_EQ(pthread_create(&wt, NULL, handoff_writer, &w), 0);
++    usleep(20000);
++    uint64_t segment = 0, bytes = 0;
++    ASSERT_TRUE(vlog_segment_of(v, kept, &segment, &bytes) == VLOG_OK);
++    vlog_live_reset(v);
++    vlog_live_add(v, segment, bytes, 1);
++    atomic_store_explicit(&during, 1, memory_order_release);
++    ASSERT_TRUE(vlog_reclaim(v) == VLOG_OK);
++    atomic_store_explicit(&during, 0, memory_order_release);
++    usleep(20000);
++    atomic_store_explicit(&r.stop, 1, memory_order_release);
++    atomic_store_explicit(&w.stop, 1, memory_order_release);
++    pthread_join(rt, NULL);
++    pthread_join(wt, NULL);
++
++    vlog_stats_t st;
++    ASSERT_TRUE(vlog_get_stats(v, &st) == VLOG_OK);
++    printf("(purge %llu us, longest hold %llu us, longest reader wait %llu us, longest write %llu us, "
++           "%llu writes) ",
++           (unsigned long long)st.purge_us_max, (unsigned long long)st.purge_hold_us_max,
++           (unsigned long long)r.wait_max_us, (unsigned long long)w.wait_max_us,
++           (unsigned long long)w.writes);
++    fflush(stdout);
++    ASSERT_EQ(st.purge_passes, 1);
++    ASSERT_TRUE(st.purge_us_max >= V_HANDOFF_PASS_MIN);
++    ASSERT_TRUE(r.wait_max_us * V_HANDOFF_SHARE < st.purge_us_max);
++    ASSERT_TRUE(w.wait_max_us * V_HANDOFF_SHARE < st.purge_us_max);
++    ASSERT_EQ(atomic_load(&v->index_waiting), 0u);
++    assert_gone(v, first);
++    vlog_close(v);
++}
++
++/* readers that take the index lock back to back -- a flush asking vlog_should_respill once per
++ * value it writes, gets resolving ids -- must not keep appends out. left to prefer readers, the
++ * lock lets a new reader in while a writer waits as long as any reader still holds it, so a few
++ * looping readers hold appends off for as long as they run: measured at 11000-18000 appends in the
++ * window alone and 200-410 with eight readers (28-72 times fewer), on a machine with cores to
++ * spare; preferring the writer brings it to 1-6 times fewer, the rest being the readers contending
++ * for the lock word itself. the readers are half the cores, so the appender is not short of cpu,
++ * and it must keep a tenth of the appends it makes alone */
++#define V_STARVE_READERS_MAX 8
++#define V_STARVE_RUN_US      400000
++#define V_STARVE_SHARE       10
++
++typedef struct
++{
++    vlog_t *v;
++    vlog_id_t id;
++    _Atomic(int) *stop;
++    uint64_t checks;
++} starve_reader_t;
++
++static void *starve_reader(void *arg)
++{
++    starve_reader_t *r = arg;
++    while (!atomic_load_explicit(r->stop, memory_order_acquire))
++    {
++        (void)vlog_should_respill(r->v, r->id);
++        r->checks++;
++    }
++    return NULL;
++}
++
++/* appends for V_STARVE_RUN_US and returns how many it made, the longest in *max_us */
++static uint64_t starve_appends(vlog_t *v, const uint8_t *val, uint64_t *max_us)
++{
++    uint64_t writes = 0;
++    *max_us = 0;
++    const uint64_t end = tdb_monotonic_us() + V_STARVE_RUN_US;
++    while (tdb_monotonic_us() < end)
++    {
++        const uint64_t t0 = tdb_monotonic_us();
++        vlog_id_t out = 0;
++        if (vlog_write(v, val, V_SMALL, NULL, 0, &out, NULL) != VLOG_OK) return 0;
++        const uint64_t took = tdb_monotonic_us() - t0;
++        if (took > *max_us) *max_us = took;
++        writes++;
++    }
++    return writes;
++}
++
++void test_looping_readers_do_not_keep_appends_out(void)
++{
++    fresh_dir();
++    vlog_t *v = open_store(TDB_COMPRESS_NONE, V_STEADY_TARGET);
++    uint8_t *val = pattern(V_SMALL, 32);
++    const vlog_id_t id = put(v, val, V_SMALL);
++
++    long cores = sysconf(_SC_NPROCESSORS_ONLN);
++    int nreaders = (int)(cores / 2);
++    if (nreaders > V_STARVE_READERS_MAX) nreaders = V_STARVE_READERS_MAX;
++    if (nreaders < 2) nreaders = 2;
++
++    uint64_t alone_max_us = 0;
++    const uint64_t alone = starve_appends(v, val, &alone_max_us);
++    ASSERT_TRUE(alone > 0);
++
++    _Atomic(int) stop = 0;
++    starve_reader_t r[V_STARVE_READERS_MAX];
++    pthread_t rt[V_STARVE_READERS_MAX];
++    for (int i = 0; i < nreaders; i++)
++    {
++        r[i] = (starve_reader_t){.v = v, .id = id, .stop = &stop};
++        ASSERT_EQ(pthread_create(&rt[i], NULL, starve_reader, &r[i]), 0);
++    }
++    usleep(10000);
++    uint64_t shared_max_us = 0;
++    const uint64_t shared = starve_appends(v, val, &shared_max_us);
++    atomic_store_explicit(&stop, 1, memory_order_release);
++    uint64_t checks = 0;
++    for (int i = 0; i < nreaders; i++)
++    {
++        pthread_join(rt[i], NULL);
++        checks += r[i].checks;
++    }
++    printf("(%d readers: %llu appends alone, longest %llu us; %llu with readers, longest %llu us; "
++           "%llu reader checks) ",
++           nreaders, (unsigned long long)alone, (unsigned long long)alone_max_us,
++           (unsigned long long)shared, (unsigned long long)shared_max_us,
++           (unsigned long long)checks);
++    fflush(stdout);
++    ASSERT_TRUE(checks > 0);
++    ASSERT_TRUE(shared * V_STARVE_SHARE >= alone);
++    free(val);
++    vlog_close(v);
++}
++
+ void test_reclaim_of_an_all_dead_segment_moves_nothing(void)
+ {
+     fresh_dir();
+@@ -2318,6 +2544,8 @@ int main(int argc, char **argv)
+     RUN_TEST(test_reclaim_purges_many_segments_across_chunks, tests_passed);
+     RUN_TEST(test_purge_without_tombstones_keeps_every_kept_value_reachable, tests_passed);
+     RUN_TEST(test_index_grows_without_holding_readers_out, tests_passed);
++    RUN_TEST(test_reclaim_purge_lets_waiters_through, tests_passed);
++    RUN_TEST(test_looping_readers_do_not_keep_appends_out, tests_passed);
+     RUN_TEST(test_retire_refuses_the_segment_taking_appends, tests_passed);
+     RUN_TEST(test_list_segments_reports_each, tests_passed);
+     RUN_TEST(test_a_segment_made_ahead_is_the_one_the_roll_takes, tests_passed);
