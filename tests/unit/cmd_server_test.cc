@@ -264,6 +264,42 @@ std::vector<std::string> MapKeys(const std::string& resp) {
 
 std::string Bulk(const std::string& s) { return "$" + std::to_string(s.size()) + "\r\n" + s + "\r\n"; }
 
+TEST(CmdServer, CommandDocsAndInfoResolveSubcommandNames) {
+  CommandHarness h;
+  for (const char* name : {"config|get", "CONFIG|GET"}) {
+    const auto docs = TopElements(h.Run({"COMMAND", "DOCS", name}));
+    ASSERT_EQ(docs.size(), 2u) << name;
+    EXPECT_EQ(docs[0], Bulk("config|get"));
+    for (const std::string& k : MapKeys(docs[1])) EXPECT_NE(k, Bulk("subcommands"));
+    const auto info = TopElements(TopElements(h.Run({"COMMAND", "INFO", name})).at(0));
+    ASSERT_EQ(info.size(), 10u) << name;
+    EXPECT_EQ(info[0], Bulk("config|get"));
+    EXPECT_EQ(info[9], "*0\r\n");
+  }
+  // unimplemented sub, extra '|', unknown container: DOCS skips, INFO yields a null array
+  for (const char* name : {"cluster|links", "config|get|x", "nope|get", "config|"}) {
+    EXPECT_EQ(h.Run({"COMMAND", "DOCS", name}), "*0\r\n") << name;
+    EXPECT_EQ(h.Run({"COMMAND", "INFO", name}), "*1\r\n*-1\r\n") << name;
+  }
+  EXPECT_EQ(TopElements(h.Run({"COMMAND", "DOCS", "get", "get"})).size(), 4u);  // duplicates answered twice
+  EXPECT_EQ(TopElements(h.Run({"COMMAND", "INFO", "config|get", "config|get"})).size(), 2u);
+}
+
+TEST(CmdServer, CommandDocsOmitsSubcommandsWhenNoneImplemented) {
+  CommandHarness h;
+  size_t checked = 0;
+  for (const auto& [name, spec] : h.services.registry().all()) {
+    const meta::CommandMeta* m = meta::FindMeta(name);
+    if (m == nullptr || m->subcommands.empty() || !meta::ImplementedSubcommands(name).empty()) continue;
+    const auto top = TopElements(h.Run({"COMMAND", "DOCS", std::string(name)}));
+    ASSERT_EQ(top.size(), 2u) << name;
+    for (const std::string& k : MapKeys(top[1])) EXPECT_NE(k, Bulk("subcommands")) << name;
+    ++checked;
+  }
+  // No registered container lacks implemented subcommands today, so this may check nothing.
+  (void)checked;
+}
+
 TEST(CmdServer, CommandDocsForGet) {
   CommandHarness h;
   const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get"}));

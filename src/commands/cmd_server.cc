@@ -237,6 +237,28 @@ std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view comma
   return subs;
 }
 
+// A name COMMAND INFO/DOCS accepts (server.c lookupCommandBySds): a command, or "container|sub" with exactly
+// one
+// '|', case-insensitive. Exactly one of spec / sub is set; both null = unknown. A subcommand resolves only if
+// LarderKV implements it under a registered container.
+struct ResolvedName {
+  const CommandSpec* spec = nullptr;
+  const meta::CommandMeta* sub = nullptr;
+};
+
+ResolvedName ResolveCommandName(const CommandRegistry& registry, std::string_view name) {
+  const size_t bar = name.find('|');
+  if (bar == std::string_view::npos) return {registry.Find(name), nullptr};
+  if (name.find('|', bar + 1) != std::string_view::npos) return {};
+  const CommandSpec* container = registry.Find(name.substr(0, bar));
+  if (container == nullptr) return {};
+  const std::string sub = ToLower(std::string(name.substr(bar + 1)));
+  for (std::string_view impl : meta::ImplementedSubcommands(container->name)) {
+    if (impl == sub) return {nullptr, meta::FindMeta(std::string(container->name) + "|" + sub)};
+  }
+  return {};
+}
+
 // Redis addReplyCommandInfo for a subcommand: the generated first six fields, the tail, no subcommands.
 void WriteSubcommandInfo(resp::ReplyBuilder& r, const meta::CommandMeta& sub) {
   r.ArrayHeader(10);
@@ -287,20 +309,27 @@ void WriteCommandDocs(resp::ReplyBuilder& r, const meta::CommandMeta& m, std::st
 
 // COMMAND DOCS [name ...] (server.c commandDocsCommand): no names = every command; unknown names are skipped.
 void CommandDocs(ExecContext& ctx, const ArgList& argv) {
-  std::vector<const CommandSpec*> specs;
+  std::vector<ResolvedName> found;
   if (argv.size() == 2) {
-    for (const auto& [name, spec] : ctx.server.registry().all()) specs.push_back(&spec);
+    for (const auto& [name, spec] : ctx.server.registry().all()) found.push_back({&spec, nullptr});
   } else {
     for (size_t i = 2; i < argv.size(); ++i) {
-      if (const CommandSpec* spec = ctx.server.registry().Find(argv[i])) specs.push_back(spec);
+      const ResolvedName r = ResolveCommandName(ctx.server.registry(), argv[i]);
+      if (r.spec != nullptr || r.sub != nullptr) found.push_back(r);
     }
   }
-  ctx.reply.MapHeader(specs.size());
-  for (const CommandSpec* spec : specs) {
-    const meta::CommandMeta* m = meta::FindMeta(spec->name);
-    ctx.reply.Bulk(spec->name);
+  ctx.reply.MapHeader(found.size());
+  for (const ResolvedName& r : found) {
+    if (r.sub != nullptr) {  // a subcommand's docs have no "subcommands" key
+      ctx.reply.Bulk(r.sub->name);
+      ctx.reply.MapHeader(r.sub->doc_fields.size() / 2);
+      for (const meta::Node& n : r.sub->doc_fields) meta::WriteNode(ctx.reply, n);
+      continue;
+    }
+    const meta::CommandMeta* m = meta::FindMeta(r.spec->name);
+    ctx.reply.Bulk(r.spec->name);
     if (m != nullptr) {
-      WriteCommandDocs(ctx.reply, *m, spec->name);
+      WriteCommandDocs(ctx.reply, *m, r.spec->name);
     } else {
       ctx.reply.MapHeader(0);
     }
@@ -336,8 +365,14 @@ void CommandCmd(ExecContext& ctx, const ArgList& argv) {
   } else if (sub == "info" && argv.size() >= 3) {
     ctx.reply.ArrayHeader(argv.size() - 2);
     for (size_t i = 2; i < argv.size(); ++i) {
-      const CommandSpec* spec = ctx.server.registry().Find(argv[i]);
-      spec != nullptr ? WriteCommandInfo(ctx.reply, *spec) : ctx.reply.NullArray();
+      const ResolvedName r = ResolveCommandName(ctx.server.registry(), argv[i]);
+      if (r.sub != nullptr) {
+        WriteSubcommandInfo(ctx.reply, *r.sub);
+      } else if (r.spec != nullptr) {
+        WriteCommandInfo(ctx.reply, *r.spec);
+      } else {
+        ctx.reply.NullArray();
+      }
     }
   } else if (sub == "getkeys" && argv.size() >= 3) {
     CommandGetKeys(ctx, argv);
