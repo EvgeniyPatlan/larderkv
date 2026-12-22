@@ -203,6 +203,7 @@ TEST(CommandCmd, CountListInfoDocs) {
             "policy:all_succeeded\r\n"
             "*0\r\n*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "nope"}), "*1\r\n*-1\r\n");
+  EXPECT_EQ(h.Run({"COMMAND", "INFO"}), h.Run({"COMMAND"}));  // no names: every command, as in Redis 7.0+
   EXPECT_EQ(h.Run({"COMMAND"}).rfind("*" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
 }
 

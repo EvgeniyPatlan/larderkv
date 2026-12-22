@@ -354,7 +354,7 @@ void CommandGetKeys(ExecContext& ctx, const ArgList& argv) {
 void CommandCmd(ExecContext& ctx, const ArgList& argv) {
   const auto& all = ctx.server.registry().all();
   const std::string sub = argv.size() > 1 ? ToLower(argv[1]) : "";
-  if (argv.size() == 1) {
+  if (argv.size() == 1 || (sub == "info" && argv.size() == 2)) {  // Redis 7.0+: INFO alone is the full table
     ctx.reply.ArrayHeader(all.size());
     for (const auto& [name, spec] : all) WriteCommandInfo(ctx.reply, spec);
   } else if (sub == "count" && argv.size() == 2) {
