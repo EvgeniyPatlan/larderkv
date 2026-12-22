@@ -209,6 +209,16 @@ TEST(ClusterRouting, HashTagEdgeCasesRouteLikeRedis) {
 // Review Focus #4: the fence lands between queueing and EXEC. Route still passes (the states are not
 // published yet, as in the instant between the barrier and the publish), so EXEC itself must refuse, as a
 // whole.
+TEST(ClusterRouting, ObjectHelpNeedsNoSlot) {  // OBJECT HELP has no key at argv[2]: it is not routed
+  RoutedA h;
+  const std::string help = h.Run({"OBJECT", "HELP"});
+  EXPECT_EQ(help.substr(0, 4), "*12\r");
+  EXPECT_EQ(help.find("CROSSSLOT"), std::string::npos);
+  EXPECT_EQ(h.Run({"SET", "b", "1"}), kOk);
+  EXPECT_EQ(h.Run({"OBJECT", "ENCODING", "b"}), "$3\r\nint\r\n");
+  EXPECT_EQ(h.Run({"OBJECT", "ENCODING", "foo"}), Err(kMovedFooToB));
+}
+
 TEST(ClusterRouting, AFencedSlotFailsAWholeExec) {
   RoutedA h;
   ASSERT_EQ(h.Run({"MULTI"}), kOk);
