@@ -302,7 +302,7 @@ Every command goes down one path. The router checks it, and in cluster mode it a
 ```mermaid
 flowchart TD
     C["Redis clients<br/>redis-cli, redis-py, Jedis, go-redis"] --> N["Network layer (asio)<br/>one session per connection, RESP2/RESP3"]
-    N --> R["Command table and router<br/>168 commands; MOVED / ASK in cluster mode"]
+    N --> R["Command table and router<br/>172 commands; MOVED / ASK in cluster mode"]
     R --> E["Engine: the single write path<br/>key locks, MULTI/EXEC, WATCH, Lua<br/>one atomic batch per commit, slot fences"]
     E --> T["Type encoding<br/>metadata record + one sub-key per field or member"]
     T --> S["TidesDB (LSM-tree)<br/>WAL + memtable, SSTables, block cache, compaction"]
@@ -443,7 +443,7 @@ Replicas are read-only by default (`replica-read-only yes`).
 
 ### Command reference
 
-LarderKV 0.1.0 supports 168 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
+LarderKV 0.1.0 supports 172 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
 
 | Group | Use | Commands |
 |---|---|---|
@@ -455,11 +455,11 @@ LarderKV 0.1.0 supports 168 commands. They behave as in Redis 7.2, so the [Redis
 | Sets | Unique members, set algebra | SADD, SCARD, SDIFF, SDIFFSTORE, SINTER, SINTERCARD, SINTERSTORE, SISMEMBER, SMEMBERS, SMISMEMBER, SMOVE, SPOP, SRANDMEMBER, SREM, SSCAN, SUNION, SUNIONSTORE |
 | Sorted sets | Rankings by score | ZADD, ZCARD, ZCOUNT, ZDIFF, ZDIFFSTORE, ZINCRBY, ZINTER, ZINTERCARD, ZINTERSTORE, ZLEXCOUNT, ZMPOP, ZMSCORE, ZPOPMAX, ZPOPMIN, ZRANDMEMBER, ZRANGE, ZRANGEBYLEX, ZRANGEBYSCORE, ZRANGESTORE, ZRANK, ZREM, ZREMRANGEBYLEX, ZREMRANGEBYRANK, ZREMRANGEBYSCORE, ZREVRANGE, ZREVRANGEBYLEX, ZREVRANGEBYSCORE, ZREVRANK, ZSCAN, ZSCORE, ZUNION, ZUNIONSTORE |
 | Blocking sorted sets | Wait for a member | BZMPOP, BZPOPMAX, BZPOPMIN |
-| Keyspace | Keys of any type | DEL, EXISTS, KEYS, RANDOMKEY, RENAME, RENAMENX, SCAN, TYPE, UNLINK, DBSIZE, SELECT, FLUSHDB, FLUSHALL |
+| Keyspace | Keys of any type | DEL, EXISTS, KEYS, RANDOMKEY, RENAME, RENAMENX, SCAN, TYPE, UNLINK, DBSIZE, SELECT, FLUSHDB, FLUSHALL, TOUCH, OBJECT (ENCODING, FREQ, REFCOUNT, HELP) |
 | Transactions | Atomic groups, optimistic locking | MULTI, EXEC, DISCARD, WATCH, UNWATCH |
 | Scripting | Lua 5.1 on the server | EVAL, EVALSHA, EVAL_RO, EVALSHA_RO, SCRIPT LOAD / EXISTS / FLUSH / KILL |
 | Connection | Sessions and protocol | AUTH, CLIENT (ID, GETNAME, SETNAME, SETINFO, PAUSE, UNPAUSE), ECHO, HELLO, PING, QUIT, RESET |
-| Server | Inspect and manage | COMMAND, CONFIG GET / SET, DEBUG, INFO, SHUTDOWN |
+| Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, TIME |
 | Replication | Master and replicas | REPLICAOF, SLAVEOF, ROLE, WAIT. PSYNC, SYNC and REPLCONF are used between servers. |
 | Cluster | Routing and topology | CLUSTER (INFO, NODES, SLOTS, SHARDS, KEYSLOT, MYID, COUNTKEYSINSLOT, GETKEYSINSLOT, …), CLUSTERX (SETNODEID, SETNODES, SETSLOT, MIGRATE), READONLY, READWRITE, ASKING |
 
