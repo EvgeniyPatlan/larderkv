@@ -206,9 +206,6 @@ TEST(ClusterRouting, HashTagEdgeCasesRouteLikeRedis) {
   EXPECT_EQ(h.Run({"CLUSTER", "KEYSLOT", "{{}}"}), Int(4092));       // the tag is "{"
 }
 
-// Review Focus #4: the fence lands between queueing and EXEC. Route still passes (the states are not
-// published yet, as in the instant between the barrier and the publish), so EXEC itself must refuse, as a
-// whole.
 TEST(ClusterRouting, ObjectHelpNeedsNoSlot) {  // OBJECT HELP has no key at argv[2]: it is not routed
   RoutedA h;
   const std::string help = h.Run({"OBJECT", "HELP"});
@@ -219,6 +216,9 @@ TEST(ClusterRouting, ObjectHelpNeedsNoSlot) {  // OBJECT HELP has no key at argv
   EXPECT_EQ(h.Run({"OBJECT", "ENCODING", "foo"}), Err(kMovedFooToB));
 }
 
+// Review Focus #4: the fence lands between queueing and EXEC. Route still passes (the states are not
+// published yet, as in the instant between the barrier and the publish), so EXEC itself must refuse, as a
+// whole.
 TEST(ClusterRouting, AFencedSlotFailsAWholeExec) {
   RoutedA h;
   ASSERT_EQ(h.Run({"MULTI"}), kOk);

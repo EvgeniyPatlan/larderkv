@@ -237,10 +237,9 @@ std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view comma
   return subs;
 }
 
-// A name COMMAND INFO/DOCS accepts (server.c lookupCommandBySds): a command, or "container|sub" with exactly
-// one
-// '|', case-insensitive. Exactly one of spec / sub is set; both null = unknown. A subcommand resolves only if
-// LarderKV implements it under a registered container.
+// A name COMMAND INFO/DOCS accepts (server.c lookupCommandBySds): a command, or
+// "container|sub" with exactly one '|', case-insensitive. Exactly one of spec / sub is set; both null =
+// unknown. A subcommand resolves only if LarderKV implements it under a registered container.
 struct ResolvedName {
   const CommandSpec* spec = nullptr;
   const meta::CommandMeta* sub = nullptr;
