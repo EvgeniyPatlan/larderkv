@@ -175,6 +175,9 @@ void Time(ExecContext& ctx, const ArgList&) {
   ctx.reply.Bulk(std::to_string(us % 1'000'000));
 }
 
+// Redis lastsaveCommand. LarderKV has no RDB: the nearest event is a memtable flush installing.
+void LastSave(ExecContext& ctx, const ArgList&) { ctx.reply.Integer(ctx.server.LastSaveUnix()); }
+
 void ConfigGet(ExecContext& ctx, const ArgList& argv) {
   std::map<std::string, std::string> found;  // dedupe across patterns, sorted
   for (size_t i = 2; i < argv.size(); ++i) {
@@ -318,6 +321,7 @@ std::string FormatInfo(const ServerStats& stats, const std::vector<std::string>&
 void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"info", -1, kCmdLoading | kCmdStale, 0, 0, 0, &Info});
   r.Register({"config", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &ConfigCmd});
+  r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
   r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
   r.Register({"shutdown", -1,

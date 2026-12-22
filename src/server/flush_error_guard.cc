@@ -17,8 +17,15 @@ void FlushErrorGuard::Poll() {
   std::optional<FlushReading> r = options_.read ? options_.read() : std::nullopt;
   if (!r) return;
   const std::lock_guard lock(mu_);
+  if (r->installs > seen_installs_ && options_.now_unix) last_install_unix_ = options_.now_unix();
+  seen_installs_ = r->installs;
   reading_ = std::move(*r);
   Decide();
+}
+
+int64_t FlushErrorGuard::LastInstallUnix() const {
+  const std::lock_guard lock(mu_);
+  return last_install_unix_;
 }
 
 void FlushErrorGuard::Decide() {

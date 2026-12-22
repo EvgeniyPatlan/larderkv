@@ -166,6 +166,8 @@ class ServerServices {
   virtual KeyCountCache& key_counts() = 0;             // DBSIZE's background count (issue #2)
   // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
   virtual bool WritesStopped() const = 0;
+  // LASTSAVE: unix seconds of the last memtable flush to install, the server's start before the first.
+  virtual int64_t LastSaveUnix() const = 0;
 };
 
 }  // namespace larderkv

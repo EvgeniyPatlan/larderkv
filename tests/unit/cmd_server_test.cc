@@ -418,6 +418,12 @@ TEST(FormatInfo, ClusterSectionPrecedesKeyspace) {  // server.c:6214-6220, 5479
   EXPECT_NE(FormatInfo(s, {"server"}).find("redis_mode:cluster\r\n"), std::string::npos);
 }
 
+TEST(CmdServer, LastSaveRepliesServicesTime) {
+  CommandHarness h;
+  h.services.last_save_unix = 1700000000;
+  EXPECT_EQ(h.Run({"LASTSAVE"}), ":1700000000\r\n");
+}
+
 TEST(CmdServer, TimeIsTwoBulkNumbersNearNow) {
   CommandHarness h;
   const std::string r = h.Run({"TIME"});

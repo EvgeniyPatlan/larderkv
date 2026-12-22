@@ -27,6 +27,46 @@ struct GuardHarness {
   }
 };
 
+// A guard with an injected wall clock, for LASTSAVE.
+struct ClockedGuard {
+  int64_t now = 1000;
+  std::optional<FlushReading> next = FlushReading{};
+  FlushErrorGuard guard{{std::chrono::milliseconds(1000), [this] { return next; }, 500, [this] { return now; }}};
+
+  void Read(uint64_t installs, bool failing = false) {
+    next = FlushReading{failing, failing ? seconds(5) : seconds(0), 0, "", installs};
+    guard.Poll();
+  }
+};
+
+TEST(FlushErrorGuard, LastInstallStartsAtStartTime) {
+  ClockedGuard h;
+  EXPECT_EQ(h.guard.LastInstallUnix(), 500);
+}
+
+TEST(FlushErrorGuard, LastInstallMovesWhenInstallsRise) {
+  ClockedGuard h;
+  h.Read(0);
+  h.now = 1100;
+  h.Read(0);
+  EXPECT_EQ(h.guard.LastInstallUnix(), 500);
+  h.now = 1200;
+  h.Read(3);
+  EXPECT_EQ(h.guard.LastInstallUnix(), 1200);
+  h.now = 1300;
+  h.Read(3);
+  EXPECT_EQ(h.guard.LastInstallUnix(), 1200);
+}
+
+TEST(FlushErrorGuard, LastInstallKeptWhileFlushesFail) {
+  ClockedGuard h;
+  h.now = 1200;
+  h.Read(3);
+  h.now = 1500;
+  h.Read(3, true);
+  EXPECT_EQ(h.guard.LastInstallUnix(), 1200);
+}
+
 TEST(FlushErrorGuard, RefusesOnlyOnceFlushesHaveFailedForTheBound) {
   GuardHarness h;
   h.guard.Configure(true, seconds(60));

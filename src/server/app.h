@@ -66,6 +66,7 @@ class App final : public ServerServices {
   ScanExecutor& scans() override { return *scans_; }
   KeyCountCache& key_counts() override { return *key_counts_; }
   bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
+  int64_t LastSaveUnix() const override { return flush_guard_ ? flush_guard_->LastInstallUnix() : started_unix_; }
 
  private:
   App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage);
@@ -137,6 +138,9 @@ class App final : public ServerServices {
   // Armed in Run(), cancelled first in Stop(); after main_ctx_ so it goes first. No tick without Run().
   asio::steady_timer recount_tick_{main_ctx_};
   std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+  int64_t started_unix_ = std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();  // the same instant, on the wall clock (LASTSAVE)
   bool stopped_ = false;
 };
 

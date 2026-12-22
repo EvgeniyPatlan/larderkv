@@ -98,6 +98,7 @@ struct FlushHealth {
   uint64_t failures = 0;    // failed flushes since the store opened, each retry counted
   // The last failure as "<description> (<TidesDB code>)", kept after flushes install again; empty for none.
   std::string last_error;
+  uint64_t installs = 0;  // flushes installed since the store opened
 };
 
 struct StorageOptions {

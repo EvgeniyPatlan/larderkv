@@ -134,8 +134,10 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   fo.read = [this]() -> std::optional<FlushReading> {
     const auto h = storage_->ReadFlushHealth();
     if (!h.ok()) return std::nullopt;
-    return FlushReading{h->failing, std::chrono::microseconds(h->failing_us), h->failures, h->last_error};
+    return FlushReading{h->failing, std::chrono::microseconds(h->failing_us), h->failures, h->last_error,
+                        h->installs};
   };
+  fo.start_unix = started_unix_;
   flush_guard_ = std::make_unique<FlushErrorGuard>(std::move(fo));
   ConfigureFlushGuard(config_->Snapshot());
   commit_listener_ = std::make_unique<FlushCountListener>(scheduler_.get());
