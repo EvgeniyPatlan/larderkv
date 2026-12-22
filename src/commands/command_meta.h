@@ -33,6 +33,17 @@ struct CommandMeta {
 // Top-level command by lowercase name; nullptr if Redis has none (or it is sentinel-only).
 const CommandMeta* FindRedisMeta(std::string_view name);
 
+// Top-level commands only LarderKV has (CLUSTERX); hand-written in command_meta_larderkv.cc.
+const CommandMeta* FindLarderkvMeta(std::string_view name);
+
+// A top-level command ("get") or subcommand ("config|get") by lowercase name: LarderKV-only commands first
+// (command_meta_larderkv.cc), then Redis'. nullptr if neither has it.
+const CommandMeta* FindMeta(std::string_view name);
+
+// Hand list, per container command ("config", lowercase), of the subcommands LarderKV's dispatcher answers
+// and that Redis 7.2 has a meta for; sorted by name. Empty for any other command.
+std::span<const std::string_view> ImplementedSubcommands(std::string_view command);
+
 // Writes `n` with the kinds Redis uses: maps and sets flatten to arrays in RESP2.
 void WriteNode(resp::ReplyBuilder& r, const Node& n);
 

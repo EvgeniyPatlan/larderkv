@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "commands/command_meta.h"
 #include "commands/info.h"
 #include "support/command_harness.h"
 #include "support/temp_dir.h"
@@ -197,10 +198,72 @@ TEST(CommandCmd, CountListInfoDocs) {
   EXPECT_EQ(h.Run({"COMMAND", "COUNT"}), ":" + std::to_string(h.services.registry().size()) + "\r\n");
   EXPECT_NE(h.Run({"COMMAND", "LIST"}).find("$4\r\nping\r\n"), std::string::npos);
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "ping"}),
-            "*1\r\n*6\r\n$4\r\nping\r\n:-1\r\n*1\r\n+fast\r\n:0\r\n:0\r\n:0\r\n");
+            "*1\r\n*10\r\n$4\r\nping\r\n:-1\r\n*1\r\n+fast\r\n:0\r\n:0\r\n:0\r\n"
+            "*2\r\n+@fast\r\n+@connection\r\n*2\r\n$25\r\nrequest_policy:all_shards\r\n$29\r\nresponse_"
+            "policy:all_succeeded\r\n"
+            "*0\r\n*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "nope"}), "*1\r\n*-1\r\n");
   EXPECT_EQ(h.Run({"COMMAND", "DOCS"}), "*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND"}).rfind("*" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
+}
+
+// End offset of the RESP value starting at `pos` (arrays, sets, maps, bulks, scalars).
+size_t SkipValue(const std::string& r, size_t pos) {
+  const char kind = r[pos];
+  const size_t eol = r.find("\r\n", pos);
+  const long n = (kind == '+' || kind == '-') ? 0 : std::stol(r.substr(pos + 1, eol - pos - 1));
+  size_t end = eol + 2;
+  if (kind == '$') return n < 0 ? end : end + static_cast<size_t>(n) + 2;
+  if (kind == '*' || kind == '~' || kind == '%') {
+    for (long i = 0; i < (kind == '%' ? 2 * n : n); ++i) end = SkipValue(r, end);
+  }
+  return end;
+}
+
+// The elements (raw text) of the aggregate `resp` is.
+std::vector<std::string> TopElements(const std::string& resp) {
+  std::vector<std::string> out;
+  size_t pos = resp.find("\r\n") + 2;
+  while (pos < resp.size()) {
+    const size_t end = SkipValue(resp, pos);
+    out.push_back(resp.substr(pos, end - pos));
+    pos = end;
+  }
+  return out;
+}
+
+TEST(CmdServer, CommandInfoHasTenFields) {
+  CommandHarness h;
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "get"})).at(0));  // past "*1\r\n"
+  ASSERT_EQ(fields.size(), 10u);
+  EXPECT_EQ(fields[6], "*3\r\n+@read\r\n+@string\r\n+@fast\r\n");
+  EXPECT_EQ(fields[0], "$3\r\nget\r\n");
+}
+
+TEST(CmdServer, CommandInfoListsOnlyImplementedSubcommands) {
+  CommandHarness h;
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "config"})).at(0));
+  ASSERT_EQ(fields.size(), 10u);
+  const auto subs = TopElements(fields[9]);
+  const auto want = meta::ImplementedSubcommands("config");
+  ASSERT_FALSE(want.empty());
+  ASSERT_EQ(subs.size(), want.size());
+  for (size_t i = 0; i < subs.size(); ++i) {
+    const std::string name = "config|" + std::string(want[i]);
+    EXPECT_EQ(TopElements(subs[i]).at(0), "$" + std::to_string(name.size()) + "\r\n" + name + "\r\n");
+    EXPECT_EQ(TopElements(subs[i]).size(), 10u);
+  }
+}
+
+TEST(CmdServer, CommandInfoResp3Kinds) {
+  CommandHarness h;
+  h.Resp3();
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "get"})).at(0));
+  ASSERT_EQ(fields.size(), 10u);
+  EXPECT_EQ(fields[2].substr(0, 4), "~2\r\n") << fields[2];  // flags: readonly, fast
+  EXPECT_EQ(fields[6].substr(0, 1), "~");                    // categories
+  EXPECT_EQ(fields[7].substr(0, 1), "~");                    // tips
+  EXPECT_EQ(fields[9].substr(0, 2), "*0");                   // no subcommands
 }
 
 TEST(Shutdown, RequestsShutdownWithoutReply) {

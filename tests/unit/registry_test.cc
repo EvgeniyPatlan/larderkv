@@ -5,6 +5,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "commands/command_meta.h"
 #include "support/command_harness.h"
 #include "support/fake_server_services.h"
 
@@ -182,6 +183,41 @@ TEST(RegistryFlags, CommandInfoShowsLoadingAndStale) {
   EXPECT_NE(info.find("loading"), std::string::npos) << info;
   EXPECT_NE(info.find("stale"), std::string::npos) << info;
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "get"}).find("loading"), std::string::npos);
+}
+
+const char* const kContainers[] = {"config", "client", "command", "script", "cluster", "object", "clusterx"};
+
+TEST(Registry, EveryCommandHasMeta) {
+  test::CommandHarness h;
+  for (const auto& [name, spec] : h.services.registry().all()) {
+    EXPECT_NE(meta::FindMeta(name), nullptr) << name;
+  }
+}
+
+// A subcommand that needs arguments answers the unknown-subcommand text too (as Redis does for a wrong
+// arity), so retry with up to three dummy arguments before calling it undispatched.
+TEST(Registry, ImplementedSubcommandsDispatch) {
+  for (const char* container : kContainers) {
+    for (std::string_view sub : meta::ImplementedSubcommands(container)) {
+      test::CommandHarness h;
+      std::vector<std::string> argv = {container, std::string(sub)};
+      bool dispatched = false;
+      for (int extra = 0; extra <= 3 && !dispatched; ++extra) {
+        if (extra > 0) argv.push_back("1");
+        dispatched = h.Run(argv).find("unknown subcommand") == std::string::npos;
+      }
+      EXPECT_TRUE(dispatched) << container << " " << sub;
+    }
+  }
+}
+
+TEST(Registry, ImplementedSubcommandsHaveMeta) {
+  for (const char* container : kContainers) {
+    for (std::string_view sub : meta::ImplementedSubcommands(container)) {
+      EXPECT_NE(meta::FindMeta(std::string(container) + "|" + std::string(sub)), nullptr)
+          << container << " " << sub;
+    }
+  }
 }
 
 }  // namespace

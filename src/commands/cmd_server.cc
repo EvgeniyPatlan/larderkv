@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "commands/all_commands.h"
+#include "commands/command_meta.h"
 #include "commands/info.h"
 #include "commands/key_extraction.h"
 #include "commands/server_services.h"
@@ -225,8 +226,19 @@ void ConfigCmd(ExecContext& ctx, const ArgList& argv) {
   UnknownSub(ctx, argv[1], "CONFIG");
 }
 
+// Redis addReplyCommandInfo for a subcommand: the generated first six fields, the tail, no subcommands.
+void WriteSubcommandInfo(resp::ReplyBuilder& r, const meta::CommandMeta& sub) {
+  r.ArrayHeader(10);
+  for (const meta::Node& n : sub.info_head) meta::WriteNode(r, n);
+  for (const meta::Node& n : sub.info_tail) meta::WriteNode(r, n);
+  r.ArrayHeader(0);
+}
+
+// COMMAND INFO's ten fields (server.c addReplyCommandInfo): the six from the registry, then categories,
+// tips and key specs from the metadata table, then the entries of the subcommands LarderKV implements.
 void WriteCommandInfo(resp::ReplyBuilder& r, const CommandSpec& spec) {
-  r.ArrayHeader(6);
+  const meta::CommandMeta* m = meta::FindMeta(spec.name);
+  r.ArrayHeader(10);
   r.Bulk(spec.name);
   r.Integer(spec.arity);
   auto flags = FlagNames(spec.flags);
@@ -236,6 +248,19 @@ void WriteCommandInfo(resp::ReplyBuilder& r, const CommandSpec& spec) {
   r.Integer(spec.first_key);
   r.Integer(spec.last_key);
   r.Integer(spec.key_step);
+  if (m != nullptr && m->info_tail.size() == 3) {
+    for (const meta::Node& n : m->info_tail) meta::WriteNode(r, n);
+  } else {  // a command without a meta (the registry test forbids it): empty categories, tips, key specs
+    for (int i = 0; i < 3; ++i) r.SetHeader(0);
+  }
+  std::vector<const meta::CommandMeta*> subs;
+  for (std::string_view sub : meta::ImplementedSubcommands(spec.name)) {
+    if (const meta::CommandMeta* s = meta::FindMeta(std::string(spec.name) + "|" + std::string(sub))) {
+      subs.push_back(s);
+    }
+  }
+  r.ArrayHeader(subs.size());
+  for (const meta::CommandMeta* s : subs) WriteSubcommandInfo(r, *s);
 }
 
 // COMMAND GETKEYS command [args ...] (server.c:4988-5025).
