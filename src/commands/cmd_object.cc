@@ -24,7 +24,7 @@ constexpr std::string_view kErrFreqWithoutLfu =
     "switching between policies at runtime LRU and LFU data will take some time to adjust.";
 
 // object.c objectCommand's help, IDLETIME left out (no access clock is kept).
-constexpr std::array<std::string_view, 12> kHelp = {
+constexpr std::array<std::string_view, 12> kHelpLines = {
     "OBJECT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
     "ENCODING <key>",
     "    Return the kind of internal representation used in order to store the value",
@@ -51,6 +51,16 @@ constexpr std::array<SubSpec, 4> kSubs = {{{"encoding", Sub::kEncoding, 3},
                                            {"refcount", Sub::kRefcount, 3},
                                            {"help", Sub::kHelp, 2}}};
 
+// Redis OBJ_SHARED_INTEGERS and OBJ_SHARED_REFCOUNT (server.h): the integers 0..9999 are shared objects.
+constexpr int64_t kSharedIntegers = 10000;
+constexpr int64_t kSharedRefcount = 2147483647;
+
+// What OBJECT reports about a live key.
+struct KeyInfo {
+  std::string encoding;
+  int64_t refcount = 1;
+};
+
 // The encoding Redis would use for a live key of this type; empty for a type with none.
 std::string_view CollectionEncoding(std::string_view type) {
   if (type == "list") return "quicklist";
@@ -59,21 +69,31 @@ std::string_view CollectionEncoding(std::string_view type) {
   return {};
 }
 
-// Looks `key` up: nullopt when it is absent (or expired), else its encoding.
-Result<std::optional<std::string>> KeyEncoding(ExecContext& ctx, std::string_view key) {
-  std::optional<std::string> out;
+KeyInfo StringInfo(std::string_view value) {
+  KeyInfo info{std::string(StringEncoding(value)), 1};
+  int64_t n = 0;
+  // The default config has no maxmemory policy, so tryObjectEncoding shares every int-encoded 0..9999.
+  if (info.encoding == "int" && ParseInt64(value, &n) && n >= 0 && n < kSharedIntegers) {
+    info.refcount = kSharedRefcount;
+  }
+  return info;
+}
+
+// Looks `key` up: nullopt when it is absent (or expired), else its encoding and refcount.
+Result<std::optional<KeyInfo>> LookupKey(ExecContext& ctx, std::string_view key) {
+  std::optional<KeyInfo> out;
   const Status st = ctx.server.engine().Read([&](ReadView& v, int64_t now_ms) -> Status {
     out.reset();
     auto type = TypeOf(v, ctx.session.db, key, now_ms);
     if (!type.ok()) return type.status();
     if (*type == "none") return Status::Ok();
     if (*type != "string") {
-      out = std::string(CollectionEncoding(*type));
+      out = KeyInfo{std::string(CollectionEncoding(*type)), 1};
       return Status::Ok();
     }
     auto value = StringGet(v, ctx.session.db, key, now_ms);
     if (!value.ok()) return value.status();
-    if (value->has_value()) out = std::string(StringEncoding(**value));
+    if (value->has_value()) out = StringInfo(**value);
     return Status::Ok();
   });
   if (!st.ok()) return st;
@@ -89,20 +109,20 @@ void Object(ExecContext& ctx, const ArgList& argv) {
   if (spec == nullptr) return ctx.reply.Error(UnknownSubcommandError(argv[1], "OBJECT"));
   if (argv.size() != spec->argc) return ctx.reply.Error(ArityError("object|" + name));
   if (spec->sub == Sub::kHelp) {
-    ctx.reply.ArrayHeader(kHelp.size());
-    for (std::string_view line : kHelp) ctx.reply.SimpleString(line);
+    ctx.reply.ArrayHeader(kHelpLines.size());
+    for (std::string_view line : kHelpLines) ctx.reply.SimpleString(line);
     return;
   }
-  auto encoding = KeyEncoding(ctx, argv[2]);
-  if (!encoding.ok()) return ReplyError(ctx, encoding.status());
-  if (!encoding->has_value()) return ctx.reply.Null();
+  auto info = LookupKey(ctx, argv[2]);
+  if (!info.ok()) return ReplyError(ctx, info.status());
+  if (!info->has_value()) return ctx.reply.Null();
   switch (spec->sub) {
     case Sub::kEncoding:
-      return ctx.reply.Bulk(**encoding);
+      return ctx.reply.Bulk((*info)->encoding);
     case Sub::kFreq:
       return ctx.reply.Error(std::string(kErrFreqWithoutLfu));
-    default:  // values are never shared
-      return ctx.reply.Integer(1);
+    default:
+      return ctx.reply.Integer((*info)->refcount);
   }
 }
 

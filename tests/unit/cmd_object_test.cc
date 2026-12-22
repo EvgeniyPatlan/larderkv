@@ -77,6 +77,19 @@ TEST_F(ObjectCmds, RefcountIsOne) {
   EXPECT_EQ(h.Run({"OBJECT", "REFCOUNT", "l"}), Int(1));
 }
 
+// Redis shares the integer objects 0..9999 (OBJ_SHARED_INTEGERS), whose refcount is OBJ_SHARED_REFCOUNT.
+TEST_F(ObjectCmds, RefcountOfSharedIntegers) {
+  constexpr int64_t kShared = 2147483647;
+  const std::pair<const char*, int64_t> cases[] = {{"0", kShared}, {"42", kShared}, {"9999", kShared},
+                                                   {"10000", 1},   {"-1", 1},       {"abc", 1}};
+  for (const auto& [value, want] : cases) {
+    h.Run({"SET", "k", value});
+    EXPECT_EQ(h.Run({"OBJECT", "REFCOUNT", "k"}), Int(want)) << value;
+  }
+  h.Run({"RPUSH", "l", "42"});
+  EXPECT_EQ(h.Run({"OBJECT", "REFCOUNT", "l"}), Int(1));
+}
+
 TEST_F(ObjectCmds, HelpOmitsIdletime) {
   const std::string help = h.Run({"OBJECT", "HELP"});
   EXPECT_EQ(help.substr(0, 4), "*12\r");
