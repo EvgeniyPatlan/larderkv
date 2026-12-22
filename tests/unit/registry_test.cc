@@ -120,14 +120,15 @@ TEST(RegistryFlags, LoadingAndStaleMatchRedis72) {
   // clusterx, cluster: allowed while loading/stale so a full-syncing replica still answers the controller
   // (M7a D12). readonly, readwrite: Redis 7.2 "fast loading stale" (M7a D13).
   const std::set<std::string> loading = {
-      "auth",      "client", "cluster", "command", "config",   "debug",   "discard",  "clusterx",  "echo",
-      "exec",      "hello",  "info",    "multi",   "psync",    "quit",    "readonly", "readwrite", "replconf",
-      "replicaof", "reset",  "role",    "select",  "shutdown", "slaveof", "sync",     "time",      "unwatch",   "watch", "lastsave"};
+      "auth",      "client",   "cluster",   "command", "config",  "debug",  "discard",  "clusterx",
+      "echo",      "exec",     "hello",     "info",    "multi",   "psync",  "quit",     "readonly",
+      "readwrite", "replconf", "replicaof", "reset",   "role",    "select", "shutdown", "slaveof",
+      "sync",      "time",     "unwatch",   "watch",   "lastsave"};
   const std::set<std::string> stale = {
-      "auth",   "client",   "cluster",  "clusterx",  "command",    "config",    "debug", "discard",
-      "echo",   "eval",     "eval_ro",  "evalsha",   "evalsha_ro", "exec",      "hello", "info",
-      "multi",  "quit",     "readonly", "readwrite", "replconf",   "replicaof", "reset", "role",
-      "select", "shutdown", "slaveof",  "time",      "unwatch",   "watch", "lastsave"};
+      "auth",   "client",   "cluster",  "clusterx",  "command",    "config",    "debug",   "discard",
+      "echo",   "eval",     "eval_ro",  "evalsha",   "evalsha_ro", "exec",      "hello",   "info",
+      "multi",  "quit",     "readonly", "readwrite", "replconf",   "replicaof", "reset",   "role",
+      "select", "shutdown", "slaveof",  "time",      "unwatch",    "watch",     "lastsave"};
   for (const auto& [name, spec] : r.all()) {
     EXPECT_EQ((spec.flags & kCmdLoading) != 0, loading.contains(name)) << name;
     EXPECT_EQ((spec.flags & kCmdStale) != 0, stale.contains(name)) << name;

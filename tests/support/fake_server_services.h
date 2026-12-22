@@ -174,7 +174,7 @@ class FakeServerServices final : public ServerServices {
   CommandRegistry registry_;
   Config config_;
   ServerStats stats_;
-  int64_t last_save_unix = 0;  // what LastSaveUnix() says (LASTSAVE)
+  int64_t last_save_unix = 0;   // what LastSaveUnix() says (LASTSAVE)
   bool writes_stopped = false;  // what WritesStopped() says (stop-writes-on-flush-error)
   int reset_calls_ = 0;
   bool shutdown_requested_ = false;

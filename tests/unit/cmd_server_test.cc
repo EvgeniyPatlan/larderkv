@@ -424,6 +424,16 @@ TEST(CmdServer, LastSaveRepliesServicesTime) {
   EXPECT_EQ(h.Run({"LASTSAVE"}), ":1700000000\r\n");
 }
 
+TEST(CmdServer, InfoPersistenceReportsRdbLastSaveTimeAfterAsyncLoading) {
+  ServerStats s;
+  s.last_save_unix = 1700000000;
+  EXPECT_EQ(FormatInfo(s, {"persistence"})
+                .rfind("# Persistence\r\nloading:0\r\nasync_loading:0\r\n"
+                       "rdb_last_save_time:1700000000\r\n",
+                       0),
+            0u);
+}
+
 TEST(CmdServer, TimeIsTwoBulkNumbersNearNow) {
   CommandHarness h;
   const std::string r = h.Run({"TIME"});

@@ -32,11 +32,12 @@ std::string Section(const std::string& title, const Fields& fields) {
   return out;
 }
 
-// loading, async_loading, the LarderKV fields, then (only while loading) the progress fields
-// (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
+// loading, async_loading, rdb_last_save_time, the LarderKV fields, then (only while loading) the progress
+// fields (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
 Fields PersistenceFields(const ServerStats& s) {
   Fields f = {{"loading", s.loading ? "1" : "0"},
               {"async_loading", "0"},
+              {"rdb_last_save_time", std::to_string(s.last_save_unix)},
               {"storage_engine", "tidesdb"},
               {"dir", s.data_dir},
               {"sync_mode", s.sync_mode},

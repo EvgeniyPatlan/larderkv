@@ -17,6 +17,7 @@ void FlushErrorGuard::Poll() {
   std::optional<FlushReading> r = options_.read ? options_.read() : std::nullopt;
   if (!r) return;
   const std::lock_guard lock(mu_);
+  // Flushes installed before the first Poll move LASTSAVE to that Poll's time.
   if (r->installs > seen_installs_ && options_.now_unix) last_install_unix_ = options_.now_unix();
   seen_installs_ = r->installs;
   reading_ = std::move(*r);

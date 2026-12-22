@@ -139,6 +139,7 @@ struct ServerStats {
   uint64_t flush_failures = 0;
   std::string flush_last_error;  // empty = none since the store opened
   bool flush_writes_stopped = false;
+  int64_t last_save_unix = 0;  // rdb_last_save_time: the last installed flush, as LASTSAVE
 };
 
 // What command handlers may ask of the server. Implemented by App (Task 19) and

@@ -510,6 +510,7 @@ ServerStats App::Stats() const {
   s.flush_failures = flushes.reading.failures;
   s.flush_last_error = flushes.reading.last_error;
   s.flush_writes_stopped = flushes.refusing;
+  s.last_save_unix = LastSaveUnix();
   s.blocked_clients = blocking_.blocked_clients() + pause_.parked();  // Redis counts postponed clients
   s.blocking_keys = blocking_.blocking_keys();
   s.scan_jobs_running = scans_ ? scans_->running() : 0;

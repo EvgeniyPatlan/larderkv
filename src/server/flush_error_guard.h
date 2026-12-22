@@ -31,11 +31,11 @@ class FlushErrorGuard {
   struct Options {
     std::chrono::milliseconds tick{1000};
     std::function<std::optional<FlushReading>()> read;  // nullopt: unreadable, the last reading stands
-    int64_t start_unix = 0;                             // the server's start, LASTSAVE before any flush installs
-    std::function<int64_t()> now_unix = [] {            // wall clock in unix seconds; tests inject theirs
-      return static_cast<int64_t>(
-          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-              .count());
+    int64_t start_unix = 0;                   // the server's start, LASTSAVE before any flush installs
+    std::function<int64_t()> now_unix = [] {  // wall clock in unix seconds; tests inject theirs
+      return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                      std::chrono::system_clock::now().time_since_epoch())
+                                      .count());
     };
   };
   struct State {

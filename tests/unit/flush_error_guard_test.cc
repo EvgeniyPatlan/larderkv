@@ -31,7 +31,8 @@ struct GuardHarness {
 struct ClockedGuard {
   int64_t now = 1000;
   std::optional<FlushReading> next = FlushReading{};
-  FlushErrorGuard guard{{std::chrono::milliseconds(1000), [this] { return next; }, 500, [this] { return now; }}};
+  FlushErrorGuard guard{
+      {std::chrono::milliseconds(1000), [this] { return next; }, 500, [this] { return now; }}};
 
   void Read(uint64_t installs, bool failing = false) {
     next = FlushReading{failing, failing ? seconds(5) : seconds(0), 0, "", installs};
