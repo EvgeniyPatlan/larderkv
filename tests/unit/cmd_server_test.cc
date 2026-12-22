@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 
@@ -414,6 +416,26 @@ TEST(FormatInfo, ClusterSectionPrecedesKeyspace) {  // server.c:6214-6220, 5479
   s.cluster_enabled = true;
   EXPECT_EQ(FormatInfo(s, {"cluster"}), "# Cluster\r\ncluster_enabled:1\r\n");
   EXPECT_NE(FormatInfo(s, {"server"}).find("redis_mode:cluster\r\n"), std::string::npos);
+}
+
+TEST(CmdServer, TimeIsTwoBulkNumbersNearNow) {
+  CommandHarness h;
+  const std::string r = h.Run({"TIME"});
+  ASSERT_EQ(r.rfind("*2\r\n$", 0), 0u) << r;
+  size_t pos = 4;
+  auto next_bulk = [&]() {
+    const size_t len_end = r.find("\r\n", pos);
+    const size_t len = std::stoul(r.substr(pos + 1, len_end - pos - 1));
+    const std::string v = r.substr(len_end + 2, len);
+    pos = len_end + 2 + len + 2;
+    return v;
+  };
+  const long secs = std::stol(next_bulk());
+  const long usecs = std::stol(next_bulk());
+  EXPECT_LE(std::labs(secs - static_cast<long>(std::time(nullptr))), 2);
+  EXPECT_GE(usecs, 0);
+  EXPECT_LT(usecs, 1'000'000);
+  EXPECT_EQ(pos, r.size());
 }
 
 }  // namespace

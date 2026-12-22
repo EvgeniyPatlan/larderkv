@@ -105,6 +105,20 @@ TEST(Config, ScanKeyDelayUsIsAHiddenStartupKnob) {
     EXPECT_FALSE(c.Set("scan-key-delay-us", bad, false).ok()) << bad;
 }
 
+TEST(Config, DatabasesIsFixedAt16) {
+  Config c;
+  EXPECT_EQ(c.Get("databases"), (Config::Pairs{{"databases", "16"}}));
+  EXPECT_FALSE(c.Set("databases", "32", /*at_runtime=*/true).ok());
+  EXPECT_FALSE(c.Set("databases", "16", true).ok());  // immutable at runtime
+  EXPECT_FALSE(c.Set("databases", "32", false).ok());
+  EXPECT_TRUE(c.Set("databases", "16", false).ok());
+  test::TempDir dir;
+  EXPECT_TRUE(c.LoadFile(WriteFile(dir, "databases 16\n")).ok());
+  const Status st = c.LoadFile(WriteFile(dir, "databases 8\n"));
+  ASSERT_FALSE(st.ok());
+  EXPECT_NE(st.message().find("databases is fixed at 16"), std::string::npos) << st.message();
+}
+
 TEST(Config, DbSizeMaxAgeMs) {  // issue #2: runtime
   EXPECT_EQ(Config().Snapshot().dbsize_max_age_ms, 60000);
   Config c;
@@ -264,8 +278,8 @@ TEST(Config, GetUsesCaseInsensitiveGlob) {
   EXPECT_EQ(c.Get("port"), (std::vector<std::pair<std::string, std::string>>{{"port", "6666"}}));
   EXPECT_EQ(c.Get("PORT").size(), 1u);
   EXPECT_EQ(c.Get("max*"), (std::vector<std::pair<std::string, std::string>>{{"maxclients", "10000"}}));
-  EXPECT_EQ(c.Get("*").size(), 58u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms,
-                                      // dbsize-exact-under-ms, dbsize-auto-recount-pct (issue #2)
+  EXPECT_EQ(c.Get("*").size(), 59u);  // + scan-threads, scan-queue-max, dbsize-max-age-ms,
+                                      // dbsize-exact-under-ms, dbsize-auto-recount-pct (issue #2), databases
 }
 
 TEST(Config, StopWritesOnFlushErrorIsOnAndSettableAtRuntime) {

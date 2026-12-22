@@ -42,6 +42,14 @@ TEST_F(KeyspaceCmds, DelDropsCollectionData) {
   EXPECT_TRUE(h.Cf(ColumnFamily::kSubkey).empty());
 }
 
+TEST_F(KeyspaceCmds, TouchCountsExistingKeysWithDuplicates) {
+  EXPECT_EQ(h.Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(h.Run({"SET", "b", "2"}), kOk);
+  EXPECT_EQ(h.Run({"TOUCH", "a", "b", "nope", "a"}), Int(3));
+  EXPECT_EQ(h.Run({"TOUCH", "nope"}), Int(0));
+  EXPECT_EQ(h.Run({"TOUCH"}), Err("ERR wrong number of arguments for 'touch' command"));
+}
+
 TEST_F(KeyspaceCmds, ExistsCountsDuplicates) {
   EXPECT_EQ(h.Run({"SET", "a", "1"}), kOk);
   EXPECT_EQ(h.Run({"EXISTS", "a", "a", "b"}), Int(2));

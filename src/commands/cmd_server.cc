@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 #include <string>
@@ -164,6 +165,16 @@ void Info(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), sections));
 }
 
+// Redis timeCommand: [unix seconds, microseconds], both bulk strings.
+void Time(ExecContext& ctx, const ArgList&) {
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+  ctx.reply.ArrayHeader(2);
+  ctx.reply.Bulk(std::to_string(us / 1'000'000));
+  ctx.reply.Bulk(std::to_string(us % 1'000'000));
+}
+
 void ConfigGet(ExecContext& ctx, const ArgList& argv) {
   std::map<std::string, std::string> found;  // dedupe across patterns, sorted
   for (size_t i = 2; i < argv.size(); ++i) {
@@ -307,6 +318,7 @@ std::string FormatInfo(const ServerStats& stats, const std::vector<std::string>&
 void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"info", -1, kCmdLoading | kCmdStale, 0, 0, 0, &Info});
   r.Register({"config", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &ConfigCmd});
+  r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
