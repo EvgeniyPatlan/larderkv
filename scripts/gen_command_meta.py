@@ -296,14 +296,14 @@ def arg_list(pool, args, name):
     """addReplyCommandArgList."""
     nodes = []
     for a in args:
-        arg_name = a["name"].lower()
+        arg_name = raw_string(a["name"].lower())
         typ = a["type"]
         if typ not in ARG_TYPES:
             die("%s: unknown arg type %s" % (name, typ))
         nested = typ in ("oneof", "block")
         pairs = [("name", pool.bulk(arg_name)), ("type", pool.bulk(typ))]
         if not nested:
-            display = a["display"].lower() if "display" in a else arg_name
+            display = raw_string(a["display"].lower()) if "display" in a else arg_name
             pairs.append(("display_text", pool.bulk(display)))
         if "key_spec_index" in a and a["key_spec_index"] != -1:
             pairs.append(("key_spec_index", pool.integer(a["key_spec_index"])))
@@ -473,7 +473,8 @@ def main():
     args = parser.parse_args()
     code = generate(args.redis_src)
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    formatted = subprocess.run([args.clang_format, "--style=file", "--assume-filename=" + os.path.abspath(args.out)],
+    style = "--style=file:" + os.path.join(repo, ".clang-format")  # the repo's style wherever --out points
+    formatted = subprocess.run([args.clang_format, style, "--assume-filename=command_meta_gen.cc"],
                                input=code, capture_output=True, text=True, check=True, cwd=repo).stdout
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(formatted)
