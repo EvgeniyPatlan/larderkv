@@ -203,7 +203,6 @@ TEST(CommandCmd, CountListInfoDocs) {
             "policy:all_succeeded\r\n"
             "*0\r\n*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "nope"}), "*1\r\n*-1\r\n");
-  EXPECT_EQ(h.Run({"COMMAND", "DOCS"}), "*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND"}).rfind("*" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
 }
 
@@ -253,6 +252,64 @@ TEST(CmdServer, CommandInfoListsOnlyImplementedSubcommands) {
     EXPECT_EQ(TopElements(subs[i]).at(0), "$" + std::to_string(name.size()) + "\r\n" + name + "\r\n");
     EXPECT_EQ(TopElements(subs[i]).size(), 10u);
   }
+}
+
+// Keys of the map `resp` (a RESP3 map or RESP2 flat array), raw text.
+std::vector<std::string> MapKeys(const std::string& resp) {
+  const auto e = TopElements(resp);
+  std::vector<std::string> keys;
+  for (size_t i = 0; i < e.size(); i += 2) keys.push_back(e[i]);
+  return keys;
+}
+
+std::string Bulk(const std::string& s) { return "$" + std::to_string(s.size()) + "\r\n" + s + "\r\n"; }
+
+TEST(CmdServer, CommandDocsForGet) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get"}));
+  ASSERT_EQ(top.size(), 2u);
+  EXPECT_EQ(top[0], Bulk("get"));
+  const auto keys = MapKeys(top[1]);
+  EXPECT_EQ(keys, (std::vector<std::string>{Bulk("summary"), Bulk("since"), Bulk("group"), Bulk("complexity"),
+                                            Bulk("arguments")}));
+}
+
+TEST(CmdServer, CommandDocsAllCommands) {
+  CommandHarness h;
+  h.Resp3();
+  const std::string r = h.Run({"COMMAND", "DOCS"});
+  EXPECT_EQ(r.rfind("%" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
+  EXPECT_EQ(MapKeys(r).size(), h.services.registry().size());
+}
+
+TEST(CmdServer, CommandDocsSkipsUnknown) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get", "nope"}));
+  EXPECT_EQ(top.size(), 2u);
+  EXPECT_EQ(h.Run({"COMMAND", "DOCS", "nope"}), "*0\r\n");
+}
+
+TEST(CmdServer, CommandDocsConfigSubcommands) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "config"}));
+  ASSERT_EQ(top.size(), 2u);
+  const auto doc = TopElements(top[1]);
+  ASSERT_GE(doc.size(), 2u);
+  EXPECT_EQ(doc[doc.size() - 2], Bulk("subcommands"));  // last key
+  std::vector<std::string> want;
+  for (std::string_view s : meta::ImplementedSubcommands("config"))
+    want.push_back(Bulk("config|" + std::string(s)));
+  ASSERT_FALSE(want.empty());
+  EXPECT_EQ(MapKeys(doc.back()), want);
+}
+
+TEST(CmdServer, CommandDocsResp3IsMapOfMaps) {
+  CommandHarness h;
+  h.Resp3();
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get"}));
+  ASSERT_EQ(top.size(), 2u);
+  EXPECT_EQ(top[1].substr(0, 1), "%");
+  EXPECT_EQ(h.Run({"COMMAND", "DOCS", "get"}).substr(0, 4), "%1\r\n");
 }
 
 TEST(CmdServer, CommandInfoResp3Kinds) {

@@ -226,6 +226,17 @@ void ConfigCmd(ExecContext& ctx, const ArgList& argv) {
   UnknownSub(ctx, argv[1], "CONFIG");
 }
 
+// The metas of the subcommands of `command` that LarderKV answers (sorted by name).
+std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view command) {
+  std::vector<const meta::CommandMeta*> subs;
+  for (std::string_view sub : meta::ImplementedSubcommands(command)) {
+    if (const meta::CommandMeta* s = meta::FindMeta(std::string(command) + "|" + std::string(sub))) {
+      subs.push_back(s);
+    }
+  }
+  return subs;
+}
+
 // Redis addReplyCommandInfo for a subcommand: the generated first six fields, the tail, no subcommands.
 void WriteSubcommandInfo(resp::ReplyBuilder& r, const meta::CommandMeta& sub) {
   r.ArrayHeader(10);
@@ -253,14 +264,47 @@ void WriteCommandInfo(resp::ReplyBuilder& r, const CommandSpec& spec) {
   } else {  // a command without a meta (the registry test forbids it): empty categories, tips, key specs
     for (int i = 0; i < 3; ++i) r.SetHeader(0);
   }
-  std::vector<const meta::CommandMeta*> subs;
-  for (std::string_view sub : meta::ImplementedSubcommands(spec.name)) {
-    if (const meta::CommandMeta* s = meta::FindMeta(std::string(spec.name) + "|" + std::string(sub))) {
-      subs.push_back(s);
-    }
-  }
+  const auto subs = ImplementedSubMetas(spec.name);
   r.ArrayHeader(subs.size());
   for (const meta::CommandMeta* s : subs) WriteSubcommandInfo(r, *s);
+}
+
+// Redis addReplyCommandDocs: the doc fields, then "subcommands" (a map of full name -> docs) last. Redis
+// emits the key whenever the command has a subcommand dict; here it is omitted when none are implemented.
+void WriteCommandDocs(resp::ReplyBuilder& r, const meta::CommandMeta& m, std::string_view name) {
+  const auto subs = ImplementedSubMetas(name);
+  r.MapHeader(m.doc_fields.size() / 2 + (subs.empty() ? 0 : 1));
+  for (const meta::Node& n : m.doc_fields) meta::WriteNode(r, n);
+  if (subs.empty()) return;
+  r.Bulk("subcommands");
+  r.MapHeader(subs.size());
+  for (const meta::CommandMeta* s : subs) {
+    r.Bulk(s->name);
+    r.MapHeader(s->doc_fields.size() / 2);
+    for (const meta::Node& n : s->doc_fields) meta::WriteNode(r, n);
+  }
+}
+
+// COMMAND DOCS [name ...] (server.c commandDocsCommand): no names = every command; unknown names are skipped.
+void CommandDocs(ExecContext& ctx, const ArgList& argv) {
+  std::vector<const CommandSpec*> specs;
+  if (argv.size() == 2) {
+    for (const auto& [name, spec] : ctx.server.registry().all()) specs.push_back(&spec);
+  } else {
+    for (size_t i = 2; i < argv.size(); ++i) {
+      if (const CommandSpec* spec = ctx.server.registry().Find(argv[i])) specs.push_back(spec);
+    }
+  }
+  ctx.reply.MapHeader(specs.size());
+  for (const CommandSpec* spec : specs) {
+    const meta::CommandMeta* m = meta::FindMeta(spec->name);
+    ctx.reply.Bulk(spec->name);
+    if (m != nullptr) {
+      WriteCommandDocs(ctx.reply, *m, spec->name);
+    } else {
+      ctx.reply.MapHeader(0);
+    }
+  }
 }
 
 // COMMAND GETKEYS command [args ...] (server.c:4988-5025).
@@ -298,7 +342,7 @@ void CommandCmd(ExecContext& ctx, const ArgList& argv) {
   } else if (sub == "getkeys" && argv.size() >= 3) {
     CommandGetKeys(ctx, argv);
   } else if (sub == "docs") {
-    ctx.reply.MapHeader(0);  // docs not provided; redis-cli tolerates an empty map
+    CommandDocs(ctx, argv);
   } else {
     UnknownSub(ctx, argv[1], "COMMAND");
   }
