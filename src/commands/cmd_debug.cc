@@ -77,31 +77,38 @@ void DebugDigestValue(ExecContext& ctx, const ArgList& argv) {
 
 // M7a D23: LarderKV only. DEBUG DIGEST stays byte-identical to Redis (R6).
 void DebugDigestIndex(ExecContext& ctx) {
-  IndexDigest d;
-  const Engine::LoadingReadScope during_load;  // CF6: DEBUG works while a full sync loads
-  const Status st = ctx.server.engine().Snapshot(
-      [&d](ReadView& v, int64_t) { return MoveInto(ComputeIndexDigest(v), &d); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.ArrayHeader(4);
-  ctx.reply.SimpleString(DigestHex(d.digest));
-  ctx.reply.Integer(static_cast<int64_t>(d.entries));
-  ctx.reply.Integer(static_cast<int64_t>(d.missing));
-  ctx.reply.Integer(static_cast<int64_t>(d.orphans));
+  RunOffloaded(
+      ctx,
+      [](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        IndexDigest d;
+        if (Status st = MoveInto(ComputeIndexDigest(v, &cancel), &d); !st.ok()) return st;
+        reply.ArrayHeader(4);
+        reply.SimpleString(DigestHex(d.digest));
+        reply.Integer(static_cast<int64_t>(d.entries));
+        reply.Integer(static_cast<int64_t>(d.missing));
+        reply.Integer(static_cast<int64_t>(d.orphans));
+        return Status::Ok();
+      },
+      /*allow_while_loading=*/true);  // CF6: DEBUG works while a full sync loads
 }
 
 // B1: LarderKV only. Every meta record that is a collection or has a TTL, and how many of them the
 // special-key filter lacks (any is a bug: a blind SET could then overwrite a live collection or TTL).
 void DebugSpecialKeys(ExecContext& ctx) {
-  SpecialKeyCheck c;
-  const SpecialKeyFilter& filter = ctx.server.special_keys();
-  const Engine::LoadingReadScope during_load;  // CF6: DEBUG works while a full sync loads
-  const Status st = ctx.server.engine().Snapshot(
-      [&](ReadView& v, int64_t) { return MoveInto(CheckSpecialKeys(v, filter), &c); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.ArrayHeader(3);
-  ctx.reply.SimpleString(filter.state_name());
-  ctx.reply.Integer(static_cast<int64_t>(c.specials));
-  ctx.reply.Integer(static_cast<int64_t>(c.missing));
+  // The filter is owned by App, which stops the scan pool before tearing down: a pointer is safe to capture.
+  const SpecialKeyFilter* filter = &ctx.server.special_keys();
+  RunOffloaded(
+      ctx,
+      [filter](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        SpecialKeyCheck c;
+        if (Status st = MoveInto(CheckSpecialKeys(v, *filter, &cancel), &c); !st.ok()) return st;
+        reply.ArrayHeader(3);
+        reply.SimpleString(filter->state_name());
+        reply.Integer(static_cast<int64_t>(c.specials));
+        reply.Integer(static_cast<int64_t>(c.missing));
+        return Status::Ok();
+      },
+      /*allow_while_loading=*/true);  // CF6
 }
 
 // M7b D23: LarderKV only. One slot range of db 0; TTL mixes each key's exact deadline.
@@ -112,13 +119,19 @@ void DebugDigestSlots(ExecContext& ctx, const ArgList& argv) {
   std::vector<cluster::SlotRange> ranges;
   if (Status st = MoveInto(cluster::ParseSlotRanges(argv[2]), &ranges); !st.ok()) return ReplyError(ctx, st);
   if (ranges.size() != 1) return ctx.reply.Error(kErrSyntax);
-  Digest20 d{};
-  const Engine::LoadingReadScope during_load;  // CF6
-  const Status st = ctx.server.engine().Snapshot([&](ReadView& v, int64_t) {
-    return MoveInto(SlotRangeDigest(v, ranges[0].start, ranges[0].end, argv.size() == 4), &d);
-  });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.SimpleString(DigestHex(d));
+  const uint16_t first = ranges[0].start;
+  const uint16_t last = ranges[0].end;
+  const bool with_ttl = argv.size() == 4;
+  RunOffloaded(
+      ctx,
+      [first, last, with_ttl](ReadView& v, int64_t, const std::atomic<bool>& cancel,
+                              resp::ReplyBuilder& reply) {
+        Digest20 d{};
+        if (Status st = MoveInto(SlotRangeDigest(v, first, last, with_ttl, &cancel), &d); !st.ok()) return st;
+        reply.SimpleString(DigestHex(d));
+        return Status::Ok();
+      },
+      /*allow_while_loading=*/true);  // CF6
 }
 
 // Issue #2, test only (debug-park-command, startup only; ruling R3): parks the call, and a detached thread

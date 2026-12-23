@@ -4,6 +4,7 @@
 #include <future>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "cluster/cluster_errors.h"
 #include "cluster/slot_states.h"
@@ -105,6 +106,50 @@ TEST(ClusterCmd, CountAndGetKeysInSlotReadThisNodesDbZero) {
   EXPECT_EQ(h.Run({"CLUSTER", "GETKEYSINSLOT", "3300", "1"}), Arr({Bulk("b")}));
   EXPECT_EQ(h.Run({"CLUSTER", "GETKEYSINSLOT", "3300", "10"}), Arr({Bulk("b"), Bulk("{b}x")}));
   EXPECT_EQ(h.Run({"CLUSTER", "GETKEYSINSLOT", "3300", "0"}), "*0\r\n");
+}
+
+// Issue #2: the slot scans run on the scan pool; the reply comes through the parked call, and a full-sync
+// load cancels a queued job (-LOADING).
+TEST(ClusterCmd, CountKeysInSlotRunsOffWorker) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  CommandHarness h;
+  ClusterHarness c(h);
+  c.Push(kThreeNodes, 1);
+  ASSERT_EQ(h.Run({"SET", "b", "1"}), kOk);
+  EXPECT_EQ(h.Dispatch({"CLUSTER", "COUNTKEYSINSLOT", "3300"}), "");  // parked: nothing written on the worker
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Int(1)});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+TEST(ClusterCmd, GetKeysInSlotRunsOffWorker) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  CommandHarness h;
+  ClusterHarness c(h);
+  c.Push(kThreeNodes, 1);
+  ASSERT_EQ(h.Run({"SET", "b", "1"}), kOk);
+  ASSERT_EQ(h.Run({"SET", "{b}x", "1"}), kOk);
+  EXPECT_EQ(h.Dispatch({"CLUSTER", "GETKEYSINSLOT", "3300", "10"}), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Arr({Bulk("b"), Bulk("{b}x")})});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+TEST(ClusterCmd, SlotScansCancelledByALoadAreLoading) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  CommandHarness h;
+  ClusterHarness c(h);
+  c.Push(kThreeNodes, 1);
+  ASSERT_EQ(h.Run({"SET", "b", "1"}), kOk);
+  for (const ArgList& cmd :
+       {ArgList{"CLUSTER", "COUNTKEYSINSLOT", "3300"}, ArgList{"CLUSTER", "GETKEYSINSLOT", "3300", "10"}}) {
+    ScanPoolHold hold(h.services.scans());
+    EXPECT_EQ(h.Dispatch(cmd), "");
+    std::thread barrier([&] { h.services.scans().CancelAllAndWait(); });  // waits for the hold too
+    EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrLoading)});
+    hold.Release();
+    barrier.join();
+  }
 }
 
 TEST(ClusterCmd, ResetNeedsAnEmptyKeyspace) {  // cluster.cc:960-1000

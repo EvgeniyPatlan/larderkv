@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 #include "common/status.h"
@@ -19,6 +20,8 @@ struct IndexDigest {
 };
 
 // Walks the meta and expire CFs of every db; pass a snapshot view.
-Result<IndexDigest> ComputeIndexDigest(ReadView& view);
+// A set `cancel` is polled as ScanCancelPoll (types/scan.h) says; once set the walk stops with
+// ScanCancelledStatus().
+Result<IndexDigest> ComputeIndexDigest(ReadView& view, const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace larderkv

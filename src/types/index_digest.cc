@@ -6,6 +6,8 @@
 #include "common/sha1.h"
 #include "encoding/key_codec.h"
 #include "encoding/meta_codec.h"
+#include "exec/scan_barrier.h"
+#include "types/scan.h"
 
 namespace larderkv {
 namespace {
@@ -28,11 +30,12 @@ Status CheckOneMeta(ReadView& view, const encoding::MetaKey& mk, uint64_t expire
   return Status::Ok();
 }
 
-Status WalkMeta(ReadView& view, IndexDigest& out) {
+Status WalkMeta(ReadView& view, IndexDigest& out, const std::atomic<bool>* cancel) {
   auto it = view.NewIterator(ColumnFamily::kMeta);
   if (!it.ok()) return it.status();
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     encoding::MetaKey mk;
     if (!encoding::DecodeMetaKey((*it)->key(), &mk)) return Status::Corruption("undecodable meta key");
     auto meta = encoding::DecodeMetadata((*it)->value());
@@ -67,11 +70,12 @@ Status CheckOneEntry(ReadView& view, std::string_view key, std::string_view valu
   return Status::Ok();
 }
 
-Status WalkExpire(ReadView& view, IndexDigest& out) {
+Status WalkExpire(ReadView& view, IndexDigest& out, const std::atomic<bool>* cancel) {
   auto it = view.NewIterator(ColumnFamily::kExpire);
   if (!it.ok()) return it.status();
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  for (size_t n = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     if (Status s = CheckOneEntry(view, (*it)->key(), (*it)->value(), out); !s.ok()) return s;
   }
   return st;
@@ -79,10 +83,10 @@ Status WalkExpire(ReadView& view, IndexDigest& out) {
 
 }  // namespace
 
-Result<IndexDigest> ComputeIndexDigest(ReadView& view) {
+Result<IndexDigest> ComputeIndexDigest(ReadView& view, const std::atomic<bool>* cancel) {
   IndexDigest out;
-  if (Status st = WalkMeta(view, out); !st.ok()) return st;
-  if (Status st = WalkExpire(view, out); !st.ok()) return st;
+  if (Status st = WalkMeta(view, out, cancel); !st.ok()) return st;
+  if (Status st = WalkExpire(view, out, cancel); !st.ok()) return st;
   return out;
 }
 

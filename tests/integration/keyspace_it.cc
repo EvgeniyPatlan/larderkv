@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -169,8 +170,9 @@ int64_t MsSince(std::chrono::steady_clock::time_point t0) {
 // flushed key answers nil, which is fine; an error or no reply fails the test.
 class GetProbes {
  public:
-  explicit GetProbes(int n) : max_us_(n) {
-    for (int i = 0; i < n; ++i) clients_.push_back(KeysOffloadIT::Client());
+  explicit GetProbes(int n, std::function<std::unique_ptr<RespClient>()> connect = KeysOffloadIT::Client)
+      : max_us_(n) {
+    for (int i = 0; i < n; ++i) clients_.push_back(connect());
     for (int i = 0; i < n; ++i) {
       if (clients_[i] == nullptr) {
         failed_ = true;
@@ -338,6 +340,77 @@ TEST_F(KeysOffloadIT, FlushAllDuringKeysDoesNotFreeze) {
   EXPECT_GT(keys_ms, flush_at) << "KEYS ended before FLUSHALL: the scan is too short to test this";
   EXPECT_LT(flush_ms, kStallMs) << "KEYS took " << keys_ms << " ms";
   EXPECT_LT(probes.Stop(), kStallMs) << "KEYS took " << keys_ms << " ms";
+}
+
+// Scan commands that DEBUG and CLUSTER add (Task 6): the same probe as KEYS.
+TEST_F(KeysOffloadIT, DebugDigestIndexDoesNotBlockSameWorker) {
+  GetProbes probes(8);
+  auto c = Client();
+  ASSERT_NE(c, nullptr);
+  const auto t0 = std::chrono::steady_clock::now();
+  const RespValue r = c->Command({"DEBUG", "DIGEST-INDEX"});
+  const int64_t scan_ms = MsSince(t0);
+  EXPECT_EQ(r.type, RespValue::Type::kArray) << ToDebugString(r);
+  EXPECT_LT(probes.Stop(), kStallMs) << "DEBUG DIGEST-INDEX took " << scan_ms << " ms";
+}
+
+// A cluster-mode server owning every slot, with kKeys keys in the one slot of the tag {t}.
+class SlotScanOffloadIT : public ::testing::Test {
+ protected:
+  static constexpr int kKeys = 5000;
+
+  static void SetUpTestSuite() {
+    server_ = new TestServer(LARDERKV_SERVER_BIN,
+                             {.extra_args = {"--workers", "1", "--scan-key-delay-us", "1000",
+                                             "--cluster-enabled", "yes", "--dbsize-auto-recount-pct", "0"}});
+  }
+  static void TearDownTestSuite() {
+    delete server_;
+    server_ = nullptr;
+  }
+
+  void SetUp() override {
+    auto c = Client();
+    ASSERT_NE(c, nullptr);
+    if (c->Command({"GET", "{t}loaded"}).str == "1") return;
+    const std::string id(40, 'a');
+    ASSERT_EQ(c->Command({"CLUSTERX", "SETNODEID", id}).str, "OK");
+    const std::string nodes = id + " 127.0.0.1 " + std::to_string(server_->port()) + " master - 0-16383\n";
+    ASSERT_EQ(c->Command({"CLUSTERX", "SETNODES", nodes, "1"}).str, "OK");
+    constexpr int kPerMset = 1000;
+    for (int base = 0; base < kKeys; base += kPerMset) {
+      std::vector<std::string> argv{"MSET"};
+      for (int i = base; i < base + kPerMset; ++i) {
+        argv.push_back("{t}key:" + std::to_string(i));
+        argv.push_back("v");
+      }
+      ASSERT_EQ(c->Command(argv).str, "OK");
+    }
+    ASSERT_EQ(c->Command({"SET", "probe", "p"}).str, "OK");
+    ASSERT_EQ(c->Command({"SET", "{t}loaded", "1"}).str, "OK");
+  }
+
+ public:
+  static std::unique_ptr<RespClient> Client() {
+    return RespClient::Connect(server_->port(), std::chrono::seconds(60));
+  }
+
+ private:
+  static TestServer* server_;
+};
+TestServer* SlotScanOffloadIT::server_ = nullptr;
+
+TEST_F(SlotScanOffloadIT, CountKeysInSlotDoesNotBlockSameWorker) {
+  GetProbes probes(8, SlotScanOffloadIT::Client);
+  auto c = Client();
+  ASSERT_NE(c, nullptr);
+  const auto slot = c->Command({"CLUSTER", "KEYSLOT", "{t}"});
+  ASSERT_EQ(slot.type, RespValue::Type::kInteger) << ToDebugString(slot);
+  const auto t0 = std::chrono::steady_clock::now();
+  const RespValue r = c->Command({"CLUSTER", "COUNTKEYSINSLOT", std::to_string(slot.integer)});
+  const int64_t scan_ms = MsSince(t0);
+  EXPECT_EQ(r.integer, kKeys + 1) << ToDebugString(r);  // + {t}loaded
+  EXPECT_LT(probes.Stop(), kStallMs) << "COUNTKEYSINSLOT took " << scan_ms << " ms";
 }
 
 }  // namespace

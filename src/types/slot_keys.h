@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -15,8 +16,10 @@ Result<bool> KeyspaceEmpty(ReadView& view);      // no meta record in any db
 
 // CLUSTER COUNTKEYSINSLOT / GETKEYSINSLOT (D12): this node's db 0, whatever the slot's owner. O(keys in the
 // slot) (Redis keeps a per-slot dict; Kvrocks iterates too).
-Result<uint64_t> CountKeysInSlot(ReadView& view, uint16_t slot);
-Result<std::vector<std::string>> KeysInSlot(ReadView& view, uint16_t slot, uint64_t count);  // key-byte order
+Result<uint64_t> CountKeysInSlot(ReadView& view, uint16_t slot, const std::atomic<bool>* cancel = nullptr);
+// A set `cancel` is polled as ScanCancelPoll says; once set the walk stops with ScanCancelledStatus().
+Result<std::vector<std::string>> KeysInSlot(ReadView& view, uint16_t slot, uint64_t count,
+                                            const std::atomic<bool>* cancel = nullptr);  // key-byte order
 
 // [0][first] .. [0][last+1): the db-0 keys of meta, subkey and zscore in slots first..last (M7b D2). The
 // upper bound of 16383 is [0][0x40][0x00], after every slot.

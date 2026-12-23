@@ -93,6 +93,9 @@ struct SpecialKeyCheck {
 };
 
 // Scans the whole meta CF of `view` (O(keys); for DEBUG and tests).
-Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter);
+// A set `cancel` is polled as ScanCancelPoll (types/scan.h) says; once set the scan stops with
+// ScanCancelledStatus().
+Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter,
+                                         const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace larderkv

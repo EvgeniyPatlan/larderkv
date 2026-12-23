@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "script/sha1hex.h"
@@ -142,6 +143,53 @@ TEST_F(CmdDebugTest, DebugDigestOffloadedSameDigest) {
   EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
   EXPECT_NE(inline_reply.substr(4), kZeros);
   EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+// Issue #2: the other whole-keyspace DEBUG scans also run on the pool, with the reply the inline path gives.
+void ExpectOffloadedLikeInline(CommandHarness& h, const ArgList& cmd) {
+  EXPECT_EQ(h.Run({"MULTI"}), "+OK\r\n");
+  EXPECT_EQ(h.Run(cmd), "+QUEUED\r\n");
+  const std::string inline_reply = h.Run({"EXEC"});
+  ASSERT_EQ(inline_reply.substr(0, 4), "*1\r\n");
+  EXPECT_EQ(h.Dispatch(cmd), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+void SeedMixed(CommandHarness& h) {
+  h.Run({"SET", "a", "1"});
+  h.Run({"SET", "t", "1", "PX", "100000"});
+  h.Run({"HSET", "h", "f", "v"});
+  h.Run({"ZADD", "z", "1", "m"});
+}
+
+TEST_F(CmdDebugTest, DebugDigestIndexOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "DIGEST-INDEX"});
+}
+
+TEST_F(CmdDebugTest, DebugSpecialKeysOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "SPECIAL-KEYS"});
+}
+
+TEST_F(CmdDebugTest, DebugDigestSlotsOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "DIGEST-SLOTS", "0-16383", "TTL"});
+}
+
+TEST_F(CmdDebugTest, DebugScansCancelledByALoadAreLoading) {
+  SeedMixed(h);
+  for (const ArgList& cmd : {ArgList{"DEBUG", "DIGEST-INDEX"}, ArgList{"DEBUG", "SPECIAL-KEYS"},
+                             ArgList{"DEBUG", "DIGEST-SLOTS", "0-16383"}}) {
+    ScanPoolHold hold(h.services.scans());
+    EXPECT_EQ(h.Dispatch(cmd), "");
+    std::thread barrier([&] { h.services.scans().CancelAllAndWait(); });
+    EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrLoading)});
+    hold.Release();
+    barrier.join();
+  }
 }
 
 TEST_F(CmdDebugTest, DigestValueOfMissingKeyIsZeros) {

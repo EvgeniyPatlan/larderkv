@@ -208,14 +208,19 @@ Result<Digest20> ValueDigest(ReadView& view, uint8_t db, std::string_view key) {
   if (!raw.ok()) return raw.status().IsNotFound() ? Result<Digest20>(d) : Result<Digest20>(raw.status());
   auto meta = encoding::DecodeMetadata(*raw);
   if (!meta.ok()) return meta.status();
-  if (Status st = XorObjectDigest(view, db, encoding::LayoutSlot(key), key, *meta, d); !st.ok()) return st;
+  if (Status st = XorObjectDigest(view, db, encoding::LayoutSlot(key), key, *meta, d, /*cancel=*/nullptr);
+      !st.ok())
+    return st;
   return d;
 }
 
-Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, bool with_ttl) {
+Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, bool with_ttl,
+                                 const std::atomic<bool>* cancel) {
   Digest20 d{};
   if (!encoding::Slotless()) {
-    if (Status st = DigestMetas(view, 0, SlotRangeBounds(first, last), with_ttl, d); !st.ok()) return st;
+    if (Status st = DigestMetas(view, 0, SlotRangeBounds(first, last), with_ttl, d, nullptr, cancel);
+        !st.ok())
+      return st;
     return d;
   }
   // No slot in the keys: walk db 0 and keep the range's keys (O(db), debug only). The XOR of the per-key
@@ -224,7 +229,8 @@ Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, 
     const uint16_t slot = KeySlot(key);
     return slot >= first && slot <= last;
   };
-  if (Status st = DigestMetas(view, 0, {encoding::DbPrefix(0), encoding::DbPrefix(1)}, with_ttl, d, in_range);
+  if (Status st =
+          DigestMetas(view, 0, {encoding::DbPrefix(0), encoding::DbPrefix(1)}, with_ttl, d, in_range, cancel);
       !st.ok()) {
     return st;
   }
