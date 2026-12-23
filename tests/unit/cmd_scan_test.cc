@@ -23,6 +23,9 @@
 namespace larderkv {
 
 uint64_t ScanEntriesExaminedForTest();  // test-only counter, defined in scan.cc
+Result<std::optional<std::string>> RandomKeyBounded(ReadView& view, uint8_t db, int64_t now_ms,
+                                                    uint64_t random, std::string_view cursor, int attempts,
+                                                    size_t max_skip);
 
 namespace {
 
@@ -529,10 +532,7 @@ TEST_F(ScanCmds, RandomKey) {
 }
 
 // Issue #2 follow-up: RANDOMKEY over expired, unreaped keys does bounded work and never answers an expired
-// key. 1 100 keys exceed kRandomKeyMaxSkip, so every slotted attempt stops at its cap; the bound is an entry
-// counter (never wall-clock). 200 000 keys would prove nothing more.
-constexpr int kExpiredKeys = 1100;
-
+// key. Bounds are entry counts (ScanEntriesExaminedForTest), never wall-clock.
 std::optional<std::string> PickRandom(CommandHarness& h, uint64_t random, std::string_view cursor = {}) {
   std::optional<std::string> key;
   EXPECT_TRUE(h.services.engine_
@@ -543,9 +543,23 @@ std::optional<std::string> PickRandom(CommandHarness& h, uint64_t random, std::s
   return key;
 }
 
-void SeedExpired(CommandHarness& h, int n) {
-  for (int i = 0; i < n; ++i) h.Run({"SET", "e" + std::to_string(i), "v", "PX", "1"});
-  h.clock().Advance(1);
+// Writes `prefix<i>` for i in [0, n) straight through the engine, 1000 keys per exclusive write. With
+// `expired` they carry a deadline the clock then passes, so they stay in the meta CF but are logically gone.
+void SeedKeys(CommandHarness& h, const std::string& prefix, int n, bool expired) {
+  for (int base = 0; base < n; base += 1000) {
+    const Status st = h.services.engine().WriteExclusive([&](WriteTxn& txn, int64_t now_ms) {
+      SetOptions opts;
+      if (expired) opts.expire_ms = now_ms + 1;
+      for (int i = base; i < std::min(n, base + 1000); ++i) {
+        SetResult ignored;
+        if (Status s = StringSet(txn, 0, prefix + std::to_string(i), "v", opts, now_ms, &ignored); !s.ok())
+          return s;
+      }
+      return Status::Ok();
+    });
+    ASSERT_TRUE(st.ok()) << st.ToString();
+  }
+  if (expired) h.clock().Advance(1);
 }
 
 TEST_F(ScanCmds, RandomKeyAllExpiredIsBoundedNil) {
@@ -553,32 +567,69 @@ TEST_F(ScanCmds, RandomKeyAllExpiredIsBoundedNil) {
   EXPECT_EQ(PickRandom(h, 7), std::nullopt);
   EXPECT_EQ(ScanEntriesExaminedForTest() - empty0, 0u);  // an empty db costs nothing
 
-  SeedExpired(h, 5);
+  SeedKeys(h, "s", 5, true);
   const uint64_t small0 = ScanEntriesExaminedForTest();
   EXPECT_EQ(PickRandom(h, 7), std::nullopt);
   EXPECT_EQ(ScanEntriesExaminedForTest() - small0,
             5u);  // one walk of the whole db proves there is no live key
+}
 
-  SeedExpired(h, kExpiredKeys);
-  const uint64_t before = ScanEntriesExaminedForTest();
-  EXPECT_EQ(PickRandom(h, 12345), std::nullopt);
-  const uint64_t used = ScanEntriesExaminedForTest() - before;
-  EXPECT_GT(used, kRandomKeyMaxSkip);  // it did try again
-  EXPECT_LE(used, uint64_t{kRandomKeyAttempts} * kRandomKeyMaxSkip);
+// More expired keys than one attempt may examine: the attempts together cover the db once, each expired run
+// is walked once (later attempts jump over it), and the call ends with nil at about the db's size, not at
+// kRandomKeyAttempts * kRandomKeyMaxSkip.
+TEST_F(ScanCmds, RandomKeyExpiredRunIsWalkedOncePerCall) {
+  const int n = static_cast<int>(kRandomKeyMaxSkip) + 76;  // 1 100
+  SeedKeys(h, "e", n, true);
+  for (uint64_t random : {uint64_t{12345}, uint64_t{0}, uint64_t{999999}}) {
+    const uint64_t before = ScanEntriesExaminedForTest();
+    EXPECT_EQ(PickRandom(h, random), std::nullopt);
+    const uint64_t used = ScanEntriesExaminedForTest() - before;
+    EXPECT_GE(used, static_cast<uint64_t>(n));
+    EXPECT_LE(used, static_cast<uint64_t>(n) + kRandomKeyAttempts);
+  }
   EXPECT_EQ(Run({"RANDOMKEY"}), kNil);
 }
 
+// A live key reachable only past an expired run an earlier attempt already walked is still found.
+TEST_F(ScanCmds, RandomKeyFindsALiveKeyBehindCoveredRuns) {
+  SeedKeys(h, "e", static_cast<int>(kRandomKeyMaxSkip) + 500, true);
+  SeedKeys(h, "live", 1, false);
+  for (uint64_t r = 0; r < 60; ++r) {
+    const auto key = PickRandom(h, r * 0x9E3779B97F4A7C15ULL);
+    ASSERT_TRUE(key.has_value()) << r;
+    EXPECT_EQ(*key, "live0");
+  }
+}
+
+// Caps smaller than the db: a call stops at attempts * max_skip entries (the real caps, scaled down so the
+// test needs 1 100 keys, not 102 400). Slotless: batches stop the same way.
+TEST_F(ScanCmds, RandomKeyStopsAtTheCapOnAHugeExpiredRun) {
+  SeedKeys(h, "e", 1100, true);
+  std::optional<std::string> key;
+  const uint64_t before = ScanEntriesExaminedForTest();
+  ASSERT_TRUE(h.services.engine_
+                  .Snapshot([&](ReadView& v, int64_t now_ms) {
+                    return MoveInto(RandomKeyBounded(v, 0, now_ms, 42, {}, 3, 100), &key);
+                  })
+                  .ok());
+  const uint64_t used = ScanEntriesExaminedForTest() - before;
+  EXPECT_EQ(key, std::nullopt);
+  EXPECT_GT(used, 100u);  // it kept trying
+  EXPECT_LE(used, 300u);
+}
+
+// 2 000 expired keys in front of 20 live ones: some attempts stop at the cap; every answer is live.
 TEST_F(ScanCmds, RandomKeyNeverReturnsExpired) {
-  SeedExpired(h, 600);
-  for (int i = 0; i < 50; ++i) EXPECT_EQ(h.Run({"SET", "live" + std::to_string(i), "v"}), kOk);
+  SeedKeys(h, "e", 2000, true);
+  SeedKeys(h, "live", 20, false);
   size_t found = 0;
-  for (uint64_t r = 0; r < 1000; ++r) {
+  for (uint64_t r = 0; r < 300; ++r) {
     const auto key = PickRandom(h, r * 0x9E3779B97F4A7C15ULL);
     if (!key) continue;
     ++found;
     EXPECT_EQ(key->rfind("live", 0), 0u) << *key;
   }
-  EXPECT_GT(found, 900u);  // 50 live keys among 650: attempts almost always find one
+  EXPECT_EQ(found, 300u);
 }
 
 // Slotless: Kvrocks' RandomKey (redis_db.cc): a random one of the next kRandomKeyBatch live keys after the
@@ -640,14 +691,25 @@ TEST_F(SlotlessRandomKey, TheCommandWalksTheWholeDb) {  // the saved cursor adva
 
 struct SlotlessBounded : SlotlessRandomKey {};
 
-TEST_F(SlotlessBounded, AllExpiredIsBoundedNilAndNeverReturnsExpired) {
-  SeedExpired(h, kExpiredKeys);
-  const uint64_t before = ScanEntriesExaminedForTest();
+// The cursor walk never revisits an entry: nil costs exactly the db's size, from the first key or mid-db (the
+// wrap pass stops at the cursor).
+TEST_F(SlotlessBounded, AllExpiredWalksEachEntryOnce) {
+  const int n = static_cast<int>(kRandomKeyMaxSkip) + 76;
+  SeedKeys(h, "e", n, true);
+  const uint64_t b0 = ScanEntriesExaminedForTest();
   EXPECT_EQ(Pick("", 3), std::nullopt);
-  EXPECT_LE(ScanEntriesExaminedForTest() - before, uint64_t{kRandomKeyAttempts} * kRandomKeyMaxSkip);
-  h.Run({"SET", "zlive", "v"});  // sorts after the run: reached by continuing past each capped batch
-  for (uint64_t r = 0; r < 5; ++r) EXPECT_EQ(Pick("", r), "zlive");
-  EXPECT_EQ(Pick("zlive", 0), "zlive");
+  EXPECT_EQ(ScanEntriesExaminedForTest() - b0, static_cast<uint64_t>(n));
+  const uint64_t b1 = ScanEntriesExaminedForTest();
+  EXPECT_EQ(Pick("e5", 3), std::nullopt);
+  EXPECT_EQ(ScanEntriesExaminedForTest() - b1, static_cast<uint64_t>(n));
+}
+
+TEST_F(SlotlessBounded, FindsALiveKeyBehindAnExpiredRunAndNeverReturnsExpired) {
+  SeedKeys(h, "e", static_cast<int>(kRandomKeyMaxSkip) + 76, true);
+  SeedKeys(h, "zlive", 1, false);  // sorts after the run: reached by continuing past the capped batch
+  for (uint64_t r = 0; r < 5; ++r) EXPECT_EQ(Pick("", r), "zlive0");
+  EXPECT_EQ(Pick("zlive0", 0), "zlive0");  // wraps; the run before it is skipped
+  EXPECT_EQ(Pick("e5", 1), "zlive0");
 }
 
 }  // namespace

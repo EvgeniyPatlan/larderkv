@@ -1,5 +1,7 @@
 #include "types/scan.h"
 
+#include <map>
+
 #include "common/crc16.h"
 #include "common/glob.h"
 #include "common/string_util.h"
@@ -78,16 +80,19 @@ struct Batch {
 };
 
 // Up to kRandomKeyBatch live keys of db strictly after the meta key `after` (empty = from the first). Gives
-// up once more than kRandomKeyMaxSkip expired entries were skipped; `last` then lets the caller continue.
-Status LiveKeysAfter(ReadView& view, uint8_t db, const std::string& after, int64_t now_ms, Batch* out) {
+// up once more than max_skip expired entries were skipped; `last` then lets the caller continue.
+// With a non-empty `stop`, entries after that meta key are not examined (the wrap pass ends at the cursor).
+Status LiveKeysAfter(ReadView& view, uint8_t db, const std::string& after, const std::string& stop,
+                     int64_t now_ms, size_t max_skip, Batch* out) {
   *out = Batch{};
   auto it = view.NewIterator(ColumnFamily::kMeta, DbRange(db));
   if (!it.ok()) return it.status();
   Status st = after.empty() ? (*it)->SeekToFirst() : (*it)->Seek(after);
   if (st.ok() && !after.empty() && (*it)->Valid() && (*it)->key() == after) st = (*it)->Next();
   size_t skipped = 0;
-  for (; st.ok() && (*it)->Valid() && out->keys.size() < kRandomKeyBatch && skipped < kRandomKeyMaxSkip;
+  for (; st.ok() && (*it)->Valid() && out->keys.size() < kRandomKeyBatch && skipped < max_skip;
        st = (*it)->Next()) {
+    if (!stop.empty() && (*it)->key() > stop) break;
     ++t_entries_examined;
     std::string key;
     ValueType type{};
@@ -100,18 +105,23 @@ Status LiveKeysAfter(ReadView& view, uint8_t db, const std::string& after, int64
       ++skipped;
     }
   }
-  if (st.ok() && !(*it)->Valid()) out->at_end = true;
+  if (st.ok() && (!(*it)->Valid() || (!stop.empty() && (*it)->key() > stop))) out->at_end = true;
   return st;
 }
 
 Result<std::optional<std::string>> RandomKeyFromCursor(ReadView& view, uint8_t db, int64_t now_ms,
-                                                       uint64_t random, std::string_view cursor) {
+                                                       uint64_t random, std::string_view cursor, int attempts,
+                                                       size_t max_skip) {
   std::string after = cursor.empty() ? std::string() : encoding::MetaKeyFor(db, cursor);
+  const std::string cursor_key = after;  // the wrap pass ends here, so no entry is walked twice
   bool wrapped = after.empty();
   Batch batch;
-  // Batches that gave up on a run of expired keys continue after it; at most kRandomKeyAttempts in all.
-  for (int attempt = 0; attempt < kRandomKeyAttempts; ++attempt) {
-    if (Status st = LiveKeysAfter(view, db, after, now_ms, &batch); !st.ok()) return st;
+  // Batches that gave up on a run of expired keys continue after it; at most `attempts` in all.
+  for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (Status st =
+            LiveKeysAfter(view, db, after, wrapped ? cursor_key : std::string(), now_ms, max_skip, &batch);
+        !st.ok())
+      return st;
     if (!batch.keys.empty())
       return std::optional<std::string>(std::move(batch.keys[random % batch.keys.size()]));
     if (batch.at_end) {
@@ -125,10 +135,33 @@ Result<std::optional<std::string>> RandomKeyFromCursor(ReadView& view, uint8_t d
   return std::optional<std::string>();
 }
 
+// The meta-key runs of one RandomKey call in which every entry is expired: [lo, hi] by meta key. A later
+// attempt that reaches one jumps over it, so no expired run is walked twice per call.
+class ExpiredRuns {
+ public:
+  // The run containing `key`, if any.
+  const std::pair<const std::string, std::string>* Find(std::string_view key) const {
+    auto it = runs_.upper_bound(std::string(key));
+    if (it == runs_.begin()) return nullptr;
+    --it;
+    return it->second >= key ? &*it : nullptr;
+  }
+  void Add(const std::string& lo, const std::string& hi) {
+    auto first = runs_.lower_bound(lo);
+    runs_.erase(first, runs_.upper_bound(hi));  // the runs it spans were jumped over: it contains them
+    runs_[lo] = hi;
+  }
+
+ private:
+  std::map<std::string, std::string> runs_;
+};
+
 // One attempt of the slotted RandomKey: the first live key from `start` on, wrapping to the db start, after
-// examining at most kRandomKeyMaxSkip entries. *covered is set when the walk ran through the whole db.
+// examining at most max_skip entries (a jump over a known expired run counts as one). *covered is
+// set when the walk went round the whole db without a live key.
 Result<std::optional<std::string>> TryFromSlot(ReadView& view, uint8_t db, int64_t now_ms,
-                                               const std::string& start, bool* covered) {
+                                               const std::string& start, size_t max_skip, ExpiredRuns* runs,
+                                               bool* covered) {
   *covered = false;
   auto it = view.NewIterator(ColumnFamily::kMeta, DbRange(db));
   if (!it.ok()) return it.status();
@@ -136,15 +169,32 @@ Result<std::optional<std::string>> TryFromSlot(ReadView& view, uint8_t db, int64
   // Pass 0: [start, end of db); pass 1: [begin of db, start).
   for (int pass = 0; pass < 2; ++pass) {
     Status st = pass == 0 ? (*it)->Seek(start) : (*it)->SeekToFirst();
+    std::string run_lo, run_hi;  // the expired entries walked (or jumped over) in this pass, contiguously
+    auto close_run = [&] {
+      if (!run_lo.empty()) runs->Add(run_lo, run_hi);
+    };
     for (; st.ok() && (*it)->Valid() && (pass == 0 || (*it)->key() < start); st = (*it)->Next()) {
-      if (examined++ >= kRandomKeyMaxSkip) return std::optional<std::string>();
+      if (examined++ >= max_skip) {
+        close_run();
+        return std::optional<std::string>();
+      }
       ++t_entries_examined;
+      if (const auto* known = runs->Find((*it)->key())) {  // known expired: jump to its last entry
+        if (run_lo.empty()) run_lo = known->first;
+        run_hi = known->second;
+        st = (*it)->Seek(known->second);  // the loop's Next() then moves past it
+        if (!st.ok()) return st;
+        continue;
+      }
       std::string key;
       ValueType type{};
       bool live = false;
       if (Status cur = Current(**it, now_ms, &key, &type, &live); !cur.ok()) return cur;
       if (live) return std::optional<std::string>(std::move(key));
+      if (run_lo.empty()) run_lo = std::string((*it)->key());
+      run_hi = std::string((*it)->key());
     }
+    close_run();
     if (!st.ok()) return st;
   }
   *covered = true;
@@ -209,19 +259,31 @@ Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_
   return st;
 }
 
+Result<std::optional<std::string>> RandomKeyBounded(ReadView& view, uint8_t db, int64_t now_ms,
+                                                    uint64_t random, std::string_view cursor, int attempts,
+                                                    size_t max_skip);
+
 uint64_t ScanEntriesExaminedForTest() { return t_entries_examined; }
 
 Result<std::optional<std::string>> RandomKey(ReadView& view, uint8_t db, int64_t now_ms, uint64_t random,
                                              std::string_view cursor) {
-  if (encoding::Slotless()) return RandomKeyFromCursor(view, db, now_ms, random, cursor);
+  return RandomKeyBounded(view, db, now_ms, random, cursor, kRandomKeyAttempts, kRandomKeyMaxSkip);
+}
+
+// RandomKey with the caps as parameters; tests declare it to exercise the caps with small values.
+Result<std::optional<std::string>> RandomKeyBounded(ReadView& view, uint8_t db, int64_t now_ms,
+                                                    uint64_t random, std::string_view cursor, int attempts,
+                                                    size_t max_skip) {
+  if (encoding::Slotless()) return RandomKeyFromCursor(view, db, now_ms, random, cursor, attempts, max_skip);
   // Attempt 0 starts at the slot `random` names; later attempts at slots derived from it. A walk that ran
   // through the whole db without a live key means there is none.
   uint64_t state = random;
-  for (int attempt = 0; attempt < kRandomKeyAttempts; ++attempt) {
+  ExpiredRuns runs;
+  for (int attempt = 0; attempt < attempts; ++attempt) {
     const uint64_t pick = attempt == 0 ? random : SplitMix64(state);
     const std::string start = encoding::MetaSlotPrefix(db, static_cast<uint16_t>(pick % kSlotCount));
     bool covered = false;
-    auto found = TryFromSlot(view, db, now_ms, start, &covered);
+    auto found = TryFromSlot(view, db, now_ms, start, max_skip, &runs, &covered);
     if (!found.ok() || found->has_value() || covered) return found;
   }
   return std::optional<std::string>();
