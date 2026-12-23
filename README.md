@@ -21,7 +21,8 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 - `KEYS` and `DEBUG DIGEST` run on a scan pool (`scan-threads`, `scan-queue-max`), not on the network threads. `KEYS` still reads one snapshot, so it is point-in-time. `scan_jobs_running` in `INFO stats` counts the running scans.
 - A replica's full-sync load cancels running scans and their clients get `-LOADING`. At shutdown every waiting client (`KEYS`, `DEBUG DIGEST`, `DBSIZE FRESH`, or a scan the stopping pool refuses) gets `-ERR server is shutting down` just before the connection closes. A client that disconnects cancels its own scan.
 - One `SCAN` call examines at most 32768 entries, so a huge `COUNT` returns fewer keys per call, which Redis allows.
-- `KEYS` inside `MULTI` or Lua, and `DEBUG DIGEST` inside `MULTI`, run inline and block the server on a huge keyspace, as in Redis; a full-sync load or shutdown cancels them with the errors above, and the rest of the transaction or script runs. `DBSIZE` there follows plain `DBSIZE`'s rule, but cannot wait, so on a large keyspace it can return the stored count.
+- `RANDOMKEY` does bounded work: it tries at most 100 times, each examining at most 1024 entries, so it can return nil while live keys remain behind a long run of expired keys the reaper has not removed yet.
+- `KEYS` inside `MULTI` or Lua, and `DEBUG DIGEST` inside `MULTI`, run inline and block the server on a huge keyspace, as in Redis; a full-sync load or shutdown cancels them with the errors above, and the rest of the transaction or script runs. `DBSIZE` there follows plain `DBSIZE`'s rule, but cannot wait: on a small keyspace it counts inline and is exact, the transaction's own writes included, and on a large keyspace it can return the stored count, which leaves those writes out.
 
 **Transactions and scripting**
 - `MULTI`, `EXEC`, `DISCARD` and `WATCH`.

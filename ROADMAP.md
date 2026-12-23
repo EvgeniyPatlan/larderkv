@@ -22,6 +22,7 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 - **`RENAME`/`RENAMENX` of a collection across slots.** They copy the whole collection, in O(N); the fix comes with `COPY`/`MOVE`/`SWAPDB`, which need the same move.
 - **`SCAN` among many keys longer than 1 MiB that share their first 1 MiB.** The cursor keeps only that prefix, so each call walks every key sharing it to find where to resume, whatever the `COUNT`.
 - **`CLUSTERX SETNODES`/`SETSLOT` behind a long `CLUSTERX FLUSHSLOTS`.** They wait at most 2 s for the migration worker, so behind a long flush they reply before their slot transition has run.
+- **`CLUSTERX FLUSHSLOTS` refuses and is refused instead of waiting** (LarderKV only). While one runs, `CLUSTERX MIGRATE`, a second `FLUSHSLOTS` and an incoming import are refused (`ERR FLUSHSLOTS is already running`, `ERR Can't import slot while FLUSHSLOTS is running`; the migration that sent the import fails and is retried), and `FLUSHSLOTS` is refused while an import is starting or one into its slots is running (`ERR Cannot flush slot when import is in progress`).
 - **`REPLICAOF` waits behind a long `EXEC` or script.** Becoming a replica waits for a transaction or script that holds the server to finish.
 
 **Small commands**
