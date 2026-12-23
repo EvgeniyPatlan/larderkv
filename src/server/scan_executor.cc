@@ -58,6 +58,7 @@ void ScanExecutor::WorkerLoop() {
 }
 
 void ScanExecutor::CancelAllAndWait() {
+  CancelInline();  // first: it never waits
   std::deque<Job> dropped;
   uint64_t cutoff = 0;
   {
@@ -89,6 +90,10 @@ void ScanExecutor::Stop() {
     if (refusing_) return;  // stopped already: App resets the engine wake_waiters_ reaches after the first
     refusing_ = true;
   }
+  {
+    std::lock_guard l(inline_mu_);
+    inline_refusing_ = true;  // CancelAllAndWait then sets every flag registered before this
+  }
   CancelAllAndWait();
   {
     std::lock_guard l(mu_);
@@ -98,6 +103,43 @@ void ScanExecutor::Stop() {
   for (std::thread& t : threads_) {
     if (t.joinable()) t.join();
   }
+}
+
+ScanExecutor::InlineRegistration::InlineRegistration(InlineRegistration&& other) noexcept
+    : owner_(std::exchange(other.owner_, nullptr)), id_(other.id_) {}
+
+ScanExecutor::InlineRegistration& ScanExecutor::InlineRegistration::operator=(
+    InlineRegistration&& other) noexcept {
+  if (this != &other) {
+    Reset();
+    owner_ = std::exchange(other.owner_, nullptr);
+    id_ = other.id_;
+  }
+  return *this;
+}
+
+ScanExecutor::InlineRegistration::~InlineRegistration() { Reset(); }
+
+void ScanExecutor::InlineRegistration::Reset() {
+  if (owner_ != nullptr) std::exchange(owner_, nullptr)->UnregisterInline(id_);
+}
+
+ScanExecutor::InlineRegistration ScanExecutor::RegisterInline(std::shared_ptr<std::atomic<bool>> flag) {
+  std::lock_guard l(inline_mu_);
+  if (inline_refusing_) flag->store(true, std::memory_order_release);
+  const uint64_t id = next_inline_++;
+  inline_.emplace(id, std::move(flag));
+  return InlineRegistration(this, id);
+}
+
+void ScanExecutor::UnregisterInline(uint64_t id) {
+  std::lock_guard l(inline_mu_);
+  inline_.erase(id);
+}
+
+void ScanExecutor::CancelInline() {
+  std::lock_guard l(inline_mu_);
+  for (auto& [id, flag] : inline_) flag->store(true, std::memory_order_release);
 }
 
 size_t ScanExecutor::running() const {

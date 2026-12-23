@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "exec/engine.h"
 #include "exec/lock_manager.h"
@@ -293,6 +294,60 @@ TEST(ScanExecutor, StopWakesAJobWaitingForTheGate) {
   }
   EXPECT_TRUE(exclusive.get().ok());
   EXPECT_TRUE(gave_up.load());
+}
+
+// Issue #2 follow-up: a scan that runs inline (EXEC, Lua) registers its flag; CancelInline sets every
+// registered flag and never waits.
+TEST(ScanExecutor, CancelInlineSetsRegisteredFlags) {
+  ScanExecutor ex(1, 4);
+  auto a = NewFlag();
+  auto b = NewFlag();
+  auto gone = NewFlag();
+  { const ScanExecutor::InlineRegistration ignored = ex.RegisterInline(gone); }  // unregistered
+  const ScanExecutor::InlineRegistration ra = ex.RegisterInline(a);
+  const ScanExecutor::InlineRegistration rb = ex.RegisterInline(b);
+  ex.CancelInline();
+  EXPECT_TRUE(a->load());
+  EXPECT_TRUE(b->load());
+  EXPECT_FALSE(gone->load());
+}
+
+TEST(ScanExecutor, CancelAllAndWaitAlsoCancelsInline) {
+  ScanExecutor ex(1, 4);
+  auto flag = NewFlag();
+  const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+  ex.CancelAllAndWait();
+  EXPECT_TRUE(flag->load());
+}
+
+// An EXEC that starts after Stop began would otherwise scan the whole keyspace while the server stops.
+TEST(ScanExecutor, RegisterInlineAfterStopIsCancelled) {
+  ScanExecutor ex(1, 4);
+  ex.Stop();
+  auto flag = NewFlag();
+  const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+  EXPECT_TRUE(flag->load());
+}
+
+// TSan: registrations come and go on other threads while CancelInline runs.
+TEST(ScanExecutor, CancelInlineRacesRegistrations) {
+  ScanExecutor ex(1, 4);
+  std::atomic<bool> done{false};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 2000; ++i) {
+        auto flag = NewFlag();
+        const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+      }
+    });
+  }
+  std::thread canceller([&] {
+    while (!done.load()) ex.CancelInline();
+  });
+  for (std::thread& t : threads) t.join();
+  done = true;
+  canceller.join();
 }
 
 }  // namespace

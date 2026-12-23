@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "commands/offload.h"
 #include "commands/reply_util.h"
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
@@ -415,6 +416,80 @@ TEST_F(ScanCmds, KeysOfADisconnectedClientDeliversNothing) {
   hold.Release();
   EXPECT_TRUE(h.TakeParked(std::chrono::milliseconds(200)).empty());
   EXPECT_EQ(h.link->parked_deliveries(), 0);
+}
+
+// Issue #2 follow-up: a cancelled inline KEYS (EXEC, Lua) answers the pool path's error as its own reply; the
+// rest of the transaction runs.
+TEST_F(ScanCmds, CancelledKeysInExecRunsTheRest) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();  // as a full-sync load does before it takes the gate
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"SET", "k", "v"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*2\r\n" + Err(kErrLoading) + kOk);
+  EXPECT_EQ(Run({"GET", "k"}), test::Bulk("v"));
+}
+
+// What INLINEPROBE saw: InlineScanScope::Current() on each call.
+std::vector<const std::atomic<bool>*> g_probe_seen;
+void InlineProbe(ExecContext& ctx, const ArgList&) {
+  g_probe_seen.push_back(InlineScanScope::Current());
+  ctx.reply.SimpleString("OK");
+}
+
+TEST_F(ScanCmds, InlineScopeNestsInsideExec) {
+  h.services.registry_.Register({"inlineprobe", 1, kCmdReadOnly, 0, 0, 0, &InlineProbe});
+  g_probe_seen.clear();
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"INLINEPROBE"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EVAL", "redis.call('INLINEPROBE'); return redis.call('KEYS', '*')", "0"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*2\r\n" + kOk + test::Arr({test::Bulk("a")}));
+  ASSERT_EQ(g_probe_seen.size(), 2u);
+  EXPECT_NE(g_probe_seen[0], nullptr);
+  EXPECT_EQ(g_probe_seen[1], g_probe_seen[0]);  // the script reuses EXEC's flag
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+  // A script alone opens its own scope.
+  EXPECT_EQ(Run({"EVAL", "return redis.call('INLINEPROBE')", "0"}), kOk);
+  ASSERT_EQ(g_probe_seen.size(), 3u);
+  EXPECT_NE(g_probe_seen[2], nullptr);
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+}
+
+// In Lua a cancelled KEYS is an ordinary redis.call error, and the flag stays set for the rest of the script.
+TEST_F(ScanCmds, CancelledKeysInScriptIsACallError) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();
+  const std::string r = Run({"EVAL",
+                             "local ok1 = redis.pcall('KEYS', '*'); local ok2 = redis.pcall('KEYS', '*'); "
+                             "return {ok1['err'], ok2['err']}",
+                             "0"});
+  EXPECT_EQ(r.substr(0, 4), "*2\r\n") << r;
+  size_t loading = 0;
+  for (size_t at = r.find("LOADING"); at != std::string::npos; at = r.find("LOADING", at + 1)) ++loading;
+  EXPECT_EQ(loading, 2u) << r;  // both calls failed: the flag stayed set
+}
+
+// DEBUG DIGEST inside EXEC runs inline too, and a set flag ends it the same way.
+TEST_F(ScanCmds, CancelledDebugDigestInExecIsLoading) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"DEBUG", "DIGEST"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrLoading));
+}
+
+// After Stop the inline error is shutdown's, as on the pool path.
+TEST_F(ScanCmds, CancelledKeysInExecAfterStopIsShuttingDown) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  h.services.scans().Stop();
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrShuttingDown));
 }
 
 TEST_F(ScanCmds, RandomKey) {

@@ -23,6 +23,9 @@ class ScanBarrier {
   virtual ~ScanBarrier() = default;
   // Cancels every queued and running scan job and returns once none is running. Never touches the gate.
   virtual void CancelAllAndWait() = 0;
+  // Sets the cancel flag of every scan running inline in a batch (EXEC, Lua), which holds the gate for the
+  // whole batch; never waits, never touches the gate. A load calls it before it waits for the gate.
+  virtual void CancelInline() = 0;
 };
 
 }  // namespace larderkv

@@ -103,5 +103,67 @@ TEST(KeyspaceCancelIT, SigtermDuringRecountExitsFast) {
   EXPECT_LT(std::chrono::steady_clock::now() - t0, 10s);
 }
 
+// Issue #2 follow-up: a KEYS inside EXEC or Lua runs inline on its worker, with the gate held for the whole
+// batch, so it shows in no pool counter. Sends the transaction or script, reads what comes before its
+// reply, and gives the scan a moment to be well under way (it lasts 10-20 s uncancelled).
+void StartInlineKeys(RespClient& c, bool in_exec) {
+  if (in_exec) {
+    // One at a time: a pipeline's replies leave together, after EXEC.
+    ASSERT_EQ(c.Command({"MULTI"}).str, "OK");
+    ASSERT_EQ(c.Command({"KEYS", "nomatch*"}).str, "QUEUED");
+    ASSERT_TRUE(c.Send({"EXEC"}));
+  } else {
+    ASSERT_TRUE(c.Send({"EVAL", "return redis.call('KEYS', 'nomatch*')", "0"}));
+  }
+  std::this_thread::sleep_for(1s);
+}
+
+void SigtermDuringInlineKeysExitsFast(bool in_exec) {
+  TestServer server(LARDERKV_SERVER_BIN, SlowScans(4000));  // KEYS: 20 s
+  auto c = RespClient::Connect(server.port(), 60s);
+  ASSERT_NE(c, nullptr);
+  ASSERT_TRUE(LoadKeys(*c, kKeys, 1));
+  auto keys = RespClient::Connect(server.port(), 60s);
+  ASSERT_NE(keys, nullptr);
+  StartInlineKeys(*keys, in_exec);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(server.Terminate(), 0);
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 2s);
+}
+
+TEST(KeyspaceCancelIT, SigtermDuringExecKeysExitsFast) { SigtermDuringInlineKeysExitsFast(true); }
+
+TEST(KeyspaceCancelIT, SigtermDuringEvalKeysExitsFast) { SigtermDuringInlineKeysExitsFast(false); }
+
+// The load cancels the inline scan before it waits for the gate EXEC holds: EXEC answers at once, its KEYS
+// a -LOADING element, and the sync completes. REPLICAOF itself waits for a batch holding the gate, so it
+// comes first, with the master frozen; thawing it lets the full sync (and its load) start mid-scan.
+TEST(KeyspaceCancelIT, FullSyncCancelsExecKeys) {
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN, SlowScans(2000));  // KEYS: 10 s; the load's recount: 2 s
+  auto m = master.Connect();
+  ASSERT_TRUE(FillKeys(*m, 1000));
+  auto r = RespClient::Connect(replica.port(), 60s);
+  ASSERT_NE(r, nullptr);
+  ASSERT_TRUE(LoadKeys(*r, kKeys, 1));  // its own history: the master's PSYNC is answered +FULLRESYNC
+  auto keys = RespClient::Connect(replica.port(), 60s);
+  ASSERT_NE(keys, nullptr);
+  master.Pause();
+  ASSERT_EQ(r->Command({"REPLICAOF", "127.0.0.1", std::to_string(master.port())}).str, "OK");
+  StartInlineKeys(*keys, /*in_exec=*/true);
+  const auto t0 = std::chrono::steady_clock::now();
+  master.Resume();
+  const std::optional<RespValue> reply = keys->Read();
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 5s);
+  ASSERT_TRUE(reply.has_value());
+  ASSERT_EQ(reply->type, RespValue::Type::kArray) << ToDebugString(*reply);
+  ASSERT_EQ(reply->elements.size(), 1u) << ToDebugString(*reply);
+  EXPECT_EQ(reply->elements[0].type, RespValue::Type::kError) << ToDebugString(*reply);
+  EXPECT_EQ(reply->elements[0].str.rfind("LOADING", 0), 0u) << ToDebugString(*reply);
+  ASSERT_TRUE(WaitFor([&] { return InfoField(*r, "persistence", "loading") == 0; }, 120s));
+  ASSERT_TRUE(WaitFor([&] { return r->Command({"GET", "k999"}).str == "v"; }, 60s));  // the load took
+  EXPECT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, m->Command({"DBSIZE", "FRESH"}).integer);
+}
+
 }  // namespace
 }  // namespace larderkv::test

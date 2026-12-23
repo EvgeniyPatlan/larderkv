@@ -300,6 +300,7 @@ class Engine {
   void FinishLoad();            // under the gate, after EndLoad/AbortLoad committed
   void DatasetReplaced();       // the observer's OnDatasetReplaced, then load_hooks_.replaced
   Status LoadEnded(Status st);  // st ok: load_hooks_.ended; returns st
+  void CancelInlineScans();     // before BeginLoad takes the gate: ends scans run inline in a batch
   void CancelScans();           // under the exclusive gate, as BeginLoad starts: stops off-gate scans (§7.6)
   bool AcquireShared();         // false: gave up because busy_
   bool AcquireExclusive();      // false: gave up because busy_

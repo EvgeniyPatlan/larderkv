@@ -9,6 +9,7 @@
 
 #include "commands/all_commands.h"
 #include "commands/cluster_routing.h"
+#include "commands/offload.h"
 #include "commands/registry.h"
 #include "commands/reply_util.h"
 #include "commands/script_bridge.h"
@@ -28,6 +29,7 @@ namespace {
 // sent only once our own batch committed.
 void RunScript(ExecContext& ctx, const ScriptEngine::EvalRequest& req, bool writes) {
   Engine& engine = ctx.server.engine();
+  const InlineScanScope inline_scans(ctx.server);  // as EXEC's; inside EXEC it reuses EXEC's flag
   std::unique_ptr<Engine::Batch> own;
   if (!engine.InBatch()) {
     auto batch = engine.BeginBatch();
@@ -122,7 +124,8 @@ void ScriptFlush(ExecContext& ctx, const ArgList& argv) {
     if (mode != "sync" && mode != "async") return ctx.reply.Error(kErrScriptFlushOption);
   }
   Engine& engine = ctx.server.engine();
-  std::unique_ptr<Engine::Batch> own;  // holds the gate while the Lua state is replaced (H3)
+  const InlineScanScope inline_scans(ctx.server);  // every script batch holds one, as RunScript's
+  std::unique_ptr<Engine::Batch> own;              // holds the gate while the Lua state is replaced (H3)
   if (!engine.InBatch()) {
     auto batch = engine.BeginBatch();
     if (!batch.ok()) return ReplyError(ctx, batch.status());
