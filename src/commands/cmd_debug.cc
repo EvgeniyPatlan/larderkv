@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -100,6 +102,14 @@ void DebugSpecialKeys(ExecContext& ctx) {
   RunOffloaded(
       ctx,
       [filter](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        // On the pool the gate is not held, so nothing else keeps a rebuild from swapping and freeing the
+        // bits mid-walk: hold the filter's check lock for the walk and the state read. Inline (EXEC) the
+        // Snapshot's gate does, and taking the lock there could deadlock with a rebuild that holds it and
+        // waits for the gate.
+        std::shared_lock<std::shared_mutex> check;
+        if (!OffloadWorkRunsInline()) {
+          if (Status st = MoveInto(LockForCheck(*filter, cancel), &check); !st.ok()) return st;
+        }
         SpecialKeyCheck c;
         if (Status st = MoveInto(CheckSpecialKeys(v, *filter, &cancel), &c); !st.ok()) return st;
         reply.ArrayHeader(3);

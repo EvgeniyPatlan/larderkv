@@ -30,6 +30,11 @@ using OffloadWork = std::function<Status(ReadView&, int64_t now_ms, const std::a
 // dropped. allow_while_loading: as Engine::LoadingReadScope (DEBUG, CF6).
 void RunOffloaded(ExecContext& ctx, OffloadWork work, bool allow_while_loading = false);
 
+// True on this thread while RunOffloaded runs its work inline (under Engine::Snapshot: the gate is held
+// shared); false on the scan pool. For work that must take a lock a gate waiter may hold (DEBUG
+// SPECIAL-KEYS: SpecialKeyFilter's check lock).
+bool OffloadWorkRunsInline();
+
 // Replies the error of an inline scan that IsScanCancelled: kErrShuttingDown when the pool stopped or refuses
 // inline scans, else kErrLoading (a full-sync load).
 void ReplyInlineScanCancelled(ExecContext& ctx);

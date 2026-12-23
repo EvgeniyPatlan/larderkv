@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <string_view>
 
 #include "common/status.h"
@@ -18,7 +21,10 @@ namespace larderkv {
 // concurrently with any of them (they swap the bit array without synchronisation): SpecialKeyService
 // allocates the new bits with PrepareBits outside the gate and Installs them under Engine::Quiesce, and
 // every meta writer and every SET holds the Engine gate (the gate's mutex also orders a writer's insert
-// before a later SET's check). The object itself is long-lived: open
+// before a later SET's check). A reader that does not hold the gate (DEBUG SPECIAL-KEYS on the scan pool)
+// holds check_mutex() shared for its whole walk (LockForCheck), and whoever Installs or Resets a live
+// filter holds it exclusive across the install and the free of the old bits (LockForInstall), taking it
+// before the gate; a holder of the gate never takes it. The object itself is long-lived: open
 // transactions cache the raw MetaPutHook pointer.
 // A false negative would let a plain SET skip its pre-write read over live subkeys/TTL; a false
 // positive only costs speed.
@@ -64,6 +70,11 @@ class SpecialKeyFilter final : public MetaPutHook {
   void MarkReady() noexcept;    // kReady, or kSaturated when Count() > Capacity() == MaxCapacity()
   bool NeedsGrowth() const noexcept;  // Count() > Capacity() && Capacity() < MaxCapacity()
 
+  // The off-gate readers' lock (see above). Shared: a walk that does not hold the Engine gate. Exclusive:
+  // an Install/Reset on a filter such readers can see, held from before the gate until the old bits are
+  // freed.
+  std::shared_mutex& check_mutex() const noexcept { return check_mu_; }
+
   State state() const noexcept;
   std::string_view state_name() const noexcept;  // "building" | "ready" | "saturated" | "disabled"
   size_t Count() const noexcept;                 // inserts that set at least one new bit since the last Reset
@@ -85,14 +96,26 @@ class SpecialKeyFilter final : public MetaPutHook {
   std::atomic<State> state_{State::kBuilding};
   std::atomic<bool> enabled_{true};
   std::atomic<uint64_t> skipped_{0};
+  mutable std::shared_mutex check_mu_;
 };
+
+// check_mutex() shared, for a walk that does not hold the Engine gate. Polls `cancel` while it waits, so a
+// load's CancelAllAndWait (which holds the gate a waiting rebuild needs) is never stuck behind the wait:
+// once set it gives up with ScanCancelledStatus().
+Result<std::shared_lock<std::shared_mutex>> LockForCheck(const SpecialKeyFilter& filter,
+                                                         const std::atomic<bool>& cancel);
+// check_mutex() exclusive, for an Install/Reset; taken before the Engine gate. Polls `stop` while it waits
+// (a long check would otherwise hold up shutdown): nullopt once it is set.
+std::optional<std::unique_lock<std::shared_mutex>> LockForInstall(const SpecialKeyFilter& filter,
+                                                                  const std::atomic<bool>& stop);
 
 struct SpecialKeyCheck {
   uint64_t specials = 0;  // meta records for which MetaIsSpecial holds
   uint64_t missing = 0;   // of those, keys the filter does not contain
 };
 
-// Scans the whole meta CF of `view` (O(keys); for DEBUG and tests).
+// Scans the whole meta CF of `view` (O(keys); for DEBUG and tests). The caller holds the Engine gate (a
+// Snapshot) or LockForCheck.
 // A set `cancel` is polled as ScanCancelPoll (types/scan.h) says; once set the scan stops with
 // ScanCancelledStatus().
 Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter,

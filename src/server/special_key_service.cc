@@ -111,10 +111,18 @@ Status SpecialKeyService::RebuildNow(size_t capacity) {
     return Status::Internal("cannot allocate the special-key filter for " + std::to_string(capacity) +
                             " keys");
   }
-  SpecialKeyFilter::Bits old;
-  // Under the barrier: no meta Put is buffered and uncommitted now.
-  Status quiesced = engine_.Quiesce([&] { old = filter_.Install(std::move(next)); });
-  old = SpecialKeyFilter::Bits();  // the previous bits are freed here, outside the gate
+  Status quiesced;
+  {
+    // Before the gate (lock order: check lock, then gate): a DEBUG SPECIAL-KEYS walking on the scan pool
+    // holds it shared and reads the bits without the gate, so it must end before they are swapped and freed.
+    // Such a walk never takes the gate, and gives the lock up when a load cancels it.
+    auto check = LockForInstall(filter_, stop_);
+    if (!check) return Status::Internal("special-key rebuild stopped");
+    SpecialKeyFilter::Bits old;
+    // Under the barrier: no meta Put is buffered and uncommitted now.
+    quiesced = engine_.Quiesce([&] { old = filter_.Install(std::move(next)); });
+    old = SpecialKeyFilter::Bits();  // the previous bits are freed here, outside the gate
+  }
   if (!quiesced.ok()) return quiesced;
   auto scanned = ScanSpecialKeys(storage_, filter_, stop_);
   if (!scanned.ok()) return scanned.status();                             // stays kBuilding

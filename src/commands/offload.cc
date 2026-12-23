@@ -21,6 +21,7 @@ namespace larderkv {
 namespace {
 
 thread_local const std::atomic<bool>* t_inline_cancel = nullptr;  // the outermost InlineScanScope's flag
+thread_local bool t_offload_inline = false;                       // RunInline's work is running
 
 std::string EncodedError(int protocol, std::string_view message) {
   resp::ReplyBuilder reply(protocol);
@@ -71,14 +72,22 @@ void RunInline(ExecContext& ctx, const OffloadWork& work, bool allow_while_loadi
   resp::ReplyBuilder reply(ctx.reply.protocol());
   std::optional<Engine::LoadingReadScope> during_load;
   if (allow_while_loading) during_load.emplace();
-  const Status st = ctx.server.engine().Snapshot(
-      [&](ReadView& view, int64_t now_ms) { return work(view, now_ms, cancel, reply); });
+  const Status st = ctx.server.engine().Snapshot([&](ReadView& view, int64_t now_ms) {
+    const bool outer = std::exchange(t_offload_inline, true);
+    struct Restore {
+      bool v;
+      ~Restore() { t_offload_inline = v; }
+    } restore{outer};
+    return work(view, now_ms, cancel, reply);
+  });
   if (IsScanCancelled(st)) return ReplyInlineScanCancelled(ctx);
   if (!st.ok()) return ReplyError(ctx, st);
   ctx.reply.Raw(reply.buffer());
 }
 
 }  // namespace
+
+bool OffloadWorkRunsInline() { return t_offload_inline; }
 
 void ReplyInlineScanCancelled(ExecContext& ctx) {
   const ScanExecutor& pool = ctx.server.scans();
