@@ -150,8 +150,10 @@ void DbSizeWait(ExecContext& ctx, DbSizeWaitFor wait) {
 // (then the stored count); with dbsize-max-age-ms 0 it always waits for an exact one. Before the first
 // recount it parks until one that saw its writes ends. SCAN (as in Kvrocks) starts a recount and replies OK;
 // FRESH parks until a recount started after the call ends. Inside MULTI or Lua, where a call cannot park,
-// DBSIZE FRESH counts inline, exactly; plain DBSIZE follows the same rule with "wait" replaced by "count
-// inline, exactly": the stored count when an exact one is not cheap.
+// DBSIZE FRESH counts inline, exactly. Plain DBSIZE there counts inline, exactly (on the batch's view, so it
+// sees the batch's own writes) when the last recount was cheap or there are no counts yet; else it answers
+// the stored count, which misses the batch's own uncommitted writes: the accepted large-keyspace trade-off.
+// Seq cannot decide this inside a batch: the batch's writes have not moved it yet.
 void DbSize(ExecContext& ctx, const ArgList& argv) {
   KeyCountCache& counts = ctx.server.key_counts();
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "SCAN")) {
@@ -164,8 +166,10 @@ void DbSize(ExecContext& ctx, const ArgList& argv) {
   // Where the call waits for an exact count, one that cannot park counts inline.
   const auto exact = [&](DbSizeWaitFor wait) { return can_park ? DbSizeWait(ctx, wait) : DbSizeInline(ctx); };
   if (!counts.HasCounts()) return exact(DbSizeWaitFor::kExact);  // first recount (startup, load)
-  if (counts.ExactIsCheap()) {
-    return exact(counts.AlwaysExact() ? DbSizeWaitFor::kExact : DbSizeWaitFor::kExactBounded);
+  if (!can_park) {
+    if (counts.LastRecountCheap()) return DbSizeInline(ctx);
+  } else if (counts.ExactIsCheap()) {
+    return DbSizeWait(ctx, counts.AlwaysExact() ? DbSizeWaitFor::kExact : DbSizeWaitFor::kExactBounded);
   }
   if (const std::optional<uint64_t> n = counts.Get(ctx.session.db)) {
     ctx.reply.Integer(static_cast<int64_t>(*n));

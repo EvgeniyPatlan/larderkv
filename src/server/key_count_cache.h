@@ -68,6 +68,11 @@ class KeyCountCache {
   // there are counts, seq moved since their recount started, and either max_age_ms is 0 or that recount took
   // at most exact_under_ms (0 turns that rule off) from claim to publish, by the monotonic clock.
   bool ExactIsCheap() const;
+  // ExactIsCheap without the seq test: there are counts, and either max_age_ms is 0 or the published recount
+  // took at most exact_under_ms. For a DBSIZE that cannot park (EXEC, Lua): its batch's own writes are not
+  // committed, so seq cannot tell whether the stored count includes them; a cheap recount means an inline
+  // count is cheap too.
+  bool LastRecountCheap() const;
   bool AlwaysExact() const { return max_age_ms_.load(std::memory_order_relaxed) == 0; }
   // cb gets counts that include every write committed before this call: at once if seq has not moved since
   // the published recount started, else from a recount claimed at or after this call's seq (the running one
@@ -110,6 +115,7 @@ class KeyCountCache {
     Status status;
   };
 
+  bool LastRecountCheapLocked() const;  // under mu_
   // Under mu_: claims the next recount (running_ = true).
   Run ClaimLocked();
   // Submits `run`'s job; a refusal ends it as a failure.
