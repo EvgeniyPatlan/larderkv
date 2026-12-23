@@ -73,15 +73,17 @@ void RunInline(ExecContext& ctx, const OffloadWork& work, bool allow_while_loadi
   if (allow_while_loading) during_load.emplace();
   const Status st = ctx.server.engine().Snapshot(
       [&](ReadView& view, int64_t now_ms) { return work(view, now_ms, cancel, reply); });
-  if (IsScanCancelled(st)) {
-    const ScanExecutor& pool = ctx.server.scans();
-    return ctx.reply.Error(pool.stopped() || pool.inline_refused() ? kErrShuttingDown : kErrLoading);
-  }
+  if (IsScanCancelled(st)) return ReplyInlineScanCancelled(ctx);
   if (!st.ok()) return ReplyError(ctx, st);
   ctx.reply.Raw(reply.buffer());
 }
 
 }  // namespace
+
+void ReplyInlineScanCancelled(ExecContext& ctx) {
+  const ScanExecutor& pool = ctx.server.scans();
+  ctx.reply.Error(pool.stopped() || pool.inline_refused() ? kErrShuttingDown : kErrLoading);
+}
 
 InlineScanScope::InlineScanScope(ServerServices& server) {
   if (t_inline_cancel != nullptr) return;  // nested: the outer scope's flag serves

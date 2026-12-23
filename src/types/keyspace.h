@@ -31,7 +31,10 @@ Status FlushAll(WriteTxn& txn);
 // DBSIZE: live keys of db at now_ms; kCountStoredKeys counts every stored key, expired ones included.
 // O(number of stored keys).
 inline constexpr int64_t kCountStoredKeys = 0;  // no deadline is <= 0
-Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms);
+// A set `cancel` (may be null) is polled as ScanCancelPoll (types/scan.h) says; once set the loop stops with
+// ScanCancelledStatus().
+Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms,
+                           const std::atomic<bool>* cancel = nullptr);
 
 // One chunk of a whole-store recount: walks the meta entries of all dbs strictly after `after` (empty = from
 // the start), at most `max_entries`, adding live keys (stored keys when now_ms == kCountStoredKeys; a lost

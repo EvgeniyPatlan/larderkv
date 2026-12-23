@@ -30,6 +30,10 @@ using OffloadWork = std::function<Status(ReadView&, int64_t now_ms, const std::a
 // dropped. allow_while_loading: as Engine::LoadingReadScope (DEBUG, CF6).
 void RunOffloaded(ExecContext& ctx, OffloadWork work, bool allow_while_loading = false);
 
+// Replies the error of an inline scan that IsScanCancelled: kErrShuttingDown when the pool stopped or refuses
+// inline scans, else kErrLoading (a full-sync load).
+void ReplyInlineScanCancelled(ExecContext& ctx);
+
 // Held for the life of a batch that may run a scan inline (EXEC, a script): gives the inline scans of this
 // thread one cancel flag, registered with the scan pool, which a full-sync load (before it waits for the
 // gate the batch holds) and shutdown set. Thread-local: the outermost scope on a thread creates and

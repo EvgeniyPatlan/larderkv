@@ -284,6 +284,49 @@ TEST_F(KeyspaceCmds, DbSizeInsideMultiExact) {
   EXPECT_EQ(h.Run({"EXEC"}), "*2\r\n" + Int(1) + Int(1));  // counted inline, as before
 }
 
+// A transaction's DBSIZE counts what the transaction wrote.
+TEST_F(KeyspaceCmds, DbSizeInExecSeesItsOwnWrites) {
+  for (const char* k : {"a", "b", "c"}) ASSERT_EQ(h.Run({"SET", k, "1"}), kOk);
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  for (const auto& cmd : std::vector<std::vector<std::string>>{{"FLUSHALL"}, {"SET", "a", "1"}, {"DBSIZE"}}) {
+    EXPECT_EQ(h.Run(cmd), "+QUEUED\r\n");
+  }
+  EXPECT_EQ(h.Run({"EXEC"}), "*3\r\n" + std::string(kOk) + std::string(kOk) + Int(1));
+}
+
+// Inside EXEC or Lua, plain DBSIZE follows the same rule as outside: with an exact count not cheap it answers
+// the stored count (here: the rule off, a write since the recount).
+TEST_F(KeyspaceCmds, DbSizeInExecUsesStoredCountWhenExactIsExpensive) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());
+  ASSERT_TRUE(h.services.config_.Set("dbsize-auto-recount-pct", "0", true).ok());  // no background recount
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  EXPECT_EQ(h.Run({"DBSIZE"}), "+QUEUED\r\n");
+  EXPECT_EQ(h.Run({"EXEC"}), "*1\r\n" + Int(0));  // the stored count, not the 1 key
+  EXPECT_EQ(h.Run({"EVAL", "return redis.call('DBSIZE')", "0"}), Int(0));
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), Int(1));  // FRESH stays exact
+  EXPECT_EQ(h.Run({"EVAL", "return redis.call('DBSIZE')", "0"}), Int(1));
+}
+
+TEST_F(KeyspaceCmds, DbSizeInExecBeforeFirstCountIsExact) {
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_FALSE(h.services.key_counts().HasCounts());
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  EXPECT_EQ(h.Run({"DBSIZE"}), "+QUEUED\r\n");
+  EXPECT_EQ(h.Run({"EXEC"}), "*1\r\n" + Int(1));
+}
+
+TEST_F(KeyspaceCmds, DbSizeFreshInExecIsExact) {
+  ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());
+  ASSERT_TRUE(h.services.config_.Set("dbsize-auto-recount-pct", "0", true).ok());
+  EXPECT_EQ(h.Run({"DBSIZE"}), Int(0));
+  EXPECT_EQ(h.Run({"SET", "x", "1"}), kOk);
+  EXPECT_EQ(h.Run({"MULTI"}), kOk);
+  EXPECT_EQ(h.Run({"DBSIZE", "FRESH"}), "+QUEUED\r\n");
+  EXPECT_EQ(h.Run({"EXEC"}), "*1\r\n" + Int(1));
+}
+
 TEST_F(KeyspaceCmds, FlushAllZeroesDbSizeAtOnce) {
   ASSERT_TRUE(h.services.config_.Set("dbsize-exact-under-ms", "0", true).ok());  // the stored count
   EXPECT_EQ(h.Run({"SET", "a", "1"}), kOk);
