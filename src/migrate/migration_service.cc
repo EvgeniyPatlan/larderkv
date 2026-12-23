@@ -258,14 +258,15 @@ void MigrationService::WaitBeforeRetry(std::chrono::milliseconds delay) {
   worker_cv_.wait_for(lock, delay, [this] { return stopping(); });
 }
 
-void MigrationService::Post(std::function<void()> task) {
+bool MigrationService::Post(std::function<void()> task) {
   {
     std::lock_guard lock(worker_mu_);
-    if (stopping()) return;
+    if (stopping()) return false;
     tasks_.push_back(std::move(task));
     ++posted_;
   }
   worker_cv_.notify_all();
+  return true;
 }
 
 bool MigrationService::AwaitIdle(std::chrono::milliseconds timeout) {

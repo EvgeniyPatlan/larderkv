@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <future>
 #include <string>
 #include <thread>
 #include <utility>
@@ -125,25 +126,132 @@ TEST(ClusterxMigrate, SyncTimesOutWithNilAndTheJobContinues) {  // KM §2.3
   EXPECT_TRUE(WaitState(p, "success")) << "the job continues after a SYNC timeout";
 }
 
+// CLUSTERX FLUSHSLOTS parks its caller while the migration worker erases: the reply, however it arrives.
+std::string FlushSlots(CommandHarness& h, const std::string& ranges) {
+  const std::string reply = h.Run({"CLUSTERX", "FLUSHSLOTS", ranges});
+  if (!reply.empty()) return reply;  // refused, or the erase ended before the connection parked
+  const std::vector<std::string> r = AwaitUnblocked(h);
+  return r.size() == 1 ? r[0] : "<no single reply>";
+}
+
+// Occupies the migration worker until released (at the latest by the destructor), so a task posted after it
+// waits: a flush stays in flight for as long as a test needs.
+class WorkerHold {
+ public:
+  explicit WorkerHold(migrate::MigrationService& m) {
+    std::shared_future<void> gate = release_.get_future().share();
+    m.Post([gate] { gate.wait(); });
+  }
+  ~WorkerHold() { Release(); }
+  WorkerHold(const WorkerHold&) = delete;
+  WorkerHold& operator=(const WorkerHold&) = delete;
+  void Release() {
+    if (!released_) release_.set_value();
+    released_ = true;
+  }
+
+ private:
+  std::promise<void> release_;
+  bool released_ = false;
+};
+
 TEST(ClusterxFlushSlots, ErasesTheRangesAndIsRefusedDuringAJob) {  // D13, gocase TestClusterFlushSlots
   LARDERKV_SKIP_IF_SLOTLESS();
   MigrationPair p;
   for (const char* k : {"b", "bar", "c", "k2"})
     ASSERT_EQ(p.source.Run({"SET", k, "1"}), kOk);  // 3300 5061 7365 449
-  EXPECT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300 449-500"}), kOk);
+  EXPECT_EQ(FlushSlots(p.source, "3300 449-500"), kOk);
   EXPECT_EQ(p.source.Run({"GET", "b"}), kNil);
   EXPECT_EQ(p.source.Run({"GET", "k2"}), kNil);
   EXPECT_EQ(p.source.Run({"GET", "bar"}), Bulk("1"));
   EXPECT_EQ(p.source.Run({"DBSIZE"}), Int(2));
   ASSERT_TRUE(p.source.services.config_.Set("migrate-delay-ms", "60000", true).ok());
   ASSERT_EQ(p.source.Run({"CLUSTERX", "MIGRATE", "5061", kNodeB}), kOk);
-  EXPECT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "7365"}), Err(cluster::kErrFlushWhileMigrating));
+  EXPECT_EQ(FlushSlots(p.source, "7365"), Err(cluster::kErrFlushWhileMigrating));
   p.source_migration().migrator().Stop();
   CommandHarness fresh;  // works on an uninitialised cluster (Kvrocks)
   ClusterHarness f(fresh);
-  EXPECT_EQ(fresh.Run({"CLUSTERX", "FLUSHSLOTS", "0-16383"}), kOk);
+  EXPECT_EQ(FlushSlots(fresh, "0-16383"), kOk);
   fresh.services.replication_.set_role(ReplRole::kReplica);
-  EXPECT_EQ(fresh.Run({"CLUSTERX", "FLUSHSLOTS", "0"}), Err(kErrReadOnlyReplica));  // D13: a write
+  EXPECT_EQ(FlushSlots(fresh, "0"), Err(kErrReadOnlyReplica));  // D13: a write
+}
+
+// Issue #2: the erase runs on the migration worker with the caller parked, so a large flush occupies no
+// network worker; the reply comes after the erase (Kvrocks: FLUSHSLOTS replies once the keys are gone).
+TEST(ClusterxFlushSlots, FlushSlotsRunsOnTheMigrationWorker) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  for (const char* k : {"b", "bar"}) ASSERT_EQ(p.source.Run({"SET", k, "1"}), kOk);  // 3300 5061
+  WorkerHold hold(p.source_migration());
+  EXPECT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), "") << "parked while the worker is busy";
+  ASSERT_NE(p.source.session.blocked, nullptr);
+  SecondClient other(p.source);
+  EXPECT_EQ(other.Run({"GET", "b"}), Bulk("1")) << "not erased before the worker runs it";
+  EXPECT_TRUE(p.source.TakeUnblocked().empty()) << "no reply before the erase";
+  hold.Release();
+  EXPECT_EQ(AwaitUnblocked(p.source), (std::vector<std::string>{kOk}));
+  EXPECT_EQ(other.Run({"GET", "b"}), kNil);
+  EXPECT_EQ(other.Run({"GET", "bar"}), Bulk("1"));
+}
+
+TEST(ClusterxFlushSlots, FlushSlotsWhileFlushingIsRefused) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  ASSERT_EQ(p.source.Run({"SET", "b", "1"}), kOk);
+  WorkerHold hold(p.source_migration());
+  ASSERT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), "");
+  SecondClient other(p.source);
+  EXPECT_EQ(other.Run({"CLUSTERX", "FLUSHSLOTS", "449"}), Err(cluster::kErrFlushSlotsRunning));
+  hold.Release();
+  EXPECT_EQ(AwaitUnblocked(p.source), (std::vector<std::string>{kOk}));
+  EXPECT_EQ(FlushSlots(p.source, "449"), kOk) << "accepted once the flush ended";
+}
+
+TEST(ClusterxFlushSlots, MigrateWhileFlushingIsRefused) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  WorkerHold hold(p.source_migration());
+  ASSERT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), "");
+  SecondClient other(p.source);
+  EXPECT_EQ(other.Run({"CLUSTERX", "MIGRATE", "5061", kNodeB}), Err(cluster::kErrFlushSlotsRunning));
+  EXPECT_EQ(InfoOf(p.source).find("migrating_state: start"), std::string::npos) << "no job started";
+  hold.Release();
+  EXPECT_EQ(AwaitUnblocked(p.source), (std::vector<std::string>{kOk}));
+}
+
+// Review Focus 5: the caller's connection goes away while the erase waits; the erase still runs to the end,
+// nothing is delivered to the gone wait, and the next FLUSHSLOTS is accepted.
+TEST(ClusterxFlushSlots, FlushSlotsCallerDisconnects) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  ASSERT_EQ(p.source.Run({"SET", "b", "1"}), kOk);
+  WorkerHold hold(p.source_migration());
+  ASSERT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), "");
+  ASSERT_NE(p.source.session.blocked, nullptr);
+  ASSERT_TRUE(p.source.session.blocked->Cancel());  // the connection closed
+  p.source.session.blocked.reset();
+  hold.Release();
+  ASSERT_TRUE(p.source_migration().AwaitIdle(std::chrono::seconds(10)));
+  EXPECT_TRUE(p.source.TakeUnblocked().empty());
+  EXPECT_EQ(p.source.Run({"GET", "b"}), kNil) << "the erase finished without its caller";
+  EXPECT_EQ(FlushSlots(p.source, "3300"), kOk);
+}
+
+// Shutdown with a flush queued: the worker still runs the task, the eraser stops before its first delete,
+// the parked caller gets kErrShuttingDown (never left hanging), and a FLUSHSLOTS after it is refused.
+TEST(ClusterxFlushSlots, ShutdownEndsAQueuedFlushWithAReply) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  ASSERT_EQ(p.source.Run({"SET", "b", "1"}), kOk);
+  WorkerHold hold(p.source_migration());
+  ASSERT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), "");
+  std::thread stopper([&p] { p.source_migration().Shutdown(); });
+  while (!p.source_migration().stopping()) std::this_thread::yield();
+  hold.Release();
+  stopper.join();
+  EXPECT_EQ(AwaitUnblocked(p.source), (std::vector<std::string>{Err(kErrShuttingDown)}));
+  EXPECT_EQ(p.source.Run({"GET", "b"}), Bulk("1")) << "stopped before its first delete";
+  EXPECT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), Err(kErrShuttingDown));
 }
 
 TEST(FlushDuringMigration, AFlushCancelsARunningJobAndFailsARunningImport) {  // D10, Writer's notes 1 and 7

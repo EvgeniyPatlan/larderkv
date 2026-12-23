@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cstdint>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -10,6 +12,7 @@
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "migrate/migration_service.h"
+#include "resp/reply_builder.h"
 #include "server/blocking.h"
 
 namespace larderkv {
@@ -24,19 +27,36 @@ struct SyncWait {
 
 std::string OutcomeReply(const Status& st) { return st.ok() ? "+OK\r\n" : "-" + st.message() + "\r\n"; }
 
-migrate::MigrateDone Deliverer(const std::shared_ptr<SyncWait>& wait) {
-  return [wait](const Status& outcome) {
-    std::shared_ptr<BlockedClient> client;
-    {
-      std::lock_guard lock(wait->mu);
-      if (!wait->client) {
-        wait->reply = OutcomeReply(outcome);
-        return;
-      }
-      client = wait->client;
+// Hands `reply` to the parked call, or leaves it in the rendezvous when the call has not parked yet.
+void Deliver(SyncWait& wait, std::string reply) {
+  std::shared_ptr<BlockedClient> client;
+  {
+    std::lock_guard lock(wait.mu);
+    if (!wait.client) {
+      wait.reply = std::move(reply);
+      return;
     }
-    // False when the wait already timed out: the job went on without its caller (KM §2.3).
-    client->Unblock(OutcomeReply(outcome));
+    client = wait.client;
+  }
+  // False when the wait already ended (a timeout, a disconnect): the job went on without its caller (KM
+  // §2.3).
+  client->Unblock(std::move(reply));
+}
+
+migrate::MigrateDone Deliverer(const std::shared_ptr<SyncWait>& wait) {
+  return [wait](const Status& outcome) { Deliver(*wait, OutcomeReply(outcome)); };
+}
+
+// FLUSHSLOTS's outcome, encoded as the command would have replied inline (ReplyError's mapping).
+migrate::MigrateDone FlushDeliverer(const std::shared_ptr<SyncWait>& wait, int protocol, uint64_t client_id) {
+  return [wait, protocol, client_id](const Status& outcome) {
+    resp::ReplyBuilder reply(protocol);
+    if (outcome.ok()) {
+      reply.SimpleString("OK");
+    } else {
+      ReplyError(reply, client_id, outcome);
+    }
+    Deliver(*wait, reply.Take());
   };
 }
 
@@ -75,11 +95,27 @@ void RunMigrate(ExecContext& ctx, const std::vector<cluster::SlotRange>& slots, 
 }
 
 // Parity: the erase does not invalidate WATCH on the flushed keys, as Kvrocks ClearKeysOfSlotRange does not.
+// Issue #2: the erase runs on the migration worker and the caller is parked until it ends (timeout 0), so the
+// reply still comes after the erase, as in Kvrocks; a caller that disconnects meanwhile does not stop it.
 void RunFlushSlots(ExecContext& ctx, const std::vector<cluster::SlotRange>& slots) {
   migrate::MigrationService* m = ctx.server.migration();
   if (m == nullptr) return ctx.reply.Error(cluster::kErrClusterNotEnabled);
-  if (Status st = m->FlushSlots(slots); !st.ok()) return ReplyError(ctx, st);
-  ctx.reply.SimpleString("OK");
+  // CLUSTERX never runs in MULTI or Lua, so there is always a handler; without one, wait here.
+  if (ctx.block == nullptr) {
+    auto ready = std::make_shared<std::promise<Status>>();
+    std::future<Status> outcome = ready->get_future();
+    if (Status st = m->FlushSlotsAsync(slots, [ready](const Status& s) { ready->set_value(s); }); !st.ok()) {
+      return ReplyError(ctx, st);
+    }
+    if (Status st = outcome.get(); !st.ok()) return ReplyError(ctx, st);
+    return ctx.reply.SimpleString("OK");
+  }
+  auto wait = std::make_shared<SyncWait>();
+  if (Status st = m->FlushSlotsAsync(slots, FlushDeliverer(wait, ctx.session.protocol, ctx.session.id));
+      !st.ok()) {
+    return ReplyError(ctx, st);
+  }
+  Park(ctx, wait, /*timeout_s=*/0);
 }
 
 }  // namespace larderkv

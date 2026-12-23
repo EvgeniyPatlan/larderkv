@@ -1,6 +1,7 @@
 // MigrationService's command entries (M7b D10, D12, D13, D20).
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "cluster/cluster_errors.h"
 #include "migrate/migration_service.h"
+#include "types/errors.h"
 
 namespace larderkv::migrate {
 namespace {
@@ -70,6 +72,7 @@ Status MigrationService::Migrate(const std::vector<SlotRange>& ranges, std::stri
     migrator_->WaitIdle(std::chrono::seconds(1));  // the last job published its outcome and is finishing
   }
   if (migrator_->running()) return Err(cluster::kErrAlreadyMigrating);
+  if (FlushSlotsRunning()) return Err(cluster::kErrFlushSlotsRunning);
   if (OverlapsFence(*s, ranges[0])) return Err(cluster::kErrSlotMigrated);
   if (Status st = Mutate([&job](cluster::SlotStates& next) {
         next.job = cluster::SourceJob{job.range, job.dst_id, job.dst_host, job.dst_port,
@@ -102,11 +105,29 @@ bool MigrationService::ImportRunning() const {
   return import.has_value() && import->state == cluster::ImportState::kStart;
 }
 
-Status MigrationService::FlushSlots(const std::vector<SlotRange>& ranges) {
+Status MigrationService::FlushSlotsAsync(const std::vector<SlotRange>& ranges, MigrateDone done) {
   std::lock_guard lock(migrate_mu_);
   if (MigrationRunning()) return Err(cluster::kErrFlushWhileMigrating);
-  for (SlotRange r : ranges) {
-    if (Status st = EraseRange(r, /*background=*/false); !st.ok()) return st;
+  if (FlushSlotsRunning()) return Err(cluster::kErrFlushSlotsRunning);
+  flush_running_.store(true, std::memory_order_release);
+  const bool posted = Post([this, ranges, done = std::move(done)] {
+    Status st = Status::Ok();
+    try {  // the mark is cleared and `done` called however the erase ends
+      for (SlotRange r : ranges) {
+        st = EraseRange(r, /*background=*/true);
+        if (!st.ok()) break;
+      }
+    } catch (const std::exception& e) {
+      st = Status::IOError(e.what());
+    }
+    if (!st.ok() && stopping()) st = Err(kErrShuttingDown);
+    flush_running_.store(false,
+                         std::memory_order_release);  // before the reply: the next FLUSHSLOTS is accepted
+    if (done) done(st);
+  });
+  if (!posted) {  // Shutdown: the worker takes no more tasks
+    flush_running_.store(false, std::memory_order_release);
+    return Err(kErrShuttingDown);
   }
   return Status::Ok();
 }

@@ -142,9 +142,16 @@ class MigrationService {
   // IMPORT <R> 2 that follows (final review I1). Left: a FLUSH whose OnFlush runs after PublishSuccess's
   // halted() check; it lands after the slot moved, so it only clears the source's stale copy.
   void OnFlush();
-  // D13: refused while a job is in start; the check and the erase run under migrate_mu_, so no MIGRATE starts
-  // in between.
-  Status FlushSlots(const std::vector<cluster::SlotRange>& ranges);
+  // CLUSTERX FLUSHSLOTS (D13; issue #2: the erase occupies no network worker). Under migrate_mu_: refused
+  // while a job is in start (kErrFlushWhileMigrating) or another flush runs (kErrFlushSlotsRunning); else the
+  // flush is marked running and the erase posted to the migrate worker, and Ok is returned. The task erases
+  // each range in order (1024-delete transactions, with the CLIENT PAUSE hooks: its caller's command has
+  // ended; one attempt, so BUSY is returned), clears the mark, then calls `done` (may be null) with the first
+  // failure or Ok; Shutdown stops the erase between transactions and `done` gets kErrShuttingDown. The mark
+  // is cleared without migrate_mu_ (an atomic), so the worker never takes it. Migrate refuses while it is
+  // set.
+  Status FlushSlotsAsync(const std::vector<cluster::SlotRange>& ranges, MigrateDone done);
+  bool FlushSlotsRunning() const { return flush_running_.load(std::memory_order_acquire); }
   bool MigrationRunning() const;  // a job in start (CLUSTER RESET, FLUSHSLOTS)
   bool ImportRunning() const;     // an import in start (CLUSTER RESET)
   // CLUSTER RESET succeeded (D15, D20): migrated, cleanup and imported ranges and their fences go; a success
@@ -165,7 +172,7 @@ class MigrationService {
   // worker clears the states (a replica holds none, D21; a later promotion restores them from the record).
   void OnDemoted();
 
-  void Post(std::function<void()> task);              // the migrate worker, FIFO; dropped after Shutdown
+  bool Post(std::function<void()> task);  // the migrate worker, FIFO; dropped (false) after Shutdown
   bool AwaitIdle(std::chrono::milliseconds timeout);  // true once every task posted before the call ran
   void Shutdown();                                    // idempotent: stops the worker
   bool stopping() const { return stop_.load(std::memory_order_acquire); }
@@ -225,7 +232,11 @@ class MigrationService {
 
   MigrationDeps deps_;
   std::mutex record_mu_;
-  std::mutex migrate_mu_;  // Migrate, FlushSlots, ResetCluster: each one's checks and its change, together
+  std::mutex
+      migrate_mu_;  // Migrate, FlushSlotsAsync, ResetCluster: each one's checks and its change, together
+  // A FLUSHSLOTS erase posted or running: set under migrate_mu_ by FlushSlotsAsync, cleared by its worker
+  // task (no lock: the worker never takes migrate_mu_).
+  std::atomic<bool> flush_running_{false};
   // Restore generations: Restore/OnPromoted bump requested; a restore (or its skip) marks it applied, under
   // record_mu_. Pending while they differ.
   std::atomic<uint64_t> restore_requested_{0};
