@@ -1,6 +1,7 @@
 #include "types/zset_type.h"
 
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <optional>
 
@@ -143,8 +144,9 @@ Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& ra
                          const ScoredFn& fn) {
   if (!c.exists() || LexRangeEmpty(range)) return Status::Ok();
   using Kind = LexBound::Kind;
-  if (range.min.kind == Kind::kPlusInf || range.max.kind == Kind::kMinusInf)
-    return WalkLexRange(view, c, range, reverse, fn);  // degenerate bounds: keep the walk's answer
+  // A min of "+" or a max of "-" (always exclusive, ParseLexItem) makes LexRangeEmpty true: below, min is
+  // "-" or a value and max is "+" or a value.
+  assert(range.min.kind != Kind::kPlusInf && range.max.kind != Kind::kMinusInf);
   auto shared = SharedScore(view, c);
   if (!shared.ok()) return shared.status();
   if (!*shared)
