@@ -1,6 +1,5 @@
 #include "types/zset_type.h"
 
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <optional>
@@ -17,7 +16,8 @@ namespace {
 
 constexpr auto kZSet = encoding::ValueType::kZSet;
 
-std::atomic<uint64_t> g_entries_visited{0};
+// Per-thread so counting costs nothing across workers; read only by tests (ZScoreEntriesVisitedForTest).
+thread_local uint64_t t_entries_visited = 0;
 
 std::string OrderKey(const Collection& c, double score, std::string_view member) {
   return encoding::EncodeZScoreKey(c.db, c.slot, c.obj.meta.oid, score, member);
@@ -31,7 +31,7 @@ Status Scan(ReadView& view, std::string lower, std::string upper, bool reverse, 
   if (!it.ok()) return it.status();
   Status st = reverse ? (*it)->SeekToLast() : (*it)->SeekToFirst();
   for (; st.ok() && (*it)->Valid(); st = reverse ? (*it)->Prev() : (*it)->Next()) {
-    g_entries_visited.fetch_add(1, std::memory_order_relaxed);
+    ++t_entries_visited;
     encoding::ZScoreKey k;
     if (!encoding::DecodeZScoreKey((*it)->key(), &k)) return Status::Corruption("bad zscore key");
     auto more = fn(k.score, k.member);
@@ -43,7 +43,8 @@ Status Scan(ReadView& view, std::string lower, std::string upper, bool reverse, 
 
 }  // namespace
 
-uint64_t ZScoreEntriesVisitedForTest() { return g_entries_visited.load(std::memory_order_relaxed); }
+// Test-only: zscore entries visited by iterations on the calling thread (declared in the tests).
+uint64_t ZScoreEntriesVisitedForTest() { return t_entries_visited; }
 
 std::string EncodeRawScore(double score) {
   std::string out;

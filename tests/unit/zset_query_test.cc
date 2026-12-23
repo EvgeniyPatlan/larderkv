@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 
@@ -13,6 +14,9 @@
 #include "types/zset_type.h"
 
 namespace larderkv {
+
+uint64_t ZScoreEntriesVisitedForTest();  // test-only counter, defined in zset_type.cc
+
 namespace {
 
 using Members = std::vector<std::string>;
@@ -228,18 +232,59 @@ TEST_F(LexSeekTest, LexSeekMatchesWalk) {
 }
 
 TEST_F(LexSeekTest, LexSeekExaminesOnlyTheRange) {
-  SeedN("big", 100000);
+  SeedN("big", 20000);
   const uint64_t before = ZScoreEntriesVisitedForTest();
-  EXPECT_EQ(LexCount("big", "[m00099000", "+"), 1000);
+  EXPECT_EQ(LexCount("big", "[m00019000", "+"), 1000);
   EXPECT_LT(ZScoreEntriesVisitedForTest() - before, 2000u);
 
   const uint64_t b2 = ZScoreEntriesVisitedForTest();
-  EXPECT_EQ(Range(Lex("[m00099000", "+", false, 0, 5), "big").size(), 5u);
+  EXPECT_EQ(Range(Lex("[m00019000", "+", false, 0, 5), "big").size(), 5u);
   EXPECT_LT(ZScoreEntriesVisitedForTest() - b2, 100u);
 
   const uint64_t b3 = ZScoreEntriesVisitedForTest();  // reverse: seek to the upper bound
   EXPECT_EQ(Range(Lex("-", "[m00000010", true, 0, 5), "big").size(), 5u);
   EXPECT_LT(ZScoreEntriesVisitedForTest() - b3, 100u);
+}
+
+TEST_F(LexSeekTest, LexSeekBinaryAndPrefixMembers) {
+  const Members members = {
+      "",   "a",    std::string("a\0", 2), std::string("a\0\0", 3), "a\xff", "\xff", "\xff\xff", "b",
+      "ab", "a\x01"};
+  Members sorted = members;
+  std::sort(sorted.begin(), sorted.end());
+  std::vector<std::string> bounds = {"-", "+"};
+  for (const auto& m : members) {
+    bounds.push_back("[" + m);
+    bounds.push_back("(" + m);
+  }
+  for (double score : {0.0, -0.0, -3.5}) {
+    const std::string key = "bin" + std::to_string(score) + (std::signbit(score) ? "n" : "p");
+    std::vector<ScoreMember> pairs;
+    for (const auto& m : members) pairs.push_back({score, m});
+    Seed(key, pairs);
+    for (const auto& lo : bounds) {
+      for (const auto& hi : bounds) {
+        for (bool rev : {false, true}) {
+          const RangeSpec s = Lex(lo, hi, rev);
+          EXPECT_EQ(Range(s, key), Reference(sorted, s)) << "score=" << score << " rev=" << rev;
+        }
+        EXPECT_EQ(LexCount(key, lo, hi), static_cast<int64_t>(Reference(sorted, Lex(lo, hi)).size()));
+      }
+    }
+  }
+}
+
+TEST_F(LexSeekTest, LexSeekTakenOnZeroAndNegativeScores) {
+  for (double score : {-0.0, -7.25}) {
+    const std::string key = std::signbit(score) && score == 0 ? "negzero" : "neg";
+    SeedN(key, 300, score);
+    const uint64_t before = ZScoreEntriesVisitedForTest();
+    EXPECT_EQ(LexCount(key, "[m00000200", "[m00000204"), 5);
+    EXPECT_LT(ZScoreEntriesVisitedForTest() - before, 20u) << "the walk would visit ~200";
+    const uint64_t b2 = ZScoreEntriesVisitedForTest();
+    EXPECT_EQ(Range(Lex("[m00000200", "[m00000204", true), key).size(), 5u);
+    EXPECT_LT(ZScoreEntriesVisitedForTest() - b2, 20u);
+  }
 }
 
 TEST_F(LexSeekTest, LexOnMixedScoresKeepsTheWalk) {
