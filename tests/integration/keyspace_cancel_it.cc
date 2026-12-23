@@ -132,6 +132,31 @@ void SigtermDuringInlineKeysExitsFast(bool in_exec) {
   EXPECT_LT(std::chrono::steady_clock::now() - t0, 2s);
 }
 
+// DEBUG DIGEST of one huge hash: the walk sits inside a single key, so only a per-element poll can stop it.
+TEST(KeyspaceCancelIT, SigtermDuringDigestOfOneHugeKeyExitsFast) {
+  TestServer server(LARDERKV_SERVER_BIN, SlowScans(4000));  // 5000 fields: the digest takes 20 s
+  auto c = RespClient::Connect(server.port(), 60s);
+  ASSERT_NE(c, nullptr);
+  constexpr int kPerCommand = 500;
+  for (int base = 0; base < kKeys; base += kPerCommand) {
+    std::vector<std::string> argv{"HSET", "big"};
+    for (int i = base; i < base + kPerCommand; ++i) {
+      argv.push_back("f" + std::to_string(i));
+      argv.push_back("v");
+    }
+    ASSERT_EQ(c->Command(argv).integer, kPerCommand);
+  }
+  auto digest = RespClient::Connect(server.port(), 60s);
+  ASSERT_NE(digest, nullptr);
+  ASSERT_TRUE(digest->Send({"DEBUG", "DIGEST"}));
+  ASSERT_TRUE(WaitFor([&] { return ScanJobsRunning(*c) == 1; }, 10s));
+  std::this_thread::sleep_for(1s);
+  ASSERT_EQ(ScanJobsRunning(*c), 1) << "the digest ended before SIGTERM";
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(server.Terminate(), 0);
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 2s);
+}
+
 TEST(KeyspaceCancelIT, SigtermDuringExecKeysExitsFast) { SigtermDuringInlineKeysExitsFast(true); }
 
 TEST(KeyspaceCancelIT, SigtermDuringEvalKeysExitsFast) { SigtermDuringInlineKeysExitsFast(false); }

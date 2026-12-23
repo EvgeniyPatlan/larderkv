@@ -6,8 +6,10 @@
 #include "encoding/key_codec.h"
 #include "encoding/key_layout.h"
 #include "encoding/object_codec.h"
+#include "exec/scan_barrier.h"
 #include "types/errors.h"
 #include "types/sample.h"
+#include "types/scan.h"
 
 namespace larderkv {
 namespace {
@@ -125,12 +127,19 @@ Result<bool> RemoveElement(WriteTxn& txn, Collection& c, std::string_view field)
 }
 
 Status ForEachElement(ReadView& view, const Collection& c, const ElementFn& fn) {
+  return ForEachElement(view, c, fn, nullptr);
+}
+
+Status ForEachElement(ReadView& view, const Collection& c, const ElementFn& fn,
+                      const std::atomic<bool>* cancel) {
   if (!c.exists()) return Status::Ok();
   auto it = ElementIterator(view, c);
   if (!it.ok()) return it.status();
   const size_t skip = c.Prefix().size();
   Status st = (*it)->SeekToFirst();
-  for (; st.ok() && (*it)->Valid(); st = (*it)->Next()) {
+  size_t n = 0;
+  for (; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     if (!fn((*it)->key().substr(skip), (*it)->value())) return Status::Ok();
   }
   return st;

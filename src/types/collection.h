@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -63,6 +64,10 @@ Result<bool> RemoveElement(WriteTxn& txn, Collection& c, std::string_view field)
 // Visits the elements in byte order of their fields; fn returns false to stop early.
 using ElementFn = std::function<bool(std::string_view field, std::string_view value)>;
 Status ForEachElement(ReadView& view, const Collection& c, const ElementFn& fn);
+// As above, polling `cancel` (may be null) per element as ScanCancelPoll says; once set the walk stops with
+// ScanCancelledStatus().
+Status ForEachElement(ReadView& view, const Collection& c, const ElementFn& fn,
+                      const std::atomic<bool>* cancel);
 // One pass visiting the element at each position of `sorted_positions` (ascending; a repeated
 // position is visited repeatedly). Corruption if the collection holds fewer elements than its size.
 Status IterateRange(ReadView& view, const Collection& c, const std::vector<uint64_t>& sorted_positions,
