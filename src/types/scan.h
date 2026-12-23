@@ -64,8 +64,13 @@ Status MatchingKeys(ReadView& view, uint8_t db, std::string_view pattern, int64_
                     std::vector<std::string>* out, const std::atomic<bool>* cancel = nullptr);
 // Slotless RANDOMKEY: live keys examined per call (kvrocks redis_db.h RANDOM_KEY_SCAN_LIMIT).
 inline constexpr size_t kRandomKeyBatch = 60;
-// A random live key of db; nullopt if db has none. Slotted: the first live key from a random slot on,
-// wrapping around. Slotless (no slot to seek to; kvrocks Database::RandomKey): one of the next
+// RANDOMKEY gives up (nil) after this many attempts, each examining at most kRandomKeyMaxSkip meta entries:
+// a long run of expired, unreaped keys must not stall the worker.
+inline constexpr int kRandomKeyAttempts = 100;
+inline constexpr size_t kRandomKeyMaxSkip = 1024;
+// A random live key of db; nullopt if db has none (or after the caps above). Slotted: the first live key from
+// a random slot on, wrapping around; each attempt starts at a fresh random slot.
+// Slotless (no slot to seek to; kvrocks Database::RandomKey): one of the next
 // kRandomKeyBatch live keys after the user key `cursor` (empty = from the first), from the first key when
 // none follows; the caller passes the key the previous call returned.
 Result<std::optional<std::string>> RandomKey(ReadView& view, uint8_t db, int64_t now_ms, uint64_t random,
