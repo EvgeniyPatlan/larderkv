@@ -17,10 +17,11 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 - **`CLIENT LIST`, `CLIENT INFO`.**
 
 **Whole-keyspace commands** (what is left after the issue #2 follow-ups)
-- **`KEYS` and `DEBUG DIGEST` inside `MULTI`/`EXEC` or Lua.** They run inline and block the server on a huge keyspace, as in Redis; a full sync's load and SIGTERM cancel them. (`DBSIZE` there returns the stored count on a large keyspace instead.)
+- **`KEYS` inside `MULTI`/`EXEC` or Lua, `DEBUG DIGEST` inside `MULTI`/`EXEC`.** They run inline and block the server on a huge keyspace, as in Redis; a full sync's load and SIGTERM cancel them. (`DBSIZE` there returns the stored count on a large keyspace instead.)
 - **`ZRANK`/`ZREVRANK`/`ZCOUNT` over a large range.** They walk the range; an order-statistic index would make them O(log N).
 - **`RENAME`/`RENAMENX` of a collection across slots.** They copy the whole collection, in O(N); the fix comes with `COPY`/`MOVE`/`SWAPDB`, which need the same move.
 - **`SCAN` among many keys longer than 1 MiB that share their first 1 MiB.** The cursor keeps only that prefix, so each call walks every key sharing it to find where to resume, whatever the `COUNT`.
+- **`CLUSTERX SETNODES`/`SETSLOT` behind a long `CLUSTERX FLUSHSLOTS`.** They wait at most 2 s for the migration worker, so behind a long flush they reply before their slot transition has run.
 - **`REPLICAOF` waits behind a long `EXEC` or script.** Becoming a replica waits for a transaction or script that holds the server to finish.
 
 **Small commands**

@@ -119,6 +119,13 @@ inline constexpr std::string_view kErrFlushWhileMigrating =
 // LarderKV-only: CLUSTERX FLUSHSLOTS erases on the migration worker, one flush at a time; a second FLUSHSLOTS
 // or a MIGRATE while one runs is refused instead of waiting.
 inline constexpr std::string_view kErrFlushSlotsRunning = "ERR FLUSHSLOTS is already running";
+// LarderKV-only: FLUSHSLOTS and an IMPORT start refuse each other instead of waiting (an import start would
+// otherwise wait behind the erase on a network worker); the MIGRATE that sent the IMPORT fails and is
+// retried.
+inline constexpr std::string_view kErrFlushWhileImporting =
+    "ERR Cannot flush slot when import is in progress";
+inline constexpr std::string_view kErrImportWhileFlushing =
+    "ERR Can't import slot while FLUSHSLOTS is running";
 inline constexpr std::string_view kErrResetWhileMigrating = "ERR Can't reset cluster while migrating slot";
 inline constexpr std::string_view kErrResetWhileImporting = "ERR Can't reset cluster while importing slot";
 

@@ -58,7 +58,15 @@ bool SlotImporter::running() const {
 // tasks take it). The no-op Mutate performs a pending promotion restore, which posts its half-import erase;
 // the AwaitIdle then lets that erase and any running cleanup finish, so neither commits after this import's
 // own erase or chunks. An overlapping cleanup found under mu_ is waited for once more.
+// Task 7 rulings 7a/7b: refused at once while a FLUSHSLOTS runs (the AwaitIdle below would wait behind its
+// erase on this network worker); while this start is counted in flight no FLUSHSLOTS is admitted, until its
+// start state is published (MigrationService::FlushSlotsAsync's ordering comment).
 Status SlotImporter::Start(cluster::SlotRange range, uint64_t link) {
+  if (!service_.BeginImportStart()) return Err(cluster::kErrImportWhileFlushing);
+  struct InFlight {
+    MigrationService& service;
+    ~InFlight() { service.EndImportStart(); }
+  } in_flight{service_};
   if (Status st = service_.Mutate([](cluster::SlotStates&) {}); !st.ok()) return st;
   const std::chrono::milliseconds wait = service_.deps().import_worker_wait;
   service_.AwaitIdle(wait);

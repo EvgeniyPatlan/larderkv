@@ -58,6 +58,12 @@ Status CheckMigrate(const cluster::Topology& t, const cluster::SlotStates& s, Sl
   return Status::Ok();
 }
 
+bool ImportOverlaps(const cluster::SlotStates& s, const std::vector<SlotRange>& ranges) {
+  if (!s.import.has_value() || s.import->state != cluster::ImportState::kStart) return false;
+  return std::any_of(ranges.begin(), ranges.end(),
+                     [&s](SlotRange r) { return cluster::Overlaps(s.import->range, r); });
+}
+
 }  // namespace
 
 Status MigrationService::Migrate(const std::vector<SlotRange>& ranges, std::string_view dst_id,
@@ -105,31 +111,62 @@ bool MigrationService::ImportRunning() const {
   return import.has_value() && import->state == cluster::ImportState::kStart;
 }
 
+// FLUSHSLOTS vs IMPORT, no check-then-act window: both checks and changes run under flush_import_mu_. An
+// IMPORT start counts itself in flight (BeginImportStart) before anything else and stops counting only after
+// its start state is published (SlotImporter::Start), so a flush taking the mutex later sees either the
+// count or the published start; an import start taking it after a flush was admitted sees flush_running_.
+// The flush's mark is set before the task is built, and cleared if posting fails or throws.
+// Accepted (ruling 8): CLUSTERX SETNODES/SETSLOT wait at most kTransitionWait (2 s) for the migrate worker,
+// so behind a long flush they reply before their transition ran, as they do behind a long cleanup.
 Status MigrationService::FlushSlotsAsync(const std::vector<SlotRange>& ranges, MigrateDone done) {
   std::lock_guard lock(migrate_mu_);
   if (MigrationRunning()) return Err(cluster::kErrFlushWhileMigrating);
   if (FlushSlotsRunning()) return Err(cluster::kErrFlushSlotsRunning);
-  flush_running_.store(true, std::memory_order_release);
-  const bool posted = Post([this, ranges, done = std::move(done)] {
-    Status st = Status::Ok();
-    try {  // the mark is cleared and `done` called however the erase ends
-      for (SlotRange r : ranges) {
-        st = EraseRange(r, /*background=*/true);
-        if (!st.ok()) break;
-      }
-    } catch (const std::exception& e) {
-      st = Status::IOError(e.what());
+  {
+    std::lock_guard imports(flush_import_mu_);
+    if (import_starts_ > 0 || ImportOverlaps(*deps_.cluster.States(), ranges)) {
+      return Err(cluster::kErrFlushWhileImporting);
     }
-    if (!st.ok() && stopping()) st = Err(kErrShuttingDown);
-    flush_running_.store(false,
-                         std::memory_order_release);  // before the reply: the next FLUSHSLOTS is accepted
-    if (done) done(st);
-  });
+    flush_running_.store(true, std::memory_order_release);
+  }
+  bool posted = false;
+  try {
+    posted = Post([this, ranges, done = std::move(done)] {
+      Status st = Status::Ok();
+      try {  // the mark is cleared and `done` called however the erase ends
+        for (SlotRange r : ranges) {
+          st = EraseWaitingOutBusy(r, /*background=*/true);  // a timed-out script: wait, never half-erase
+          if (!st.ok()) break;
+        }
+      } catch (const std::exception& e) {
+        st = Status::IOError(e.what());
+      }
+      if (!st.ok() && stopping()) st = Err(kErrShuttingDown);
+      // Before the reply: the next FLUSHSLOTS is accepted.
+      flush_running_.store(false, std::memory_order_release);
+      if (done) done(st);
+    });
+  } catch (...) {  // building the task or queueing it threw: the mark must not stick
+    flush_running_.store(false, std::memory_order_release);
+    throw;
+  }
   if (!posted) {  // Shutdown: the worker takes no more tasks
     flush_running_.store(false, std::memory_order_release);
     return Err(kErrShuttingDown);
   }
   return Status::Ok();
+}
+
+bool MigrationService::BeginImportStart() {
+  std::lock_guard lock(flush_import_mu_);
+  if (FlushSlotsRunning()) return false;
+  ++import_starts_;
+  return true;
+}
+
+void MigrationService::EndImportStart() {
+  std::lock_guard lock(flush_import_mu_);
+  --import_starts_;
 }
 
 Status MigrationService::OnReset() {

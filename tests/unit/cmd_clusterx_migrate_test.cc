@@ -254,6 +254,35 @@ TEST(ClusterxFlushSlots, ShutdownEndsAQueuedFlushWithAReply) {
   EXPECT_EQ(p.source.Run({"CLUSTERX", "FLUSHSLOTS", "3300"}), Err(kErrShuttingDown));
 }
 
+// Fix round 1 (ruling 7a): an IMPORT start on a node whose worker runs a flush is refused at once instead of
+// waiting behind the erase on the import link's network worker; the source's MIGRATE fails and is retried.
+TEST(ClusterxFlushSlots, AnImportStartIsRefusedWhileAFlushRuns) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  WorkerHold hold(p.target_migration());
+  ASSERT_EQ(p.target.Run({"CLUSTERX", "FLUSHSLOTS", "5061"}), "");
+  SecondClient link(p.target);
+  EXPECT_EQ(link.Run({"CLUSTER", "IMPORT", "3300", "0"}), Err(cluster::kErrImportWhileFlushing));
+  EXPECT_EQ(InfoOf(p.target).find("import_state: start"), std::string::npos) << "no import started";
+  hold.Release();
+  EXPECT_EQ(AwaitUnblocked(p.target), (std::vector<std::string>{kOk}));
+  EXPECT_EQ(link.Run({"CLUSTER", "IMPORT", "3300", "0"}), kOk) << "accepted once the flush ended";
+}
+
+// Fix round 1 (ruling 7b): FLUSHSLOTS is refused while an import of an overlapping range is in start, and
+// accepted for ranges the import does not touch.
+TEST(ClusterxFlushSlots, FlushSlotsIsRefusedOverAnImportInStart) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  MigrationPair p;
+  SecondClient link(p.target);
+  ASSERT_EQ(link.Run({"CLUSTER", "IMPORT", "3300-3310", "0"}), kOk);
+  EXPECT_EQ(FlushSlots(p.target, "3305"), Err(cluster::kErrFlushWhileImporting));
+  EXPECT_EQ(FlushSlots(p.target, "100 3310-3400"), Err(cluster::kErrFlushWhileImporting));
+  EXPECT_EQ(FlushSlots(p.target, "5061 3311-3400"), kOk);
+  ASSERT_EQ(link.Run({"CLUSTER", "IMPORT", "3300-3310", "1"}), kOk);  // the import ends
+  EXPECT_EQ(FlushSlots(p.target, "3305"), kOk);
+}
+
 TEST(FlushDuringMigration, AFlushCancelsARunningJobAndFailsARunningImport) {  // D10, Writer's notes 1 and 7
   LARDERKV_SKIP_IF_SLOTLESS();
   MigrationPair p;
