@@ -1,7 +1,9 @@
 #include "types/zset_type.h"
 
+#include <atomic>
 #include <bit>
 #include <cmath>
+#include <optional>
 
 #include "common/coding.h"
 #include "common/score_format.h"
@@ -15,6 +17,8 @@ namespace {
 
 constexpr auto kZSet = encoding::ValueType::kZSet;
 
+std::atomic<uint64_t> g_entries_visited{0};
+
 std::string OrderKey(const Collection& c, double score, std::string_view member) {
   return encoding::EncodeZScoreKey(c.db, c.slot, c.obj.meta.oid, score, member);
 }
@@ -27,6 +31,7 @@ Status Scan(ReadView& view, std::string lower, std::string upper, bool reverse, 
   if (!it.ok()) return it.status();
   Status st = reverse ? (*it)->SeekToLast() : (*it)->SeekToFirst();
   for (; st.ok() && (*it)->Valid(); st = reverse ? (*it)->Prev() : (*it)->Next()) {
+    g_entries_visited.fetch_add(1, std::memory_order_relaxed);
     encoding::ZScoreKey k;
     if (!encoding::DecodeZScoreKey((*it)->key(), &k)) return Status::Corruption("bad zscore key");
     auto more = fn(k.score, k.member);
@@ -37,6 +42,8 @@ Status Scan(ReadView& view, std::string lower, std::string upper, bool reverse, 
 }
 
 }  // namespace
+
+uint64_t ZScoreEntriesVisitedForTest() { return g_entries_visited.load(std::memory_order_relaxed); }
 
 std::string EncodeRawScore(double score) {
   std::string out;
@@ -98,9 +105,26 @@ Status ForEachInScoreRange(ReadView& view, const Collection& c, const ScoreRange
               });
 }
 
-Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& range, bool reverse,
-                         const ScoredFn& fn) {
-  if (!c.exists() || LexRangeEmpty(range)) return Status::Ok();
+namespace {
+
+// The score every member shares, or nullopt when the first and last members by score differ.
+Result<std::optional<double>> SharedScore(ReadView& view, const Collection& c) {
+  std::optional<double> first, last;
+  auto take = [](std::optional<double>* out) {
+    return [out](double s, std::string_view) -> Result<bool> {
+      *out = s;
+      return false;
+    };
+  };
+  if (Status st = ForEachByScore(view, c, false, take(&first)); !st.ok()) return st;
+  if (Status st = ForEachByScore(view, c, true, take(&last)); !st.ok()) return st;
+  if (!first || !last || *first != *last) return std::optional<double>();
+  return first;
+}
+
+// Today's linear walk (redis72-zset.md 0.6): from the first member >= min in rank order while <= max.
+Status WalkLexRange(ReadView& view, const Collection& c, const LexRange& range, bool reverse,
+                    const ScoredFn& fn) {
   bool started = false;
   return ForEachByScore(view, c, reverse, [&](double s, std::string_view m) -> Result<bool> {
     const bool before = reverse ? !LexBelowMax(m, range) : !LexAboveMin(m, range);
@@ -110,6 +134,33 @@ Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& ra
     if (!inside) return false;  // the run ends at the first element past the far bound
     return fn(s, m);
   });
+}
+
+}  // namespace
+
+Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& range, bool reverse,
+                         const ScoredFn& fn) {
+  if (!c.exists() || LexRangeEmpty(range)) return Status::Ok();
+  using Kind = LexBound::Kind;
+  if (range.min.kind == Kind::kPlusInf || range.max.kind == Kind::kMinusInf)
+    return WalkLexRange(view, c, range, reverse, fn);  // degenerate bounds: keep the walk's answer
+  auto shared = SharedScore(view, c);
+  if (!shared.ok()) return shared.status();
+  if (!*shared)
+    return WalkLexRange(view, c, range, reverse, fn);  // mixed scores: member order is not key order
+  // One score: the zscore keys sort by member, so the range is a contiguous key span [lower, upper).
+  const std::string base = OrderPrefix(c) + encoding::EncodeScore(NormalizeScore(**shared));
+  std::string lower = base;
+  if (range.min.kind == Kind::kValue) {
+    lower += range.min.value;
+    if (range.min.exclusive) lower.push_back('\0');  // the smallest member above the bound
+  }
+  std::string upper = encoding::PrefixUpperBound(base);
+  if (range.max.kind == Kind::kValue) {
+    upper = base + range.max.value;
+    if (!range.max.exclusive) upper.push_back('\0');  // one past the bound itself
+  }
+  return Scan(view, std::move(lower), std::move(upper), reverse, fn);
 }
 
 Result<ZAddResult> ZsetAdd(WriteTxn& txn, OidAllocator& oids, uint8_t db, std::string_view key,

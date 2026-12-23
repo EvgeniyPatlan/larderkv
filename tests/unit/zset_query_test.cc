@@ -2,9 +2,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+
 #include "storage/memory_storage.h"
 #include "types/object_store.h"
 #include "types/oid_allocator.h"
+#include "types/zset_pop.h"
 #include "types/zset_type.h"
 
 namespace larderkv {
@@ -121,6 +126,133 @@ TEST_F(ZsetQueryTest, ReverseLexEndingBeforePlus) {
   s.reverse = false;
   ASSERT_TRUE(ParseLexRange("[b", "[d", &s.lex).ok());
   EXPECT_EQ(Range(s, "l"), (Members{"b", "c", "d"}));
+}
+
+// ---- lex ranges on equal-score sets seek instead of walking (issue #2 follow-up) ----
+
+struct LexSeekTest : ZsetQueryTest {
+  static std::string Name(int i) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "m%08d", i);
+    return buf;
+  }
+  // Chunked: a very large single ZADD is slow on the in-memory storage's copy-on-write transaction.
+  void SeedN(std::string_view key, int n, double score = 0) {
+    constexpr int kChunk = 1000;
+    for (int base = 0; base < n; base += kChunk) {
+      std::vector<ScoreMember> pairs;
+      for (int i = base; i < std::min(n, base + kChunk); ++i) pairs.push_back({score, Name(i)});
+      Seed(key, pairs);
+    }
+  }
+  static RangeSpec Lex(std::string_view min, std::string_view max, bool rev = false, int64_t off = 0,
+                       int64_t count = -1) {
+    RangeSpec s;
+    s.by = RangeBy::kLex;
+    EXPECT_TRUE(ParseLexRange(min, max, &s.lex).ok());
+    s.reverse = rev;
+    s.offset = off;
+    s.count = count;
+    return s;
+  }
+  int64_t LexCount(std::string_view key, std::string_view min, std::string_view max) {
+    LexRange r;
+    EXPECT_TRUE(ParseLexRange(min, max, &r).ok());
+    auto view = storage.BeginRead();
+    auto n = ZsetLexCount(**view, 0, key, r, 0);
+    EXPECT_TRUE(n.ok());
+    return n.ok() ? *n : -1;
+  }
+  // Reference: filter the sorted member list with the bound predicates.
+  static Members Reference(const Members& sorted, const RangeSpec& s) {
+    Members in;
+    for (const auto& m : sorted) {
+      if (LexAboveMin(m, s.lex) && LexBelowMax(m, s.lex)) in.push_back(m);
+    }
+    if (s.reverse) std::reverse(in.begin(), in.end());
+    Members out;
+    for (int64_t i = s.offset; i < static_cast<int64_t>(in.size()); ++i) {
+      if (s.count >= 0 && static_cast<int64_t>(out.size()) >= s.count) break;
+      out.push_back(in[i]);
+    }
+    return out;
+  }
+};
+
+TEST_F(LexSeekTest, LexSeekMatchesWalk) {
+  // Letter-led members so the "[a, (m]" style bounds bite.
+  Members members;
+  for (int i = 0; i < 1000; ++i) {
+    std::string m;
+    m += static_cast<char>('a' + i % 26);
+    m += std::to_string(i);
+    members.push_back(m);
+  }
+  members.push_back("");  // the empty member
+  std::vector<ScoreMember> pairs;
+  for (const auto& m : members) pairs.push_back({3.5, m});
+  Seed("l", pairs);
+  Members sorted = members;
+  std::sort(sorted.begin(), sorted.end());
+
+  const std::vector<std::pair<std::string, std::string>> bounds = {
+      {"-", "+"},  {"[a", "(m"}, {"(c", "[x"}, {"[c", "[c"}, {"(c", "(c"},    {"[x", "[c"},
+      {"-", "(a"}, {"(zz", "+"}, {"[", "[a"},  {"(", "+"},   {"[a5", "[a52"}, {"(a5", "(a52"},
+      {"[m", "-"}, {"+", "+"},   {"-", "-"},   {"+", "-"},   {"[\xff", "+"}};
+  for (const auto& [lo, hi] : bounds) {
+    for (bool rev : {false, true}) {
+      for (auto [off, count] :
+           std::vector<std::pair<int64_t, int64_t>>{{0, -1}, {5, 10}, {0, 3}, {2000, 5}}) {
+        const RangeSpec s = Lex(lo, hi, rev, off, count);
+        EXPECT_EQ(Range(s, "l"), Reference(sorted, s)) << lo << " " << hi << " rev=" << rev << " off=" << off;
+      }
+    }
+    const RangeSpec all = Lex(lo, hi);
+    EXPECT_EQ(LexCount("l", lo, hi), static_cast<int64_t>(Reference(sorted, all).size())) << lo << " " << hi;
+  }
+
+  // ZREMRANGEBYLEX over a seek range removes exactly the reference set.
+  const RangeSpec rm = Lex("(c", "[x");
+  const Members expect_removed = Reference(sorted, rm);
+  int64_t removed = 0;
+  ASSERT_TRUE(Write([&](WriteTxn& t) {
+                auto r = ZsetRemoveRange(t, 0, "l", rm, 0);
+                if (r.ok()) removed = *r;
+                return r.status();
+              }).ok());
+  EXPECT_EQ(removed, static_cast<int64_t>(expect_removed.size()));
+  Members remaining;
+  std::set_difference(sorted.begin(), sorted.end(), expect_removed.begin(), expect_removed.end(),
+                      std::back_inserter(remaining));
+  EXPECT_EQ(Range(Lex("-", "+"), "l"), remaining);
+}
+
+TEST_F(LexSeekTest, LexSeekExaminesOnlyTheRange) {
+  SeedN("big", 100000);
+  const uint64_t before = ZScoreEntriesVisitedForTest();
+  EXPECT_EQ(LexCount("big", "[m00099000", "+"), 1000);
+  EXPECT_LT(ZScoreEntriesVisitedForTest() - before, 2000u);
+
+  const uint64_t b2 = ZScoreEntriesVisitedForTest();
+  EXPECT_EQ(Range(Lex("[m00099000", "+", false, 0, 5), "big").size(), 5u);
+  EXPECT_LT(ZScoreEntriesVisitedForTest() - b2, 100u);
+
+  const uint64_t b3 = ZScoreEntriesVisitedForTest();  // reverse: seek to the upper bound
+  EXPECT_EQ(Range(Lex("-", "[m00000010", true, 0, 5), "big").size(), 5u);
+  EXPECT_LT(ZScoreEntriesVisitedForTest() - b3, 100u);
+}
+
+TEST_F(LexSeekTest, LexOnMixedScoresKeepsTheWalk) {
+  // Walk semantics (redis72-zset.md 0.6): score order b(1) d(2) a(3) c(4) e(5); the run starts at the first
+  // member >= min in rank order and stops at the first member past max. Expected values pinned from the
+  // pre-change implementation.
+  Seed("mx", {{3, "a"}, {1, "b"}, {4, "c"}, {2, "d"}, {5, "e"}});
+  EXPECT_EQ(Range(Lex("[a", "[c"), "mx"), (Members{"b"}));
+  EXPECT_EQ(Range(Lex("(b", "+"), "mx"), (Members{"d", "a", "c", "e"}));
+  EXPECT_EQ(Range(Lex("[c", "[d"), "mx"), (Members{"d", "a", "c"}));
+  EXPECT_EQ(Range(Lex("-", "[a", true), "mx"), (Members{"a", "d", "b"}));
+  EXPECT_EQ(Range(Lex("-", "+"), "mx"), (Members{"b", "d", "a", "c", "e"}));
+  EXPECT_EQ(LexCount("mx", "[a", "[c"), 1);
 }
 
 TEST_F(ZsetQueryTest, Rank) {

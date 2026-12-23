@@ -79,4 +79,8 @@ Status ForEachInScoreRange(ReadView& view, const Collection& c, const ScoreRange
 Status ForEachInLexRange(ReadView& view, const Collection& c, const LexRange& range, bool reverse,
                          const ScoredFn& fn);
 
+// Test hook: the number of zscore entries visited by every iteration in this process so far. A work bound
+// is asserted on the difference of two reads, never on wall-clock time.
+uint64_t ZScoreEntriesVisitedForTest();
+
 }  // namespace larderkv
