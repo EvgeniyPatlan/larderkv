@@ -127,7 +127,8 @@ void Exec(ExecContext& ctx, const ArgList&) {
     return ctx.reply.Error(kErrExecAbort);
   }
   // Before the gate, for the batch's life: a load cancels the queue's inline scans (KEYS, DEBUG DIGEST)
-  // before it waits for the gate the batch holds; so does shutdown.
+  // before it waits for the gate the batch holds; so does shutdown. So a DEBUG DIGEST (allowed while
+  // loading, CF6) in an EXEC registered while a load is pending, or before one starts, answers -LOADING.
   const InlineScanScope inline_scans(ctx.server);
   auto batch = ctx.server.engine().BeginBatch();
   if (!batch.ok()) {

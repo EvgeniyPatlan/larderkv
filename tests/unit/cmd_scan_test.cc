@@ -492,6 +492,29 @@ TEST_F(ScanCmds, CancelledKeysInExecAfterStopIsShuttingDown) {
   EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrShuttingDown));
 }
 
+// Fix round 1: while a load is pending a new scope's flag is already set; once it drops, a new one is clear.
+TEST_F(ScanCmds, InlineScopeWhileALoadIsPendingStartsCancelled) {
+  h.services.scans().RaiseLoadPending();
+  {
+    const InlineScanScope scope(h.services);
+    ASSERT_NE(InlineScanScope::Current(), nullptr);
+    EXPECT_TRUE(InlineScanScope::Current()->load());
+  }
+  h.services.scans().DropLoadPending();
+  const InlineScanScope scope(h.services);
+  ASSERT_NE(InlineScanScope::Current(), nullptr);
+  EXPECT_FALSE(InlineScanScope::Current()->load());
+}
+
+// Shutdown's RefuseInline (before the pool stops) answers as shutdown too.
+TEST_F(ScanCmds, CancelledKeysInExecAfterRefuseInlineIsShuttingDown) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  h.services.scans().RefuseInline();
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrShuttingDown));
+}
+
 TEST_F(ScanCmds, RandomKey) {
   EXPECT_EQ(Run({"RANDOMKEY"}), kNil);
   EXPECT_EQ(Run({"SET", "only", "v"}), kOk);

@@ -69,12 +69,6 @@ void Engine::CancelScans() {
   if (scan_barrier_ != nullptr) scan_barrier_->CancelAllAndWait();
 }
 
-// Before the barrier takes the gate: an EXEC or script holds it for its whole batch, so a scan it runs
-// inline would otherwise make the load wait for the whole scan.
-void Engine::CancelInlineScans() {
-  if (scan_barrier_ != nullptr) scan_barrier_->CancelInline();
-}
-
 Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
                          std::optional<encoding::KeyLayout> layout) {
   if (repl_log_ == nullptr || !repl_log_->fenced())
@@ -83,7 +77,10 @@ Status Engine::BeginLoad(const std::vector<encoding::ReplOp>& extra,
   if (layout) return BeginLoadAdopting(extra, *layout);
   {
     [[maybe_unused]] const engine_internal::ReentryCheck reentry;
-    CancelInlineScans();
+    // Before the barrier takes the gate: an EXEC or script holds it for its whole batch, so a scan it runs
+    // inline would otherwise make the load wait for the whole scan. Until loading_ is raised, one that
+    // registers later starts cancelled (it could win the gate first).
+    const LoadPendingGuard pending(scan_barrier_);
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);
@@ -103,7 +100,10 @@ Status Engine::BeginLoadAdopting(const std::vector<encoding::ReplOp>& extra, enc
   Status st;
   {
     [[maybe_unused]] const engine_internal::ReentryCheck reentry;
-    CancelInlineScans();
+    // Before the barrier takes the gate: an EXEC or script holds it for its whole batch, so a scan it runs
+    // inline would otherwise make the load wait for the whole scan. Until loading_ is raised, one that
+    // registers later starts cancelled (it could win the gate first).
+    const LoadPendingGuard pending(scan_barrier_);
     std::lock_guard barrier(gate_);  // every command holding the gate finishes first (D6), busy or not
     if (loading()) return Status::Internal("a full-sync load is already running");
     loading_.store(true, std::memory_order_release);

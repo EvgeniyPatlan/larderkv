@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -163,6 +164,43 @@ TEST(KeyspaceCancelIT, FullSyncCancelsExecKeys) {
   ASSERT_TRUE(WaitFor([&] { return InfoField(*r, "persistence", "loading") == 0; }, 120s));
   ASSERT_TRUE(WaitFor([&] { return r->Command({"GET", "k999"}).str == "v"; }, 60s));  // the load took
   EXPECT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, m->Command({"DBSIZE", "FRESH"}).integer);
+}
+
+// Fix round 1: on a replica with a live stream the applier waits for the gate an EXEC scanning inline holds,
+// and shutdown joins the applier: the inline scan must be cancelled before that.
+TEST(KeyspaceCancelIT, SigtermOnReplicaDuringExecKeysExitsFast) {
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN, SlowScans(4000));  // KEYS: 20 s
+  auto m = RespClient::Connect(master.port(), 60s);
+  ASSERT_NE(m, nullptr);
+  ASSERT_TRUE(LoadKeys(*m, kKeys, 1));
+  auto r = RespClient::Connect(replica.port(), 60s);
+  ASSERT_NE(r, nullptr);
+  ASSERT_EQ(r->Command({"REPLICAOF", "127.0.0.1", std::to_string(master.port())}).str, "OK");
+  ASSERT_TRUE(WaitFor(
+      [&] {
+        return InfoString(*r, "replication", "master_link_status") == "up" &&
+               InfoField(*r, "persistence", "loading") == 0 &&
+               r->Command({"EXISTS", "key:4999"}).integer == 1;
+      },
+      120s));
+  auto keys = RespClient::Connect(replica.port(), 60s);
+  ASSERT_NE(keys, nullptr);
+  StartInlineKeys(*keys, /*in_exec=*/true);
+  std::atomic<bool> stop_writes{false};
+  std::thread writer([&] {  // the live stream: the applier soon waits for the gate EXEC holds
+    auto w = RespClient::Connect(master.port(), 60s);
+    for (int i = 0; w != nullptr && !stop_writes.load(); ++i) {
+      if (w->Command({"SET", "live", std::to_string(i)}).str != "OK") break;
+      std::this_thread::sleep_for(10ms);
+    }
+  });
+  std::this_thread::sleep_for(500ms);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(replica.Terminate(), 0);
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 2s);
+  stop_writes = true;
+  writer.join();
 }
 
 }  // namespace

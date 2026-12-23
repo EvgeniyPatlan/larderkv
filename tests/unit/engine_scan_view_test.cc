@@ -168,6 +168,7 @@ class RecordingBarrier final : public ScanBarrier {
 
   void CancelAllAndWait() override {
     ++calls;
+    pending_at_cancel_all = pending;
     busy_ = true;  // a reader that would wait for the gate answers BUSY instead
     std::thread probe([&] { probe_status = engine_.Read(kNoRead); });
     probe.join();
@@ -178,8 +179,11 @@ class RecordingBarrier final : public ScanBarrier {
   }
 
   // Issue #2 follow-up: before the gate, so an EXEC or script holding it (its scan inline) ends first.
+  void RaiseLoadPending() override { ++pending; }
+  void DropLoadPending() override { --pending; }
   void CancelInline() override {
     ++inline_calls;
+    pending_at_inline = pending;
     inline_before_cancel_all = calls == 0;
     busy_ = true;  // as above: a reader that would wait for the gate answers BUSY instead
     std::thread probe([&] { inline_probe_status = engine_.Read(kNoRead); });
@@ -189,6 +193,9 @@ class RecordingBarrier final : public ScanBarrier {
 
   int calls = 0;
   int inline_calls = 0;
+  int pending = 0;
+  int pending_at_inline = 0;
+  int pending_at_cancel_all = 0;
   bool inline_before_cancel_all = false;
   Status inline_probe_status = Status::Internal("never probed");
   Status probe_status = Status::Internal("never probed");
@@ -219,6 +226,9 @@ void ExpectCalledUnderExclusiveGate(std::optional<encoding::KeyLayout> adopt) {
   EXPECT_EQ(barrier.inline_calls, 1);
   EXPECT_TRUE(barrier.inline_before_cancel_all);
   EXPECT_TRUE(barrier.inline_probe_status.ok()) << barrier.inline_probe_status.ToString();  // gate free
+  EXPECT_EQ(barrier.pending_at_inline, 1);      // raised before the cancel
+  EXPECT_EQ(barrier.pending_at_cancel_all, 1);  // still raised until loading_ is
+  EXPECT_EQ(barrier.pending, 0);                // dropped once the load began
   ASSERT_TRUE(replica.engine.AbortLoad().ok());
   EXPECT_EQ(barrier.calls, 1);  // only a load's start cancels scans
   EXPECT_EQ(barrier.inline_calls, 1);

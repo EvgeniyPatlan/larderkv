@@ -350,5 +350,39 @@ TEST(ScanExecutor, CancelInlineRacesRegistrations) {
   canceller.join();
 }
 
+// Fix round 1: a load between its CancelInline and raising loading_ makes new registrations start cancelled,
+// so an EXEC that wins the gate before the load cannot scan uncancelled. Counted: two loads, two drops.
+TEST(ScanExecutor, RegisterInlineWhileALoadIsPendingIsCancelled) {
+  ScanExecutor ex(1, 4);
+  ex.RaiseLoadPending();
+  ex.RaiseLoadPending();
+  auto first = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(first); }
+  EXPECT_TRUE(first->load());
+  ex.DropLoadPending();
+  auto second = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(second); }
+  EXPECT_TRUE(second->load());  // the other load is still pending
+  ex.DropLoadPending();
+  auto third = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(third); }
+  EXPECT_FALSE(third->load());
+}
+
+// Shutdown's first step: flags set, later registrations cancelled, the pool itself still running.
+TEST(ScanExecutor, RefuseInlineCancelsAndRefuses) {
+  ScanExecutor ex(1, 4);
+  auto before = NewFlag();
+  const ScanExecutor::InlineRegistration rb = ex.RegisterInline(before);
+  EXPECT_FALSE(ex.inline_refused());
+  ex.RefuseInline();
+  EXPECT_TRUE(before->load());
+  EXPECT_TRUE(ex.inline_refused());
+  EXPECT_FALSE(ex.stopped());
+  auto after = NewFlag();
+  const ScanExecutor::InlineRegistration ra = ex.RegisterInline(after);
+  EXPECT_TRUE(after->load());
+}
+
 }  // namespace
 }  // namespace larderkv::test

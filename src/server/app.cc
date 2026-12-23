@@ -443,6 +443,9 @@ void App::Stop() {
   }
   // First: a running script holds the gate, and a replica's applier waits for it (F3), as do workers.
   scripts_.KillForShutdown();
+  // Likewise an EXEC or script scanning inline (KEYS) holds the gate until its scan ends: cancel it before
+  // anything below joins a thread that waits for the gate (a replica's applier, the migration worker).
+  scans_->RefuseInline();
   pause_.Shutdown();                           // parked connections die with the server
   if (trimmer_) trimmer_->Stop();              // it calls into replication_ and trims the replog
   if (migration_) migration_->Shutdown();      // M7b: its threads write and talk to peers

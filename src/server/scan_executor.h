@@ -62,8 +62,15 @@ class ScanExecutor final : public ScanBarrier {
   // Sets every registered inline flag, without waiting; safe from any thread, the exclusive gate held or not.
   void CancelInline() override;
   // Registers the flag of a scan run inline in a batch (EXEC, Lua; InlineScanScope) until the returned
-  // registration goes. Thread-safe. After Stop began the flag is set at once: the server is shutting down.
+  // registration goes. Thread-safe.
+  // After RefuseInline, or while a load is pending, the flag is set at once.
   InlineRegistration RegisterInline(std::shared_ptr<std::atomic<bool>> flag);
+  void RaiseLoadPending() override;
+  void DropLoadPending() override;
+  // Shutdown's first step (App::Stop, before anything joins a thread that may wait for the gate an EXEC or
+  // script holds): every inline flag set, and every later registration starts cancelled. Stop does it too.
+  void RefuseInline();
+  bool inline_refused() const;  // RefuseInline (or Stop) began: a cancelled inline scan is shutdown's
   // Refuses new jobs, CancelAllAndWait, then joins the threads. Idempotent; never from a job.
   void Stop();
   size_t running() const;  // jobs inside run (INFO scan_jobs_running)
@@ -87,10 +94,11 @@ class ScanExecutor final : public ScanBarrier {
   std::mutex stop_mu_;     // serialises Stop
   std::vector<std::thread> threads_;
   // Inline scans' flags (RegisterInline), apart from mu_: CancelInline never waits behind the pool.
-  std::mutex inline_mu_;
+  mutable std::mutex inline_mu_;
   std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> inline_;
   uint64_t next_inline_ = 0;
-  bool inline_refusing_ = false;  // Stop began: a new registration starts cancelled
+  bool inline_refusing_ = false;  // RefuseInline/Stop began: a new registration starts cancelled
+  int load_pending_ = 0;          // loads between CancelInline and raising loading_: likewise
 };
 
 }  // namespace larderkv

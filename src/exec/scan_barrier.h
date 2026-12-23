@@ -26,6 +26,29 @@ class ScanBarrier {
   // Sets the cancel flag of every scan running inline in a batch (EXEC, Lua), which holds the gate for the
   // whole batch; never waits, never touches the gate. A load calls it before it waits for the gate.
   virtual void CancelInline() = 0;
+  // A load is between its CancelInline and raising loading_ (LoadPendingGuard): an inline scan registered
+  // meanwhile starts cancelled, so it cannot win the gate before the load and scan uncancelled. Counted.
+  virtual void RaiseLoadPending() = 0;
+  virtual void DropLoadPending() = 0;
+};
+
+// BeginLoad's: raises the pending load, then cancels the inline scans; drops it on scope exit (once loading_
+// is raised, or the load refused). Null barrier: nothing.
+class LoadPendingGuard {
+ public:
+  explicit LoadPendingGuard(ScanBarrier* barrier) : barrier_(barrier) {
+    if (barrier_ == nullptr) return;
+    barrier_->RaiseLoadPending();
+    barrier_->CancelInline();
+  }
+  ~LoadPendingGuard() {
+    if (barrier_ != nullptr) barrier_->DropLoadPending();
+  }
+  LoadPendingGuard(const LoadPendingGuard&) = delete;
+  LoadPendingGuard& operator=(const LoadPendingGuard&) = delete;
+
+ private:
+  ScanBarrier* const barrier_;
 };
 
 }  // namespace larderkv
