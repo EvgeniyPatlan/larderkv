@@ -139,7 +139,9 @@ Status ForEachElement(ReadView& view, const Collection& c, const ElementFn& fn,
   Status st = (*it)->SeekToFirst();
   size_t n = 0;
   for (; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++n) {
-    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
+    // Only a cancellable walk (DEBUG DIGEST) polls: ordinary readers (HGETALL, SMEMBERS...) must not take
+    // the scan-key-delay test knob's per-element sleep.
+    if (cancel != nullptr && ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     if (!fn((*it)->key().substr(skip), (*it)->value())) return Status::Ok();
   }
   return st;

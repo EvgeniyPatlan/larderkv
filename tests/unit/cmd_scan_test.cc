@@ -380,6 +380,21 @@ TEST(ScanCancelPoll, EveryKCancelCheckEveryEntriesOrEveryEntryWithTheDelay) {
   EXPECT_FALSE(ScanCancelPoll(1, nullptr));
 }
 
+// Whole-branch review M3: an ordinary collection read (no cancel flag) does not poll, so the scan-key-delay
+// knob does not sleep per element in it (10 fields at 0.5 s each would take 5 s).
+TEST_F(ScanCmds, CollectionReadsDoNotTakeTheScanKeyDelay) {
+  std::vector<std::string> hset = {"HSET", "h"};
+  for (int i = 0; i < 10; ++i) {
+    hset.push_back("f" + std::to_string(i));
+    hset.push_back("v");
+  }
+  ASSERT_EQ(h.Run(ArgList(hset.begin(), hset.end())), ":10\r\n");
+  const test::ScopedScanKeyDelay delay(500'000);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(Run({"HGETALL", "h"}).substr(0, 5), "*20\r\n");
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(2));
+}
+
 // Final review M3: a KEYS that shutdown cancels, queued or running, answers as shutdown, not as a load.
 TEST_F(ScanCmds, KeysQueuedAtShutdownIsShuttingDown) {
   test::ScanPoolHold hold(h.services.scans());
