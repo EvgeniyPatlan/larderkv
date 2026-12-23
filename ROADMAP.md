@@ -16,10 +16,12 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 - **`SLOWLOG`, `LATENCY LATEST`, `MEMORY USAGE`.**
 - **`CLIENT LIST`, `CLIENT INFO`.**
 
-**Whole-keyspace commands** (follow-ups to the `DBSIZE` / `KEYS` change for issue #2)
-- **`KEYS` and `DBSIZE` inside `MULTI`/`EXEC` or Lua.** They still run inline under the exclusive gate and stall the server on a huge keyspace.
-- **`DEBUG DIGEST` cancellation inside a key.** It polls its cancel flag only between keys, so one huge hash, set, sorted set or list delays a full sync's load barrier or SIGTERM until it is digested. Pass the cancel flag into the per-element loops.
-- **Other O(N) commands:** `ZRANK`/`ZCOUNT`/`ZLEXCOUNT` over a large range, `RENAMENX` across slots, `CLUSTER GETKEYSINSLOT`/`COUNTKEYSINSLOT`, `CLUSTERX FLUSHSLOTS`, `RANDOMKEY` over many expired keys, the truncated-key seek in `SCAN`, and `DEBUG DIGEST-INDEX`/`SPECIAL-KEYS`.
+**Whole-keyspace commands** (what is left after the issue #2 follow-ups)
+- **`KEYS` and `DEBUG DIGEST` inside `MULTI`/`EXEC` or Lua.** They run inline and block the server on a huge keyspace, as in Redis; a full sync's load and SIGTERM cancel them. (`DBSIZE` there returns the stored count on a large keyspace instead.)
+- **`ZRANK`/`ZREVRANK`/`ZCOUNT` over a large range.** They walk the range; an order-statistic index would make them O(log N).
+- **`RENAME`/`RENAMENX` of a collection across slots.** They copy the whole collection, in O(N); the fix comes with `COPY`/`MOVE`/`SWAPDB`, which need the same move.
+- **`SCAN` among many keys longer than 1 MiB that share their first 1 MiB.** The cursor keeps only that prefix, so each call walks every key sharing it to find where to resume, whatever the `COUNT`.
+- **`REPLICAOF` waits behind a long `EXEC` or script.** Becoming a replica waits for a transaction or script that holds the server to finish.
 
 **Small commands**
 - **Keyspace:** `TOUCH`, `COPY`, `MOVE`, `SWAPDB`.
