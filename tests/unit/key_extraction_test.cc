@@ -66,10 +66,11 @@ TEST(KeyExtraction, ABadNumkeysGivesNoKeysSoTheCommandAnswersItsOwnError) {
 TEST(KeyExtraction, EveryCommandWithoutAKeySpecIsKnown) {
   CommandHarness h;
   const std::set<std::string> keyless = {
-      "asking",  "auth",  "client", "cluster",   "clusterx", "command",   "config",   "dbsize",    "debug",
-      "discard", "echo",  "exec",   "flushall",  "flushdb",  "hello",     "info",     "keys",      "multi",
-      "ping",    "psync", "quit",   "randomkey", "readonly", "readwrite", "replconf", "replicaof", "reset",
-      "role",    "scan",  "script", "select",    "shutdown", "slaveof",   "sync",     "unwatch",   "wait"};
+      "asking",    "auth",     "client",    "cluster", "clusterx", "command", "config",    "dbsize",
+      "debug",     "discard",  "echo",      "exec",    "flushall", "flushdb", "hello",     "info",
+      "keys",      "lastsave", "multi",     "ping",    "psync",    "quit",    "randomkey", "readonly",
+      "readwrite", "replconf", "replicaof", "reset",   "role",     "scan",    "script",    "select",
+      "shutdown",  "slaveof",  "sync",      "time",    "unwatch",  "wait"};
   for (const auto& [name, spec] : h.services.registry().all()) {
     if (spec.first_key != 0) continue;
     EXPECT_TRUE(keyless.count(name) == 1 || HasMovableKeys(name))

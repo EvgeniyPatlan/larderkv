@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 
+#include "commands/command_meta.h"
 #include "commands/info.h"
 #include "support/command_harness.h"
 #include "support/temp_dir.h"
@@ -195,10 +198,166 @@ TEST(CommandCmd, CountListInfoDocs) {
   EXPECT_EQ(h.Run({"COMMAND", "COUNT"}), ":" + std::to_string(h.services.registry().size()) + "\r\n");
   EXPECT_NE(h.Run({"COMMAND", "LIST"}).find("$4\r\nping\r\n"), std::string::npos);
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "ping"}),
-            "*1\r\n*6\r\n$4\r\nping\r\n:-1\r\n*1\r\n+fast\r\n:0\r\n:0\r\n:0\r\n");
+            "*1\r\n*10\r\n$4\r\nping\r\n:-1\r\n*1\r\n+fast\r\n:0\r\n:0\r\n:0\r\n"
+            "*2\r\n+@fast\r\n+@connection\r\n*2\r\n$25\r\nrequest_policy:all_shards\r\n$29\r\nresponse_"
+            "policy:all_succeeded\r\n"
+            "*0\r\n*0\r\n");
   EXPECT_EQ(h.Run({"COMMAND", "INFO", "nope"}), "*1\r\n*-1\r\n");
-  EXPECT_EQ(h.Run({"COMMAND", "DOCS"}), "*0\r\n");
+  EXPECT_EQ(h.Run({"COMMAND", "INFO"}), h.Run({"COMMAND"}));  // no names: every command, as in Redis 7.0+
   EXPECT_EQ(h.Run({"COMMAND"}).rfind("*" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
+}
+
+// End offset of the RESP value starting at `pos` (arrays, sets, maps, bulks, scalars).
+size_t SkipValue(const std::string& r, size_t pos) {
+  const char kind = r[pos];
+  const size_t eol = r.find("\r\n", pos);
+  const long n = (kind == '+' || kind == '-') ? 0 : std::stol(r.substr(pos + 1, eol - pos - 1));
+  size_t end = eol + 2;
+  if (kind == '$') return n < 0 ? end : end + static_cast<size_t>(n) + 2;
+  if (kind == '*' || kind == '~' || kind == '%') {
+    for (long i = 0; i < (kind == '%' ? 2 * n : n); ++i) end = SkipValue(r, end);
+  }
+  return end;
+}
+
+// The elements (raw text) of the aggregate `resp` is.
+std::vector<std::string> TopElements(const std::string& resp) {
+  std::vector<std::string> out;
+  size_t pos = resp.find("\r\n") + 2;
+  while (pos < resp.size()) {
+    const size_t end = SkipValue(resp, pos);
+    out.push_back(resp.substr(pos, end - pos));
+    pos = end;
+  }
+  return out;
+}
+
+TEST(CmdServer, CommandInfoHasTenFields) {
+  CommandHarness h;
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "get"})).at(0));  // past "*1\r\n"
+  ASSERT_EQ(fields.size(), 10u);
+  EXPECT_EQ(fields[6], "*3\r\n+@read\r\n+@string\r\n+@fast\r\n");
+  EXPECT_EQ(fields[0], "$3\r\nget\r\n");
+}
+
+TEST(CmdServer, CommandInfoListsOnlyImplementedSubcommands) {
+  CommandHarness h;
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "config"})).at(0));
+  ASSERT_EQ(fields.size(), 10u);
+  const auto subs = TopElements(fields[9]);
+  const auto want = meta::ImplementedSubcommands("config");
+  ASSERT_FALSE(want.empty());
+  ASSERT_EQ(subs.size(), want.size());
+  for (size_t i = 0; i < subs.size(); ++i) {
+    const std::string name = "config|" + std::string(want[i]);
+    EXPECT_EQ(TopElements(subs[i]).at(0), "$" + std::to_string(name.size()) + "\r\n" + name + "\r\n");
+    EXPECT_EQ(TopElements(subs[i]).size(), 10u);
+  }
+}
+
+// Keys of the map `resp` (a RESP3 map or RESP2 flat array), raw text.
+std::vector<std::string> MapKeys(const std::string& resp) {
+  const auto e = TopElements(resp);
+  std::vector<std::string> keys;
+  for (size_t i = 0; i < e.size(); i += 2) keys.push_back(e[i]);
+  return keys;
+}
+
+std::string Bulk(const std::string& s) { return "$" + std::to_string(s.size()) + "\r\n" + s + "\r\n"; }
+
+TEST(CmdServer, CommandDocsAndInfoResolveSubcommandNames) {
+  CommandHarness h;
+  for (const char* name : {"config|get", "CONFIG|GET"}) {
+    const auto docs = TopElements(h.Run({"COMMAND", "DOCS", name}));
+    ASSERT_EQ(docs.size(), 2u) << name;
+    EXPECT_EQ(docs[0], Bulk("config|get"));
+    for (const std::string& k : MapKeys(docs[1])) EXPECT_NE(k, Bulk("subcommands"));
+    const auto info = TopElements(TopElements(h.Run({"COMMAND", "INFO", name})).at(0));
+    ASSERT_EQ(info.size(), 10u) << name;
+    EXPECT_EQ(info[0], Bulk("config|get"));
+    EXPECT_EQ(info[9], "*0\r\n");
+  }
+  // unimplemented sub, extra '|', unknown container: DOCS skips, INFO yields a null array
+  for (const char* name : {"cluster|links", "config|get|x", "nope|get", "config|"}) {
+    EXPECT_EQ(h.Run({"COMMAND", "DOCS", name}), "*0\r\n") << name;
+    EXPECT_EQ(h.Run({"COMMAND", "INFO", name}), "*1\r\n*-1\r\n") << name;
+  }
+  EXPECT_EQ(TopElements(h.Run({"COMMAND", "DOCS", "get", "get"})).size(), 4u);  // duplicates answered twice
+  EXPECT_EQ(TopElements(h.Run({"COMMAND", "INFO", "config|get", "config|get"})).size(), 2u);
+}
+
+TEST(CmdServer, CommandDocsOmitsSubcommandsWhenNoneImplemented) {
+  CommandHarness h;
+  size_t checked = 0;
+  for (const auto& [name, spec] : h.services.registry().all()) {
+    const meta::CommandMeta* m = meta::FindMeta(name);
+    if (m == nullptr || m->subcommands.empty() || !meta::ImplementedSubcommands(name).empty()) continue;
+    const auto top = TopElements(h.Run({"COMMAND", "DOCS", std::string(name)}));
+    ASSERT_EQ(top.size(), 2u) << name;
+    for (const std::string& k : MapKeys(top[1])) EXPECT_NE(k, Bulk("subcommands")) << name;
+    ++checked;
+  }
+  // No registered container lacks implemented subcommands today, so this may check nothing.
+  (void)checked;
+}
+
+TEST(CmdServer, CommandDocsForGet) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get"}));
+  ASSERT_EQ(top.size(), 2u);
+  EXPECT_EQ(top[0], Bulk("get"));
+  const auto keys = MapKeys(top[1]);
+  EXPECT_EQ(keys, (std::vector<std::string>{Bulk("summary"), Bulk("since"), Bulk("group"), Bulk("complexity"),
+                                            Bulk("arguments")}));
+}
+
+TEST(CmdServer, CommandDocsAllCommands) {
+  CommandHarness h;
+  h.Resp3();
+  const std::string r = h.Run({"COMMAND", "DOCS"});
+  EXPECT_EQ(r.rfind("%" + std::to_string(h.services.registry().size()) + "\r\n", 0), 0u);
+  EXPECT_EQ(MapKeys(r).size(), h.services.registry().size());
+}
+
+TEST(CmdServer, CommandDocsSkipsUnknown) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get", "nope"}));
+  EXPECT_EQ(top.size(), 2u);
+  EXPECT_EQ(h.Run({"COMMAND", "DOCS", "nope"}), "*0\r\n");
+}
+
+TEST(CmdServer, CommandDocsConfigSubcommands) {
+  CommandHarness h;
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "config"}));
+  ASSERT_EQ(top.size(), 2u);
+  const auto doc = TopElements(top[1]);
+  ASSERT_GE(doc.size(), 2u);
+  EXPECT_EQ(doc[doc.size() - 2], Bulk("subcommands"));  // last key
+  std::vector<std::string> want;
+  for (std::string_view s : meta::ImplementedSubcommands("config"))
+    want.push_back(Bulk("config|" + std::string(s)));
+  ASSERT_FALSE(want.empty());
+  EXPECT_EQ(MapKeys(doc.back()), want);
+}
+
+TEST(CmdServer, CommandDocsResp3IsMapOfMaps) {
+  CommandHarness h;
+  h.Resp3();
+  const auto top = TopElements(h.Run({"COMMAND", "DOCS", "get"}));
+  ASSERT_EQ(top.size(), 2u);
+  EXPECT_EQ(top[1].substr(0, 1), "%");
+  EXPECT_EQ(h.Run({"COMMAND", "DOCS", "get"}).substr(0, 4), "%1\r\n");
+}
+
+TEST(CmdServer, CommandInfoResp3Kinds) {
+  CommandHarness h;
+  h.Resp3();
+  const auto fields = TopElements(TopElements(h.Run({"COMMAND", "INFO", "get"})).at(0));
+  ASSERT_EQ(fields.size(), 10u);
+  EXPECT_EQ(fields[2].substr(0, 4), "~2\r\n") << fields[2];  // flags: readonly, fast
+  EXPECT_EQ(fields[6].substr(0, 1), "~");                    // categories
+  EXPECT_EQ(fields[7].substr(0, 1), "~");                    // tips
+  EXPECT_EQ(fields[9].substr(0, 2), "*0");                   // no subcommands
 }
 
 TEST(Shutdown, RequestsShutdownWithoutReply) {
@@ -414,6 +573,42 @@ TEST(FormatInfo, ClusterSectionPrecedesKeyspace) {  // server.c:6214-6220, 5479
   s.cluster_enabled = true;
   EXPECT_EQ(FormatInfo(s, {"cluster"}), "# Cluster\r\ncluster_enabled:1\r\n");
   EXPECT_NE(FormatInfo(s, {"server"}).find("redis_mode:cluster\r\n"), std::string::npos);
+}
+
+TEST(CmdServer, LastSaveRepliesServicesTime) {
+  CommandHarness h;
+  h.services.last_save_unix = 1700000000;
+  EXPECT_EQ(h.Run({"LASTSAVE"}), ":1700000000\r\n");
+}
+
+TEST(CmdServer, InfoPersistenceReportsRdbLastSaveTimeAfterAsyncLoading) {
+  ServerStats s;
+  s.last_save_unix = 1700000000;
+  EXPECT_EQ(FormatInfo(s, {"persistence"})
+                .rfind("# Persistence\r\nloading:0\r\nasync_loading:0\r\n"
+                       "rdb_last_save_time:1700000000\r\n",
+                       0),
+            0u);
+}
+
+TEST(CmdServer, TimeIsTwoBulkNumbersNearNow) {
+  CommandHarness h;
+  const std::string r = h.Run({"TIME"});
+  ASSERT_EQ(r.rfind("*2\r\n$", 0), 0u) << r;
+  size_t pos = 4;
+  auto next_bulk = [&]() {
+    const size_t len_end = r.find("\r\n", pos);
+    const size_t len = std::stoul(r.substr(pos + 1, len_end - pos - 1));
+    const std::string v = r.substr(len_end + 2, len);
+    pos = len_end + 2 + len + 2;
+    return v;
+  };
+  const long secs = std::stol(next_bulk());
+  const long usecs = std::stol(next_bulk());
+  EXPECT_LE(std::labs(secs - static_cast<long>(std::time(nullptr))), 2);
+  EXPECT_GE(usecs, 0);
+  EXPECT_LT(usecs, 1'000'000);
+  EXPECT_EQ(pos, r.size());
 }
 
 }  // namespace

@@ -17,6 +17,7 @@
 
 #include "common/glob.h"
 #include "common/string_util.h"
+#include "encoding/key_codec.h"
 #include "server/config_options.h"
 
 namespace larderkv {
@@ -147,6 +148,15 @@ std::vector<Option> BaseOptions() {
       {"compression-start-level", false,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 0, 2, &c.compression_start_level); },
        [](const ConfigValues& c) { return std::to_string(c.compression_start_level); }},
+      // Redis-compatible read-only option: the database count is fixed by the key encoding.
+      {"databases", false,
+       [](ConfigValues&, std::string_view v) {
+         if (v != std::to_string(encoding::kNumDatabases)) {
+           return Status::InvalidArgument("databases is fixed at " + std::to_string(encoding::kNumDatabases));
+         }
+         return Status::Ok();
+       },
+       [](const ConfigValues&) { return std::to_string(encoding::kNumDatabases); }},
       {"dbsize-max-age-ms", true,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 0, 86'400'000, &c.dbsize_max_age_ms); },
        [](const ConfigValues& c) { return std::to_string(c.dbsize_max_age_ms); }},

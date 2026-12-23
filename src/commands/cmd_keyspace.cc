@@ -215,6 +215,7 @@ void RegisterKeyspaceCommands(CommandRegistry& r) {
   r.Register({"del", -2, kCmdWrite, 1, -1, 1, &Del});
   r.Register({"unlink", -2, kCmdWrite | kCmdFast, 1, -1, 1, &Del});
   r.Register({"exists", -2, kCmdReadOnly | kCmdFast, 1, -1, 1, &Exists});
+  r.Register({"touch", -2, kCmdReadOnly | kCmdFast, 1, -1, 1, &Exists});  // no LRU/LFU clock to update
   r.Register({"type", 2, kCmdReadOnly | kCmdFast, 1, 1, 1, &Type});
   r.Register({"select", 2, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Select});
   r.Register({"dbsize", -1, kCmdReadOnly | kCmdFast, 0, 0, 0, &DbSize});

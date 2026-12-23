@@ -31,6 +31,7 @@ void RegisterAllCommands(CommandRegistry& registry) {
   RegisterWaitCommand(registry);
   RegisterClusterxCommand(registry);
   RegisterClusterCommands(registry);
+  RegisterObjectCommands(registry);
 }
 
 }  // namespace larderkv

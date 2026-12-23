@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 #include <string>
@@ -6,6 +7,7 @@
 #include <vector>
 
 #include "commands/all_commands.h"
+#include "commands/command_meta.h"
 #include "commands/info.h"
 #include "commands/key_extraction.h"
 #include "commands/server_services.h"
@@ -31,11 +33,12 @@ std::string Section(const std::string& title, const Fields& fields) {
   return out;
 }
 
-// loading, async_loading, the LarderKV fields, then (only while loading) the progress fields
-// (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
+// loading, async_loading, rdb_last_save_time, the LarderKV fields, then (only while loading) the progress
+// fields (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
 Fields PersistenceFields(const ServerStats& s) {
   Fields f = {{"loading", s.loading ? "1" : "0"},
               {"async_loading", "0"},
+              {"rdb_last_save_time", std::to_string(s.last_save_unix)},
               {"storage_engine", "tidesdb"},
               {"dir", s.data_dir},
               {"sync_mode", s.sync_mode},
@@ -164,6 +167,19 @@ void Info(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.Verbatim(FormatInfo(ctx.server.Stats(), sections));
 }
 
+// Redis timeCommand: [unix seconds, microseconds], both bulk strings.
+void Time(ExecContext& ctx, const ArgList&) {
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+  ctx.reply.ArrayHeader(2);
+  ctx.reply.Bulk(std::to_string(us / 1'000'000));
+  ctx.reply.Bulk(std::to_string(us % 1'000'000));
+}
+
+// Redis lastsaveCommand. LarderKV has no RDB: the nearest event is a memtable flush installing.
+void LastSave(ExecContext& ctx, const ArgList&) { ctx.reply.Integer(ctx.server.LastSaveUnix()); }
+
 void ConfigGet(ExecContext& ctx, const ArgList& argv) {
   std::map<std::string, std::string> found;  // dedupe across patterns, sorted
   for (size_t i = 2; i < argv.size(); ++i) {
@@ -210,8 +226,51 @@ void ConfigCmd(ExecContext& ctx, const ArgList& argv) {
   UnknownSub(ctx, argv[1], "CONFIG");
 }
 
+// The metas of the subcommands of `command` that LarderKV answers (sorted by name).
+std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view command) {
+  std::vector<const meta::CommandMeta*> subs;
+  for (std::string_view sub : meta::ImplementedSubcommands(command)) {
+    if (const meta::CommandMeta* s = meta::FindMeta(std::string(command) + "|" + std::string(sub))) {
+      subs.push_back(s);
+    }
+  }
+  return subs;
+}
+
+// A name COMMAND INFO/DOCS accepts (server.c lookupCommandBySds): a command, or
+// "container|sub" with exactly one '|', case-insensitive. Exactly one of spec / sub is set; both null =
+// unknown. A subcommand resolves only if LarderKV implements it under a registered container.
+struct ResolvedName {
+  const CommandSpec* spec = nullptr;
+  const meta::CommandMeta* sub = nullptr;
+};
+
+ResolvedName ResolveCommandName(const CommandRegistry& registry, std::string_view name) {
+  const size_t bar = name.find('|');
+  if (bar == std::string_view::npos) return {registry.Find(name), nullptr};
+  if (name.find('|', bar + 1) != std::string_view::npos) return {};
+  const CommandSpec* container = registry.Find(name.substr(0, bar));
+  if (container == nullptr) return {};
+  const std::string sub = ToLower(std::string(name.substr(bar + 1)));
+  for (std::string_view impl : meta::ImplementedSubcommands(container->name)) {
+    if (impl == sub) return {nullptr, meta::FindMeta(std::string(container->name) + "|" + sub)};
+  }
+  return {};
+}
+
+// Redis addReplyCommandInfo for a subcommand: the generated first six fields, the tail, no subcommands.
+void WriteSubcommandInfo(resp::ReplyBuilder& r, const meta::CommandMeta& sub) {
+  r.ArrayHeader(10);
+  for (const meta::Node& n : sub.info_head) meta::WriteNode(r, n);
+  for (const meta::Node& n : sub.info_tail) meta::WriteNode(r, n);
+  r.ArrayHeader(0);
+}
+
+// COMMAND INFO's ten fields (server.c addReplyCommandInfo): the six from the registry, then categories,
+// tips and key specs from the metadata table, then the entries of the subcommands LarderKV implements.
 void WriteCommandInfo(resp::ReplyBuilder& r, const CommandSpec& spec) {
-  r.ArrayHeader(6);
+  const meta::CommandMeta* m = meta::FindMeta(spec.name);
+  r.ArrayHeader(10);
   r.Bulk(spec.name);
   r.Integer(spec.arity);
   auto flags = FlagNames(spec.flags);
@@ -221,6 +280,59 @@ void WriteCommandInfo(resp::ReplyBuilder& r, const CommandSpec& spec) {
   r.Integer(spec.first_key);
   r.Integer(spec.last_key);
   r.Integer(spec.key_step);
+  if (m != nullptr && m->info_tail.size() == 3) {
+    for (const meta::Node& n : m->info_tail) meta::WriteNode(r, n);
+  } else {  // a command without a meta (the registry test forbids it): empty categories, tips, key specs
+    for (int i = 0; i < 3; ++i) r.SetHeader(0);
+  }
+  const auto subs = ImplementedSubMetas(spec.name);
+  r.ArrayHeader(subs.size());
+  for (const meta::CommandMeta* s : subs) WriteSubcommandInfo(r, *s);
+}
+
+// Redis addReplyCommandDocs: the doc fields, then "subcommands" (a map of full name -> docs) last. Redis
+// emits the key whenever the command has a subcommand dict; here it is omitted when none are implemented.
+void WriteCommandDocs(resp::ReplyBuilder& r, const meta::CommandMeta& m, std::string_view name) {
+  const auto subs = ImplementedSubMetas(name);
+  r.MapHeader(m.doc_fields.size() / 2 + (subs.empty() ? 0 : 1));
+  for (const meta::Node& n : m.doc_fields) meta::WriteNode(r, n);
+  if (subs.empty()) return;
+  r.Bulk("subcommands");
+  r.MapHeader(subs.size());
+  for (const meta::CommandMeta* s : subs) {
+    r.Bulk(s->name);
+    r.MapHeader(s->doc_fields.size() / 2);
+    for (const meta::Node& n : s->doc_fields) meta::WriteNode(r, n);
+  }
+}
+
+// COMMAND DOCS [name ...] (server.c commandDocsCommand): no names = every command; unknown names are skipped.
+void CommandDocs(ExecContext& ctx, const ArgList& argv) {
+  std::vector<ResolvedName> found;
+  if (argv.size() == 2) {
+    for (const auto& [name, spec] : ctx.server.registry().all()) found.push_back({&spec, nullptr});
+  } else {
+    for (size_t i = 2; i < argv.size(); ++i) {
+      const ResolvedName r = ResolveCommandName(ctx.server.registry(), argv[i]);
+      if (r.spec != nullptr || r.sub != nullptr) found.push_back(r);
+    }
+  }
+  ctx.reply.MapHeader(found.size());
+  for (const ResolvedName& r : found) {
+    if (r.sub != nullptr) {  // a subcommand's docs have no "subcommands" key
+      ctx.reply.Bulk(r.sub->name);
+      ctx.reply.MapHeader(r.sub->doc_fields.size() / 2);
+      for (const meta::Node& n : r.sub->doc_fields) meta::WriteNode(ctx.reply, n);
+      continue;
+    }
+    const meta::CommandMeta* m = meta::FindMeta(r.spec->name);
+    ctx.reply.Bulk(r.spec->name);
+    if (m != nullptr) {
+      WriteCommandDocs(ctx.reply, *m, r.spec->name);
+    } else {
+      ctx.reply.MapHeader(0);
+    }
+  }
 }
 
 // COMMAND GETKEYS command [args ...] (server.c:4988-5025).
@@ -241,7 +353,7 @@ void CommandGetKeys(ExecContext& ctx, const ArgList& argv) {
 void CommandCmd(ExecContext& ctx, const ArgList& argv) {
   const auto& all = ctx.server.registry().all();
   const std::string sub = argv.size() > 1 ? ToLower(argv[1]) : "";
-  if (argv.size() == 1) {
+  if (argv.size() == 1 || (sub == "info" && argv.size() == 2)) {  // Redis 7.0+: INFO alone is the full table
     ctx.reply.ArrayHeader(all.size());
     for (const auto& [name, spec] : all) WriteCommandInfo(ctx.reply, spec);
   } else if (sub == "count" && argv.size() == 2) {
@@ -252,13 +364,19 @@ void CommandCmd(ExecContext& ctx, const ArgList& argv) {
   } else if (sub == "info" && argv.size() >= 3) {
     ctx.reply.ArrayHeader(argv.size() - 2);
     for (size_t i = 2; i < argv.size(); ++i) {
-      const CommandSpec* spec = ctx.server.registry().Find(argv[i]);
-      spec != nullptr ? WriteCommandInfo(ctx.reply, *spec) : ctx.reply.NullArray();
+      const ResolvedName r = ResolveCommandName(ctx.server.registry(), argv[i]);
+      if (r.sub != nullptr) {
+        WriteSubcommandInfo(ctx.reply, *r.sub);
+      } else if (r.spec != nullptr) {
+        WriteCommandInfo(ctx.reply, *r.spec);
+      } else {
+        ctx.reply.NullArray();
+      }
     }
   } else if (sub == "getkeys" && argv.size() >= 3) {
     CommandGetKeys(ctx, argv);
   } else if (sub == "docs") {
-    ctx.reply.MapHeader(0);  // docs not provided; redis-cli tolerates an empty map
+    CommandDocs(ctx, argv);
   } else {
     UnknownSub(ctx, argv[1], "COMMAND");
   }
@@ -307,6 +425,8 @@ std::string FormatInfo(const ServerStats& stats, const std::vector<std::string>&
 void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"info", -1, kCmdLoading | kCmdStale, 0, 0, 0, &Info});
   r.Register({"config", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &ConfigCmd});
+  r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
+  r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
