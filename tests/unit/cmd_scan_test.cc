@@ -618,7 +618,8 @@ TEST_F(ScanCmds, RandomKeyStopsAtTheCapOnAHugeExpiredRun) {
   EXPECT_LE(used, 300u);
 }
 
-// 2 000 expired keys in front of 20 live ones: some attempts stop at the cap; every answer is live.
+// 2 000 expired keys among 20 live ones: every answer is live and (the live keys being spread over the slots)
+// never nil. The cap itself is covered by the tests above and below.
 TEST_F(ScanCmds, RandomKeyNeverReturnsExpired) {
   SeedKeys(h, "e", 2000, true);
   SeedKeys(h, "live", 20, false);
@@ -690,6 +691,26 @@ TEST_F(SlotlessRandomKey, TheCommandWalksTheWholeDb) {  // the saved cursor adva
 }
 
 struct SlotlessBounded : SlotlessRandomKey {};
+
+// The slotless caps: batches skip at most max_skip expired entries each and there are at most `attempts`
+// of them, so 1 100 expired keys with (3, 100) cost 300 entries and answer nil. Ignoring either cap fails it.
+TEST_F(SlotlessBounded, StopsAtTheCaps) {
+  SeedKeys(h, "e", 1100, true);
+  auto bounded = [&](int attempts, size_t max_skip) {
+    std::optional<std::string> key;
+    const uint64_t before = ScanEntriesExaminedForTest();
+    EXPECT_TRUE(h.services.engine_
+                    .Snapshot([&](ReadView& v, int64_t now_ms) {
+                      return MoveInto(RandomKeyBounded(v, 0, now_ms, 5, {}, attempts, max_skip), &key);
+                    })
+                    .ok());
+    EXPECT_EQ(key, std::nullopt);
+    return ScanEntriesExaminedForTest() - before;
+  };
+  EXPECT_EQ(bounded(3, 100), 300u);
+  EXPECT_EQ(bounded(2, 500), 1000u);
+  EXPECT_EQ(bounded(100, 100), 1100u);  // enough attempts: the whole db is walked once
+}
 
 // The cursor walk never revisits an entry: nil costs exactly the db's size, from the first key or mid-db (the
 // wrap pass stops at the cursor).

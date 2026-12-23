@@ -141,7 +141,8 @@ class ExpiredRuns {
  public:
   // The run containing `key`, if any.
   const std::pair<const std::string, std::string>* Find(std::string_view key) const {
-    auto it = runs_.upper_bound(std::string(key));
+    if (runs_.empty()) return nullptr;
+    auto it = runs_.upper_bound(key);
     if (it == runs_.begin()) return nullptr;
     --it;
     return it->second >= key ? &*it : nullptr;
@@ -153,7 +154,7 @@ class ExpiredRuns {
   }
 
  private:
-  std::map<std::string, std::string> runs_;
+  std::map<std::string, std::string, std::less<>> runs_;  // transparent: lookups by view do not allocate
 };
 
 // One attempt of the slotted RandomKey: the first live key from `start` on, wrapping to the db start, after
