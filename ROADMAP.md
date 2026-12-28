@@ -13,7 +13,7 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 
 **Observability**
 - **Block cache hit and miss counters in `INFO`.** Cache efficiency can't be measured today.
-- **`SLOWLOG`, `LATENCY LATEST`, `MEMORY USAGE`.**
+- **`LATENCY DOCTOR`/`GRAPH`/`HISTOGRAM` and `MEMORY STATS`/`DOCTOR`/`MALLOC-STATS`/`PURGE`.** `SLOWLOG`, `LATENCY LATEST/HISTORY/RESET`, `CLIENT LIST`/`INFO` and `MEMORY USAGE` are done; these reports are not implemented.
 - **Replication links in `CLIENT LIST`.** `CLIENT LIST` and `CLIENT INFO` show client connections only; a master's links to its replicas and a replica's link to its master could be listed too (flags `S` / `M`, `TYPE replica|master`).
 
 **Whole-keyspace commands** (what is left after the issue #2 follow-ups)

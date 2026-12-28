@@ -2,6 +2,8 @@
 // command is (spec "The duration rule").
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -486,6 +488,102 @@ TEST(ReplicaLinkObservabilityIT, ReplicaLinkIsNotListedOnTheMaster) {
   EXPECT_TRUE(ClientLines(*m, {"TYPE", "replica"}).empty());
   EXPECT_TRUE(ClientLines(*r, {"TYPE", "master"}).empty());
   EXPECT_EQ(ClientLines(*r).size(), 1u);
+}
+
+// MEMORY USAGE: the reply shape, and that walking a big hash (SAMPLES 0) runs on the scan pool. One worker,
+// so a probe client shares the connection's worker; the scan-key-delay knob makes the walk last seconds.
+class MemoryObservabilityIT : public ::testing::Test {
+ protected:
+  static constexpr int kFields = 20000;
+  static constexpr int64_t kStallMs = 1000;
+
+  static void SetUpTestSuite() {
+    server_ =
+        new TestServer(LARDERKV_SERVER_BIN, {.extra_args = {"--workers", "1", "--scan-key-delay-us", "250"}});
+    auto c = server_->Connect();
+    ASSERT_NE(c, nullptr);
+    constexpr int kPerCall = 2000;
+    for (int base = 0; base < kFields; base += kPerCall) {
+      std::vector<std::string> hset{"HSET", "big"};
+      for (int i = base; i < base + kPerCall; ++i) {
+        hset.push_back("field:" + std::to_string(i));
+        hset.push_back("value");
+      }
+      ASSERT_EQ(c->Command(hset).integer, kPerCall);
+    }
+    ASSERT_EQ(c->Command({"SET", "str", "hello"}).str, "OK");
+    ASSERT_EQ(c->Command({"SET", "probe", "p"}).str, "OK");
+  }
+  static void TearDownTestSuite() {
+    delete server_;
+    server_ = nullptr;
+  }
+
+  void SetUp() override {
+    c_ = RespClient::Connect(server_->port(), 60s);
+    ASSERT_NE(c_, nullptr);
+  }
+
+  std::unique_ptr<RespClient> c_;
+  static TestServer* server_;
+};
+TestServer* MemoryObservabilityIT::server_ = nullptr;
+
+TEST_F(MemoryObservabilityIT, MemoryUsageShape) {
+  const RespValue str = c_->Command({"MEMORY", "USAGE", "str"});
+  EXPECT_EQ(str.type, RespValue::Type::kInteger) << ToDebugString(str);
+  EXPECT_GT(str.integer, 5);
+  const RespValue hash = c_->Command({"MEMORY", "USAGE", "big", "SAMPLES", "3"});
+  EXPECT_EQ(hash.type, RespValue::Type::kInteger) << ToDebugString(hash);
+  EXPECT_GT(hash.integer, kFields);
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE", "no-such-key"}).type, RespValue::Type::kNull);
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE", "no-such-key", "SAMPLES", "0"}).type, RespValue::Type::kNull);
+
+  const RespValue bad = c_->Command({"MEMORY", "USAGE", "str", "SAMPLES", "x"});
+  EXPECT_EQ(bad.str, "ERR value is not an integer or out of range");
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE", "str", "SAMPLES", "-1"}).str, "ERR syntax error");
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE", "str", "SAMPLES"}).str, "ERR syntax error");
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE", "str", "BOGUS", "1"}).str, "ERR syntax error");
+  EXPECT_EQ(c_->Command({"MEMORY", "USAGE"}).str, "ERR wrong number of arguments for 'memory|usage' command");
+  EXPECT_EQ(c_->Command({"MEMORY"}).str, "ERR wrong number of arguments for 'memory' command");
+
+  const RespValue help = c_->Command({"MEMORY", "HELP"});
+  ASSERT_EQ(help.type, RespValue::Type::kArray) << ToDebugString(help);
+  ASSERT_GE(help.elements.size(), 3u);
+  EXPECT_EQ(help.elements[0].str, "MEMORY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:");
+  EXPECT_EQ(help.elements.back().str, "    Print this help.");
+  EXPECT_EQ(c_->Command({"MEMORY", "STATS"}).str, "ERR unknown subcommand 'STATS'. Try MEMORY HELP.");
+}
+
+TEST_F(MemoryObservabilityIT, MemoryUsageSamplesZeroDoesNotBlockWorker) {
+  auto probe = RespClient::Connect(server_->port(), 60s);
+  ASSERT_NE(probe, nullptr);
+  std::atomic<bool> stop{false};
+  std::atomic<int64_t> max_us{0};
+  std::atomic<bool> failed{false};
+  std::thread prober([&] {
+    while (!stop.load()) {
+      const auto t0 = std::chrono::steady_clock::now();
+      const RespValue r = probe->Command({"PING"});
+      const int64_t us =
+          std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+              .count();
+      max_us = std::max(max_us.load(), us);
+      if (r.str != "PONG") failed = true;
+    }
+  });
+  std::this_thread::sleep_for(50ms);
+  const auto t0 = std::chrono::steady_clock::now();
+  const RespValue r = c_->Command({"MEMORY", "USAGE", "big", "SAMPLES", "0"});
+  const int64_t walk_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  stop = true;
+  prober.join();
+  EXPECT_EQ(r.type, RespValue::Type::kInteger) << ToDebugString(r);
+  EXPECT_GT(r.integer, kFields);
+  EXPECT_FALSE(failed.load());
+  EXPECT_GT(walk_ms, 2 * kStallMs) << "the walk is too short to test this";
+  EXPECT_LT(max_us.load() / 1000, kStallMs) << "MEMORY USAGE took " << walk_ms << " ms";
 }
 
 }  // namespace
