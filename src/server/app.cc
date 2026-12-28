@@ -565,6 +565,8 @@ void App::FillStorageStats(ServerStats& s) const {
     s.storage_write_stall_us = st->write_stall_us;
     s.storage_block_cache_bytes = st->block_cache_bytes;
     s.storage_block_cache_entries = st->block_cache_entries;
+    s.storage_block_cache_hits = st->block_cache_hits;
+    s.storage_block_cache_misses = st->block_cache_misses;
     const VlogStats& v = st->vlog;
     s.storage_vlog = {{"file_size", v.file_size},
                       {"value_count", v.value_count},

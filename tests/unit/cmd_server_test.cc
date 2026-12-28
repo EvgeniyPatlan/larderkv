@@ -591,6 +591,21 @@ TEST(CmdServer, InfoPersistenceReportsRdbLastSaveTimeAfterAsyncLoading) {
             0u);
 }
 
+TEST(CmdServer, InfoPersistenceShowsBlockCacheHitsAndMisses) {
+  ServerStats s;
+  s.storage_block_cache_entries = 5;
+  s.storage_block_cache_hits = 3;
+  s.storage_block_cache_misses = 1;
+  const std::string info = FormatInfo(s, {"persistence"});
+  EXPECT_NE(info.find("storage_block_cache_entries:5\r\nstorage_block_cache_hits:3\r\n"
+                      "storage_block_cache_misses:1\r\nstorage_block_cache_hit_rate:0.7500\r\n"),
+            std::string::npos)
+      << info;
+  ServerStats idle;
+  EXPECT_NE(FormatInfo(idle, {"persistence"}).find("storage_block_cache_hit_rate:0.0000\r\n"),
+            std::string::npos);
+}
+
 TEST(CmdServer, TimeIsTwoBulkNumbersNearNow) {
   CommandHarness h;
   const std::string r = h.Run({"TIME"});

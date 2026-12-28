@@ -86,6 +86,8 @@ struct StorageStats {
   uint64_t write_stall_us = 0;          // total time commits were held in L0 admission
   size_t block_cache_bytes = 0;         // what the block cache charges for the nodes it holds
   size_t block_cache_entries = 0;       // nodes the block cache holds
+  uint64_t block_cache_hits = 0;        // block cache lookups served from the cache
+  uint64_t block_cache_misses = 0;      // block cache lookups that went to disk
   uint64_t family_config_updates = 0;   // config updates Open issued to existing families
   VlogStats vlog;
 };

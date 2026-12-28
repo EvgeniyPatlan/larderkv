@@ -99,6 +99,8 @@ struct ServerStats {
   // Block cache: bytes charged for the nodes it holds, and how many.
   uint64_t storage_block_cache_bytes = 0;
   uint64_t storage_block_cache_entries = 0;
+  uint64_t storage_block_cache_hits = 0;
+  uint64_t storage_block_cache_misses = 0;
   // Per-column-family flush/compaction byte counters and level layout, in ColumnFamily order.
   struct CfIo {
     std::string name;

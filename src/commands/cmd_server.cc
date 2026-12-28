@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <string>
@@ -33,6 +34,16 @@ std::string Section(const std::string& title, const Fields& fields) {
   return out;
 }
 
+// hits / (hits + misses) to four decimals; 0.0000 before any lookup.
+std::string BlockCacheHitRate(const ServerStats& s) {
+  const double total =
+      static_cast<double>(s.storage_block_cache_hits) + static_cast<double>(s.storage_block_cache_misses);
+  const double rate = total > 0 ? static_cast<double>(s.storage_block_cache_hits) / total : 0.0;
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.4f", rate);
+  return buf;
+}
+
 // loading, async_loading, rdb_last_save_time, the LarderKV fields, then (only while loading) the progress
 // fields (server.c:5754, 5859-5870). total_bytes and rdb_used_mem are 0 on a stream: the percentage is 0.00.
 Fields PersistenceFields(const ServerStats& s) {
@@ -59,6 +70,9 @@ Fields PersistenceFields(const ServerStats& s) {
               {"storage_write_stall_us", std::to_string(s.storage_write_stall_us)},
               {"storage_block_cache_bytes", std::to_string(s.storage_block_cache_bytes)},
               {"storage_block_cache_entries", std::to_string(s.storage_block_cache_entries)},
+              {"storage_block_cache_hits", std::to_string(s.storage_block_cache_hits)},
+              {"storage_block_cache_misses", std::to_string(s.storage_block_cache_misses)},
+              {"storage_block_cache_hit_rate", BlockCacheHitRate(s)},
               {"background_compactions", std::to_string(s.background_compactions)},
               {"background_compaction_failures", std::to_string(s.background_compaction_failures)}};
   for (const auto& [name, value] : s.storage_vlog)

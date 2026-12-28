@@ -459,6 +459,34 @@ TEST(TidesStorageMaint, StatsReportBlockCacheUse) {
   EXPECT_GT(after->block_cache_bytes, 0u);
 }
 
+// Reading a flushed key twice counts block cache lookups, and the second read is served from the cache.
+TEST(TidesStorageMaint, StatsCountBlockCacheHits) {
+  TempDir dir;
+  auto s = MustOpen(OptionsFor(dir));
+  ASSERT_NE(s, nullptr);
+  {
+    auto txn = s->BeginWrite();
+    ASSERT_TRUE(txn.ok());
+    for (int i = 0; i < 1000; ++i) {
+      ASSERT_TRUE((*txn)->Put(ColumnFamily::kMeta, "k" + std::to_string(i), std::string(100, 'v')).ok());
+    }
+    ASSERT_TRUE((*txn)->Commit().ok());
+  }
+  ASSERT_TRUE(s->Checkpoint().ok());
+  auto before = s->Stats();
+  ASSERT_TRUE(before.ok());
+  auto view = s->BeginRead();
+  ASSERT_TRUE(view.ok());
+  ASSERT_TRUE((*view)->Get(ColumnFamily::kMeta, "k500").ok());
+  ASSERT_TRUE((*view)->Get(ColumnFamily::kMeta, "k500").ok());
+  auto after = s->Stats();
+  ASSERT_TRUE(after.ok());
+  EXPECT_GE(after->block_cache_hits - before->block_cache_hits, 1u);
+  EXPECT_GE((after->block_cache_hits + after->block_cache_misses) -
+                (before->block_cache_hits + before->block_cache_misses),
+            2u);
+}
+
 // An iterator with fill_cache = false reads flushed data without adding to the block cache, and sees what a
 // cached iterator sees (which does fill it).
 TEST(TidesStorageMaint, IteratorWithoutCacheFillLeavesBlockCache) {
