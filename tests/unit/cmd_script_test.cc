@@ -123,6 +123,12 @@ TEST(EvalCmd, FailedCommitRepliesTheErrorAndAppliesNothing) {
   EXPECT_EQ(h.Run({"GET", "k"}), kNil);
 }
 
+TEST(EvalCmd, LatencyIsNotAllowedFromScript) {  // Redis 7.2 flags LATENCY's subcommands NOSCRIPT
+  CommandHarness h;
+  const std::string c = "return redis.call('latency','reset')";
+  EXPECT_EQ(h.Run({"EVAL", c, "0"}), Err("ERR This Redis command is not allowed from script" + Suffix(c)));
+}
+
 TEST(EvalCmd, EvalIsNotAllowedFromScript) {  // controller ruling R1
   CommandHarness h;
   const std::string c = "return redis.call('eval', 'return 1', '0')";

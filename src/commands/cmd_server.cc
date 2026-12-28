@@ -556,7 +556,7 @@ void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
   r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
-  r.Register({"latency", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &LatencyCmd});
+  r.Register({"latency", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &LatencyCmd});
   r.Register({"slowlog", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &SlowlogCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,

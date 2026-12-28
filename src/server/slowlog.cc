@@ -4,10 +4,10 @@
 #include <string_view>
 #include <utility>
 
+#include "server/redact.h"
+
 namespace larderkv {
 namespace {
-
-constexpr std::string_view kRedactedArg = "(redacted)";
 
 // Redis slowlogCreateEntry's argument folding, after redactClientCommandArgument's replacements.
 std::vector<std::string> TruncateArgs(const std::vector<std::string>& argv,
@@ -19,7 +19,7 @@ std::vector<std::string> TruncateArgs(const std::vector<std::string>& argv,
     if (argc != argv.size() && j == argc - 1) {
       out.push_back("... (" + std::to_string(argv.size() - argc + 1) + " more arguments)");
     } else if (std::binary_search(secrets.begin(), secrets.end(), j)) {
-      out.emplace_back(kRedactedArg);
+      out.emplace_back(kRedacted);
     } else if (argv[j].size() > SlowLog::kMaxArgLen) {
       out.push_back(argv[j].substr(0, SlowLog::kMaxArgLen) + "... (" +
                     std::to_string(argv[j].size() - SlowLog::kMaxArgLen) + " more bytes)");

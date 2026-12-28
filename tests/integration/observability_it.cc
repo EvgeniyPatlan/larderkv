@@ -552,6 +552,7 @@ TEST_F(MemoryObservabilityIT, MemoryUsageShape) {
   ASSERT_GE(help.elements.size(), 3u);
   EXPECT_EQ(help.elements[0].str, "MEMORY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:");
   EXPECT_EQ(help.elements.back().str, "    Print this help.");
+  EXPECT_EQ(help.elements.size(), 6u);  // header, USAGE (3 lines), HELP (2 lines); nothing unimplemented
   EXPECT_EQ(c_->Command({"MEMORY", "STATS"}).str, "ERR unknown subcommand 'STATS'. Try MEMORY HELP.");
 }
 

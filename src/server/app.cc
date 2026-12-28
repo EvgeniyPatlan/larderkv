@@ -119,7 +119,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   // filter; what was committed before is found by the startup scan.
   storage_->SetMetaPutHook(&special_keys_);
   special_keys_.set_enabled(config_->Snapshot().blind_set);
-  ConfigureSlowLog();
+  ConfigureMonitors();
   repl_log_ = std::make_unique<ReplLog>(*storage_, clock_, config_->Snapshot().repl_backlog_lazy);
   oids_ = std::make_unique<OidAllocator>(
       *storage_, [this] { return storage_->Checkpoint(); },
@@ -181,7 +181,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
 
 App::~App() { Stop(); }
 
-void App::ConfigureSlowLog() {
+void App::ConfigureMonitors() {
   std::lock_guard lock(slowlog_config_mu_);
   const ConfigValues v = config_->Snapshot();
   slowlog_.Configure(v.slowlog_log_slower_than, v.slowlog_max_len);
@@ -353,7 +353,7 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
-    ConfigureSlowLog();  // re-reads the config: concurrent SetMany hooks run unordered (CF-M6b-1)
+    ConfigureMonitors();  // re-reads the config: concurrent SetMany hooks run unordered (CF-M6b-1)
     key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
     key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
     key_counts_->SetAutoRecountPct(v.dbsize_auto_recount_pct);

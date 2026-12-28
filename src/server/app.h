@@ -93,16 +93,18 @@ class App final : public ServerServices, public net::CommandObserver {
   void FillStorageStats(ServerStats& s) const;
   void FillReplStats(ServerStats& s, const ConfigValues& v) const;
   void ConfigureFlushGuard(const ConfigValues& v);
-  void
-  ConfigureSlowLog();  // and the latency threshold, from the config's latest values, under slowlog_config_mu_
+  void ConfigureMonitors();  // slowlog and latency thresholds, from the config's latest values, under
+                             // slowlog_config_mu_
   // DBSIZE's auto-recount tick (issue #2): KeyCountCache::AutoRefresh once a second on main_ctx_.
   void ArmRecountTick();
   Status StartRole();  // the reaper on a master, the replica client when replicaof (or the topology) says so
 
   std::unique_ptr<Config> config_;
-  LatencyMonitor latency_;  // likewise
-  SlowLog slowlog_;         // before server_, whose connections report to it until they are gone
-  ClientRegistry clients_;  // likewise (their handles would also survive it)
+  // latency_, slowlog_ and clients_ come before server_, whose connections report to them until they are
+  // gone (a client's registry handle would also survive the registry).
+  LatencyMonitor latency_;
+  SlowLog slowlog_;
+  ClientRegistry clients_;
   std::mutex slowlog_config_mu_;
   // B1: before storage_, which holds it as its meta-put hook (and so do its open write txns): it outlives
   // the storage and every transaction.

@@ -12,12 +12,11 @@ This is the plan from 0.1.0 to 1.0. It is ordered by what users hit first. Items
 - **Durable-write tail latency.** p99 at 8 connections with `sync-mode full` is 1.69 ms (Kvrocks: 0.50 ms). Look at group-commit batching.
 
 **Observability**
-- **Block cache hit and miss counters in `INFO`.** Cache efficiency can't be measured today.
-- **`LATENCY DOCTOR`/`GRAPH`/`HISTOGRAM` and `MEMORY STATS`/`DOCTOR`/`MALLOC-STATS`/`PURGE`.** `SLOWLOG`, `LATENCY LATEST/HISTORY/RESET`, `CLIENT LIST`/`INFO` and `MEMORY USAGE` are done; these reports are not implemented.
+- **`LATENCY DOCTOR`/`GRAPH`/`HISTOGRAM` and `MEMORY STATS`/`DOCTOR`/`MALLOC-STATS`/`PURGE`.** `SLOWLOG`, `LATENCY LATEST/HISTORY/RESET`, block cache hit and miss counters in `INFO`, `CLIENT LIST`/`INFO` and `MEMORY USAGE` are done; these reports are not implemented.
 - **Replication links in `CLIENT LIST`.** `CLIENT LIST` and `CLIENT INFO` show client connections only; a master's links to its replicas and a replica's link to its master could be listed too (flags `S` / `M`, `TYPE replica|master`).
 
 **Whole-keyspace commands** (what is left after the issue #2 follow-ups)
-- **`KEYS` inside `MULTI`/`EXEC` or Lua, `DEBUG DIGEST` inside `MULTI`/`EXEC`.** They run inline and block the server on a huge keyspace, as in Redis; a full sync's load and SIGTERM cancel them. (`DBSIZE` there returns the stored count on a large keyspace instead.)
+- **`KEYS` inside `MULTI`/`EXEC` or Lua, `MEMORY USAGE key SAMPLES 0` there, `DEBUG DIGEST` inside `MULTI`/`EXEC`.** They run inline and block the server on a huge keyspace, as in Redis; a full sync's load and SIGTERM cancel them. (`DBSIZE` there returns the stored count on a large keyspace instead.)
 - **`ZRANK`/`ZREVRANK`/`ZCOUNT` over a large range.** They walk the range; an order-statistic index would make them O(log N).
 - **`RENAME`/`RENAMENX` of a collection across slots.** They copy the whole collection, in O(N); the fix comes with `COPY`/`MOVE`/`SWAPDB`, which need the same move.
 - **`SCAN` among many keys longer than 1 MiB that share their first 1 MiB.** The cursor keeps only that prefix, so each call walks every key sharing it to find where to resume, whatever the `COUNT`.
