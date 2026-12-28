@@ -226,14 +226,20 @@ TEST_F(ReplicationIT, ReplicatedFlushZeroesReplicaDbSize) {
   ASSERT_EQ(r->Command({"DBSIZE", "FRESH"}).integer, 10);
   ASSERT_EQ(r->Command({"SELECT", "2"}).str, "OK");
   ASSERT_EQ(r->Command({"DBSIZE"}).integer, 1);
+  // The replica reports the applied offset before the flush hook zeroes the count (ApplyReplicated), so a
+  // DBSIZE right after Synced can still see the old count; wait for the hook. Recounts stay off, so a
+  // broken hook still never reaches 0.
+  const auto dbsize_is = [&](int64_t n) {
+    return WaitFor([&] { return r->Command({"DBSIZE"}).integer == n; }, 5s);
+  };
   ASSERT_EQ(m->Command({"FLUSHDB"}).str, "OK");
   ASSERT_TRUE(Synced(*m, *r));
-  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 0);
+  EXPECT_TRUE(dbsize_is(0));
   ASSERT_EQ(r->Command({"SELECT", "0"}).str, "OK");
   EXPECT_EQ(r->Command({"DBSIZE"}).integer, 10);
   ASSERT_EQ(m->Command({"FLUSHALL"}).str, "OK");
   ASSERT_TRUE(Synced(*m, *r));
-  EXPECT_EQ(r->Command({"DBSIZE"}).integer, 0);
+  EXPECT_TRUE(dbsize_is(0));
 }
 
 TEST_F(ReplicationIT, PromotionKeepsDataAndAcceptsWrites) {
