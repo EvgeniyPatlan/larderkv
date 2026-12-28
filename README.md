@@ -32,6 +32,7 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 - RESP2 and RESP3 (`HELLO`).
 - `AUTH`, `CLIENT`, `CONFIG GET/SET`, `INFO`, `COMMAND` and `DEBUG`.
 - `SLOWLOG GET/LEN/RESET/HELP`, with Redis 7.2's reply format and configs (`slowlog-log-slower-than`, `slowlog-max-len`). A command's duration runs to its reply, so a `KEYS` that waits on the scan pool shows its full time, and passwords are logged as `(redacted)`. Unlike Redis, a transaction is one entry (`EXEC`) and a blocking command is logged when it blocks, without its wait.
+- `LATENCY LATEST/HISTORY/RESET/HELP` with Redis 7.2's reply format and `latency-monitor-threshold` (milliseconds, `0` = off). Events are `command` and `fast-command` as in Redis, plus `network-worker`, which is LarderKV-only: the time a command held its network thread. `LATENCY DOCTOR`, `GRAPH` and `HISTOGRAM` are not implemented.
 
 **Durability**
 - Three sync modes:

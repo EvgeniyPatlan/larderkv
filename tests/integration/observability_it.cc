@@ -281,5 +281,115 @@ TEST_F(ObservabilityIT, CommandsRefusedBeforeTheirHandlerAreNotLogged) {
   EXPECT_EQ(FirstArgs(Entries()), (std::vector<std::string>{"PING", "EXEC", "MULTI"}));
 }
 
+// ---- LATENCY ----
+
+struct LatestRow {
+  std::string event;
+  int64_t unix_s = 0;
+  int64_t latest_ms = 0;
+  int64_t max_ms = 0;
+};
+
+class LatencyIT : public ObservabilityIT {
+ protected:
+  void SetUp() override {
+    ObservabilityIT::SetUp();
+    ASSERT_EQ(c_->Command({"CONFIG", "SET", "latency-monitor-threshold", "0"}).str, "OK");
+    ASSERT_EQ(c_->Command({"LATENCY", "RESET"}).type, RespValue::Type::kInteger);
+  }
+  void TearDown() override { c_->Command({"CONFIG", "SET", "latency-monitor-threshold", "0"}); }
+
+  void LatencyThreshold(const std::string& ms) {
+    ASSERT_EQ(c_->Command({"CONFIG", "SET", "latency-monitor-threshold", ms}).str, "OK");
+  }
+
+  std::vector<LatestRow> Latest() {
+    const RespValue r = c_->Command({"LATENCY", "LATEST"});
+    EXPECT_EQ(r.type, RespValue::Type::kArray) << ToDebugString(r);
+    std::vector<LatestRow> out;
+    for (const RespValue& e : r.elements) {
+      EXPECT_EQ(e.elements.size(), 4u) << ToDebugString(e);
+      if (e.elements.size() != 4) continue;
+      out.push_back({e.elements[0].str, e.elements[1].integer, e.elements[2].integer, e.elements[3].integer});
+    }
+    return out;
+  }
+
+  static const LatestRow* Find(const std::vector<LatestRow>& rows, const std::string& event) {
+    for (const LatestRow& r : rows) {
+      if (r.event == event) return &r;
+    }
+    return nullptr;
+  }
+};
+
+TEST_F(LatencyIT, LatestAfterSlowCommand) {
+  LatencyThreshold("1");
+  // A script busy for about 50 ms holds its network thread the whole time.
+  const RespValue r =
+      c_->Command({"EVAL",
+                   "local t = redis.call('TIME') local start = t[1] * 1000 + math.floor(t[2] / 1000) "
+                   "while true do t = redis.call('TIME') if t[1] * 1000 + math.floor(t[2] / 1000) - start >= "
+                   "50 then break end end "
+                   "return 1",
+                   "0"});
+  ASSERT_EQ(r.integer, 1) << ToDebugString(r);
+  const std::vector<LatestRow> rows = Latest();
+  const LatestRow* command = Find(rows, "command");
+  const LatestRow* worker = Find(rows, "network-worker");
+  ASSERT_NE(command, nullptr);
+  ASSERT_NE(worker, nullptr);
+  EXPECT_GE(command->latest_ms, 1);
+  EXPECT_GE(command->max_ms, command->latest_ms);
+  EXPECT_GE(worker->latest_ms, 1);
+  const RespValue h = c_->Command({"LATENCY", "HISTORY", "command"});
+  ASSERT_EQ(h.type, RespValue::Type::kArray);
+  ASSERT_GE(h.elements.size(), 1u);
+  ASSERT_EQ(h.elements[0].elements.size(), 2u);
+  EXPECT_GE(h.elements[0].elements[1].integer, 1);
+}
+
+TEST_F(LatencyIT, ParkedCommandIsCommandNotWorker) {
+  LatencyThreshold("100");
+  const RespValue keys = c_->Command({"KEYS", "*"});  // about 200 ms on the scan pool
+  ASSERT_EQ(keys.type, RespValue::Type::kArray);
+  const std::vector<LatestRow> rows = Latest();
+  const LatestRow* command = Find(rows, "command");
+  ASSERT_NE(command, nullptr) << "KEYS is not flagged fast";
+  EXPECT_GE(command->latest_ms, 100);
+  EXPECT_EQ(Find(rows, "network-worker"), nullptr) << "the network thread only handed the scan off";
+}
+
+// fast-command is covered by the unit test of RouteLatencyEvents: no fast command can be made slow here.
+
+TEST_F(LatencyIT, ResetAndHelp) {
+  LatencyThreshold("100");
+  ASSERT_EQ(c_->Command({"KEYS", "*"}).type, RespValue::Type::kArray);
+  ASSERT_NE(Find(Latest(), "command"), nullptr);
+  EXPECT_EQ(c_->Command({"LATENCY", "RESET", "no-such-event"}).integer, 0);
+  EXPECT_EQ(c_->Command({"LATENCY", "RESET", "command", "no-such-event"}).integer, 1);
+  EXPECT_TRUE(Latest().empty());
+  ASSERT_EQ(c_->Command({"KEYS", "*"}).type, RespValue::Type::kArray);
+  EXPECT_EQ(c_->Command({"LATENCY", "RESET"}).integer, 1);
+  EXPECT_EQ(c_->Command({"LATENCY", "RESET"}).integer, 0);
+  const RespValue help = c_->Command({"LATENCY", "HELP"});
+  ASSERT_EQ(help.type, RespValue::Type::kArray);
+  ASSERT_GE(help.elements.size(), 2u);
+  EXPECT_EQ(help.elements[0].str, "LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:");
+  for (const char* gone : {"DOCTOR", "GRAPH", "HISTOGRAM"}) {
+    const RespValue r = c_->Command({"LATENCY", gone});
+    EXPECT_EQ(r.type, RespValue::Type::kError) << gone;
+    EXPECT_NE(r.str.find("unknown subcommand"), std::string::npos) << r.str;
+  }
+}
+
+TEST_F(LatencyIT, UnknownEventHistoryIsEmptyAndOffRecordsNothing) {
+  const RespValue h = c_->Command({"LATENCY", "HISTORY", "no-such-event"});
+  ASSERT_EQ(h.type, RespValue::Type::kArray);
+  EXPECT_TRUE(h.elements.empty());
+  ASSERT_EQ(c_->Command({"KEYS", "*"}).type, RespValue::Type::kArray);  // threshold 0: off
+  EXPECT_TRUE(Latest().empty());
+}
+
 }  // namespace
 }  // namespace larderkv::test

@@ -185,14 +185,26 @@ void App::ConfigureSlowLog() {
   std::lock_guard lock(slowlog_config_mu_);
   const ConfigValues v = config_->Snapshot();
   slowlog_.Configure(v.slowlog_log_slower_than, v.slowlog_max_len);
+  latency_.SetThresholdMs(v.latency_monitor_threshold);
 }
 
 void App::OnCommandDone(const Session& session, const std::vector<std::string>& argv, net::CommandTiming t) {
-  if (!slowlog_.Wants(t.total_us)) return;
+  // Both checks are lock-free; a command neither wants costs two relaxed loads.
+  const bool slow = slowlog_.Wants(t.total_us);
+  const bool latent_total = latency_.Wants(t.total_us / 1000);
+  const bool latent_worker = latency_.Wants(t.worker_us / 1000);
+  if (!slow && !latent_total && !latent_worker) return;
   const int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
           .count();
-  slowlog_.Add(now, t.total_us, argv, SecretArgIndexes(argv), session.peer, session.name);
+  if (slow) slowlog_.Add(now, t.total_us, argv, SecretArgIndexes(argv), session.peer, session.name);
+  if (latent_total || latent_worker) {
+    // The registry is only looked up here, for a command over the threshold.
+    const CommandSpec* spec = latent_total && !argv.empty() ? registry_.Find(argv[0]) : nullptr;
+    const LatencyEvents ev = RouteLatencyEvents(spec != nullptr && (spec->flags & kCmdFast) != 0, t);
+    latency_.Record(ev.command_event, now, ev.command_ms);
+    latency_.Record(LatencyMonitor::kNetworkWorkerEvent, now, ev.worker_ms);
+  }
 }
 
 // The node's replication identity and whether its log describes its data; both persisted before any

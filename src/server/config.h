@@ -69,6 +69,9 @@ struct ConfigValues {
   // logged (0 = every command, -1 = none), and the log keeps the newest slowlog-max-len of them.
   int64_t slowlog_log_slower_than = 10000;
   int64_t slowlog_max_len = 128;
+  // LATENCY (Redis 7.2, runtime): events (command, fast-command, LarderKV's network-worker) taking at least
+  // this many milliseconds are recorded; 0 = the monitor is off.
+  int64_t latency_monitor_threshold = 0;
   std::string compression = "lz4";  // no | lz4 | zstd (startup only)
   std::string loglevel = "notice";  // debug | verbose | notice | warning
   std::string logfile;              // empty = stderr

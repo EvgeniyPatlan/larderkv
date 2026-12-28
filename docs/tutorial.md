@@ -461,7 +461,7 @@ LarderKV supports 173 commands. They behave as in Redis 7.2, so the [Redis comma
 | Transactions | Atomic groups, optimistic locking | MULTI, EXEC, DISCARD, WATCH, UNWATCH |
 | Scripting | Lua 5.1 on the server | EVAL, EVALSHA, EVAL_RO, EVALSHA_RO, SCRIPT LOAD / EXISTS / FLUSH / KILL |
 | Connection | Sessions and protocol | AUTH, CLIENT (ID, GETNAME, SETNAME, SETINFO, PAUSE, UNPAUSE), ECHO, HELLO, PING, QUIT, RESET |
-| Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, SLOWLOG (GET, LEN, RESET, HELP), TIME |
+| Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, SLOWLOG (GET, LEN, RESET, HELP), LATENCY (LATEST, HISTORY, RESET, HELP), TIME |
 | Replication | Master and replicas | REPLICAOF, SLAVEOF, ROLE, WAIT. PSYNC, SYNC and REPLCONF are used between servers. |
 | Cluster | Routing and topology | CLUSTER (INFO, NODES, SLOTS, SHARDS, KEYSLOT, MYID, COUNTKEYSINSLOT, GETKEYSINSLOT, …), CLUSTERX (SETNODEID, SETNODES, SETSLOT, MIGRATE), READONLY, READWRITE, ASKING |
 
@@ -501,6 +501,7 @@ Settings are read in this order, and later sources win:
 | `stop-writes-on-flush-error-after` | `60` | yes | Seconds flushes may fail before writes are refused, 0 to 86400; 0 refuses at the first failure |
 | `requirepass` | empty | yes | Password for `AUTH` |
 | `slowlog-log-slower-than` | `10000` | yes | `SLOWLOG` records commands that took at least this many microseconds; `0` records every command, `-1` none |
+| `latency-monitor-threshold` | `0` | yes | `LATENCY` records events that took at least this many milliseconds; `0` turns the monitor off |
 | `slowlog-max-len` | `128` | yes | How many entries `SLOWLOG` keeps (the newest), 0 to 9223372036854775807 |
 | `maxclients` | `10000` | yes | Connection limit |
 | `lua-time-limit` | `5000` ms | yes | When a long script starts answering `BUSY` |
@@ -526,6 +527,7 @@ Exit codes: 0 for a clean shutdown, 1 for a configuration error, 2 when storage 
 
 - `SLOWLOG GET [count]` lists the slowest recent commands, newest first, in Redis 7.2's format: each entry is `[id, unix time, duration in microseconds, [arguments], "ip:port", client name]`, with at most 32 arguments of at most 128 bytes each. `SLOWLOG LEN` counts the entries, `SLOWLOG RESET` empties the log. Set the threshold with `CONFIG SET slowlog-log-slower-than <us>` (`0` logs everything) and the length with `slowlog-max-len`.
 - A command's duration runs from the start of its execution to its reply. A `KEYS` or `DEBUG DIGEST` that runs on the scan pool therefore shows its whole time, queueing included, not just the moment it held a network thread. Only commands that reach their handler are logged, as in Redis: an unknown command, a wrong argument count, a `NOAUTH`, `LOADING`, cluster redirect or `BUSY` refusal, and a command answered `+QUEUED` are not. Two LarderKV differences: a transaction is one entry, `EXEC`, with the whole transaction's time (Redis logs the commands inside it instead), and a blocking command (`BLPOP` …) is logged once, when it blocks, with only that call's time (Redis logs it when it is unblocked); the write that wakes it includes the time it spent serving the waiters.
+- `LATENCY` keeps, per event class, one sample per second (the slowest of that second, the last 160 seconds) once `latency-monitor-threshold` is above 0. `LATENCY LATEST` returns `[event, unix time, latest ms, all-time max ms]` per event, `LATENCY HISTORY <event>` the `[unix time, ms]` samples (an unknown event gives an empty array), `LATENCY RESET [event ...]` forgets events and returns how many existed. `command` and `fast-command` (for commands flagged fast) use the same duration as `SLOWLOG`: start of execution to reply, scan-pool time included. `network-worker` exists only in LarderKV: the time a command held its network thread, which is what stalls every other connection on that thread. A `KEYS` parked on the scan pool therefore shows up in `command` but not in `network-worker`; a long script shows up in both. `LATENCY DOCTOR`, `GRAPH` and `HISTOGRAM` are not implemented.
 - Passwords never reach the log: the arguments of `AUTH`, `HELLO … AUTH` and `CONFIG SET requirepass|masterauth|masteruser` show as `(redacted)`.
 
 ### Using it from application code

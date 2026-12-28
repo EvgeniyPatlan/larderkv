@@ -249,6 +249,11 @@ std::vector<Option> BaseOptions() {
       {"scan-threads", false,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 1, 64, &c.scan_threads); },
        [](const ConfigValues& c) { return std::to_string(c.scan_threads); }},
+      {"latency-monitor-threshold", true,
+       [](ConfigValues& c, std::string_view v) {  // Redis 7.2 config.c: 0 to LLONG_MAX
+         return SetInt(v, 0, std::numeric_limits<int64_t>::max(), &c.latency_monitor_threshold);
+       },
+       [](const ConfigValues& c) { return std::to_string(c.latency_monitor_threshold); }},
       {"slowlog-log-slower-than", true,
        [](ConfigValues& c, std::string_view v) {
          // Redis 7.2 config.c: -1 (off) to LLONG_MAX.

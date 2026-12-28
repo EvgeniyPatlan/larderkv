@@ -16,6 +16,7 @@
 #include "common/string_util.h"
 #include "script/script_engine.h"
 #include "server/key_count_cache.h"
+#include "server/latency_monitor.h"
 #include "server/slowlog.h"
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
@@ -299,6 +300,60 @@ void SlowlogCmd(ExecContext& ctx, const ArgList& argv) {
   for (std::string_view line : kSlowlogHelp) ctx.reply.SimpleString(line);
 }
 
+// latency.c latencyCommand's help, as addReplyHelp frames it, without DOCTOR, GRAPH and HISTOGRAM (those
+// answer the unknown-subcommand error).
+constexpr std::string_view kLatencyHelp[] = {
+    "LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+    "HISTORY <event>",
+    "    Return time-latency samples for the <event> class.",
+    "LATEST",
+    "    Return the latest latency samples for all events.",
+    "RESET [<event> ...]",
+    "    Reset latency data of one or more <event> classes.",
+    "    (default: reset all data for all event classes)",
+    "HELP",
+    "    Print this help."};
+
+// Redis 7.2: the command table refuses an unknown subcommand and a wrong arity of LATENCY HISTORY / LATEST /
+// HELP (RESET takes any number of events); the handler's own fallthrough is the syntax error.
+void LatencyCmd(ExecContext& ctx, const ArgList& argv) {
+  const std::string sub = ToLower(argv[1]);
+  LatencyMonitor& monitor = ctx.server.latency();
+  if (sub != "history" && sub != "latest" && sub != "reset" && sub != "help") {
+    return ctx.reply.Error(UnknownSubcommandError(argv[1], "LATENCY"));
+  }
+  if (sub == "reset") {
+    const std::vector<std::string> events(argv.begin() + 2, argv.end());
+    return ctx.reply.Integer(static_cast<int64_t>(monitor.Reset(events)));
+  }
+  const size_t want = sub == "history" ? 3 : 2;
+  if (argv.size() != want) return ctx.reply.Error(larderkv::ArityError("latency|" + sub));
+  if (sub == "history") {
+    const auto samples = monitor.History(argv[2]);
+    ctx.reply.ArrayHeader(samples.size());
+    for (const auto& [unix_s, ms] : samples) {
+      ctx.reply.ArrayHeader(2);
+      ctx.reply.Integer(unix_s);
+      ctx.reply.Integer(ms);
+    }
+    return;
+  }
+  if (sub == "latest") {
+    const std::vector<LatencyMonitor::Latest> all = monitor.LatestAll();
+    ctx.reply.ArrayHeader(all.size());
+    for (const LatencyMonitor::Latest& e : all) {
+      ctx.reply.ArrayHeader(4);
+      ctx.reply.Bulk(e.event);
+      ctx.reply.Integer(e.unix_s);
+      ctx.reply.Integer(e.latest_ms);
+      ctx.reply.Integer(e.max_ms);
+    }
+    return;
+  }
+  ctx.reply.ArrayHeader(std::size(kLatencyHelp));
+  for (std::string_view line : kLatencyHelp) ctx.reply.SimpleString(line);
+}
+
 // The metas of the subcommands of `command` that LarderKV answers (sorted by name).
 std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view command) {
   std::vector<const meta::CommandMeta*> subs;
@@ -501,6 +556,7 @@ void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
   r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
+  r.Register({"latency", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &LatencyCmd});
   r.Register({"slowlog", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &SlowlogCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
