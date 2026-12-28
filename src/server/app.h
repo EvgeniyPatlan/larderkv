@@ -20,6 +20,7 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/client_registry.h"
 #include "server/compaction_scheduler.h"
 #include "server/config.h"
 #include "server/flush_error_guard.h"
@@ -70,6 +71,7 @@ class App final : public ServerServices, public net::CommandObserver {
   KeyCountCache& key_counts() override { return *key_counts_; }
   SlowLog& slowlog() override { return slowlog_; }
   LatencyMonitor& latency() override { return latency_; }
+  ClientRegistry& clients() override { return clients_; }
   bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
   // net::CommandObserver, on the connections' threads: feeds the slowlog and the latency monitor.
   void OnCommandDone(const Session& session, const std::vector<std::string>& argv,
@@ -100,6 +102,7 @@ class App final : public ServerServices, public net::CommandObserver {
   std::unique_ptr<Config> config_;
   LatencyMonitor latency_;  // likewise
   SlowLog slowlog_;         // before server_, whose connections report to it until they are gone
+  ClientRegistry clients_;  // likewise (their handles would also survive it)
   std::mutex slowlog_config_mu_;
   // B1: before storage_, which holds it as its meta-put hook (and so do its open write txns): it outlives
   // the storage and every transaction.

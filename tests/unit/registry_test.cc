@@ -211,6 +211,25 @@ TEST(Registry, ImplementedSubcommandsDispatch) {
   }
 }
 
+// CLIENT LIST's cmd= follows Redis lookupCommand: the full name, container|sub for a known subcommand, NULL
+// (empty) for an unknown command or subcommand; set before any refusal.
+TEST(Registry, LastCommandNameIsRedisFullName) {
+  test::CommandHarness h;
+  const CommandRegistry& r = h.services.registry();
+  EXPECT_EQ(LastCommandName(r.Find("get"), {"GET", "k"}), "get");
+  EXPECT_EQ(LastCommandName(r.Find("client"), {"Client", "LIST"}), "client|list");
+  EXPECT_EQ(LastCommandName(r.Find("client"), {"client"}), "client");
+  EXPECT_EQ(LastCommandName(r.Find("client"), {"client", "nosuch"}), "");
+  EXPECT_EQ(LastCommandName(r.Find("config"), {"config", "get", "x"}), "config|get");
+  EXPECT_EQ(LastCommandName(nullptr, {"nosuchcmd"}), "");
+  h.Run({"CLIENT", "ID"});
+  EXPECT_EQ(h.session.last_cmd, "client|id");
+  h.Run({"GET"});  // refused for its arity, still the last command looked up (Redis c->lastcmd)
+  EXPECT_EQ(h.session.last_cmd, "get");
+  h.Run({"NOSUCHCMD"});
+  EXPECT_EQ(h.session.last_cmd, "");
+}
+
 TEST(Registry, ImplementedSubcommandsHaveMeta) {
   for (const char* container : kContainers) {
     for (std::string_view sub : meta::ImplementedSubcommands(container)) {

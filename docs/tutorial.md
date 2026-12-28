@@ -460,7 +460,7 @@ LarderKV supports 173 commands. They behave as in Redis 7.2, so the [Redis comma
 | Keyspace | Keys of any type | DEL, EXISTS, KEYS, RANDOMKEY, RENAME, RENAMENX, SCAN, TYPE, UNLINK, DBSIZE, SELECT, FLUSHDB, FLUSHALL, TOUCH, OBJECT (ENCODING, FREQ, REFCOUNT, HELP) |
 | Transactions | Atomic groups, optimistic locking | MULTI, EXEC, DISCARD, WATCH, UNWATCH |
 | Scripting | Lua 5.1 on the server | EVAL, EVALSHA, EVAL_RO, EVALSHA_RO, SCRIPT LOAD / EXISTS / FLUSH / KILL |
-| Connection | Sessions and protocol | AUTH, CLIENT (ID, GETNAME, SETNAME, SETINFO, PAUSE, UNPAUSE), ECHO, HELLO, PING, QUIT, RESET |
+| Connection | Sessions and protocol | AUTH, CLIENT (ID, GETNAME, SETNAME, SETINFO, PAUSE, UNPAUSE, LIST, INFO), ECHO, HELLO, PING, QUIT, RESET |
 | Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, SLOWLOG (GET, LEN, RESET, HELP), LATENCY (LATEST, HISTORY, RESET, HELP), TIME |
 | Replication | Master and replicas | REPLICAOF, SLAVEOF, ROLE, WAIT. PSYNC, SYNC and REPLCONF are used between servers. |
 | Cluster | Routing and topology | CLUSTER (INFO, NODES, SLOTS, SHARDS, KEYSLOT, MYID, COUNTKEYSINSLOT, GETKEYSINSLOT, …), CLUSTERX (SETNODEID, SETNODES, SETSLOT, MIGRATE), READONLY, READWRITE, ASKING |
@@ -528,6 +528,7 @@ Exit codes: 0 for a clean shutdown, 1 for a configuration error, 2 when storage 
 - `SLOWLOG GET [count]` lists the slowest recent commands, newest first, in Redis 7.2's format: each entry is `[id, unix time, duration in microseconds, [arguments], "ip:port", client name]`, with at most 32 arguments of at most 128 bytes each. `SLOWLOG LEN` counts the entries, `SLOWLOG RESET` empties the log. Set the threshold with `CONFIG SET slowlog-log-slower-than <us>` (`0` logs everything) and the length with `slowlog-max-len`.
 - A command's duration runs from the start of its execution to its reply. A `KEYS` or `DEBUG DIGEST` that runs on the scan pool therefore shows its whole time, queueing included, not just the moment it held a network thread. Only commands that reach their handler are logged, as in Redis: an unknown command, a wrong argument count, a `NOAUTH`, `LOADING`, cluster redirect or `BUSY` refusal, and a command answered `+QUEUED` are not. Two LarderKV differences: a transaction is one entry, `EXEC`, with the whole transaction's time (Redis logs the commands inside it instead), and a blocking command (`BLPOP` …) is logged once, when it blocks, with only that call's time (Redis logs it when it is unblocked); the write that wakes it includes the time it spent serving the waiters.
 - `LATENCY` keeps, per event class, one sample per second (the slowest of that second, the last 160 seconds) once `latency-monitor-threshold` is above 0. `LATENCY LATEST` returns `[event, unix time, latest ms, all-time max ms]` per event, `LATENCY HISTORY <event>` the `[unix time, ms]` samples (an unknown event gives an empty array), `LATENCY RESET [event ...]` forgets events and returns how many existed. `command` and `fast-command` (for commands flagged fast) use the same duration as `SLOWLOG`: start of execution to reply, scan-pool time included. `network-worker` exists only in LarderKV: the time a command held its network thread, which is what stalls every other connection on that thread. A `KEYS` parked on the scan pool therefore shows up in `command` but not in `network-worker`; a long script shows up in both. `LATENCY DOCTOR`, `GRAPH` and `HISTOGRAM` are not implemented.
+- `CLIENT LIST` shows one line per client connection and `CLIENT INFO` the caller's own, in Redis 7.2's format and field order (`id addr laddr fd name age idle flags db … cmd user redir resp lib-name lib-ver`). `cmd` is the last command, `client|list` for a subcommand; `flags` shows `N`, `x` inside `MULTI`, `b` while blocked and `r` after `READONLY`; `multi` is the number of queued commands. Fields LarderKV does not track (`sub`, `psub`, `ssub`, `argv-mem`, `multi-mem`, `rbs`, `rbp`) are 0, `user` is `default`. `CLIENT LIST TYPE normal` and `CLIENT LIST ID id …` filter as in Redis. Replication links are not listed: a replica's connection leaves the master's list once `PSYNC` succeeds, so `CLIENT LIST TYPE replica` and `TYPE master` are always empty. Use `INFO replication` or `ROLE` to see each replica and its offset.
 - Passwords never reach the log: the arguments of `AUTH`, `HELLO … AUTH` and `CONFIG SET requirepass|masterauth|masteruser` show as `(redacted)`.
 
 ### Using it from application code
@@ -557,10 +558,11 @@ For cluster mode, use your client's cluster mode, such as `redis.RedisCluster` o
 
 ### Differences from Redis
 
-- **Not supported yet** (planned for v1.x): Streams, Bitmaps, HyperLogLog, Geo, Pub/Sub, JSON, Search, TLS, ACLs, and the commands `MOVE`, `COPY`, `SWAPDB` and `CLIENT LIST`.
+- **Not supported yet** (planned for v1.x): Streams, Bitmaps, HyperLogLog, Geo, Pub/Sub, JSON, Search, TLS, ACLs, and the commands `MOVE`, `COPY` and `SWAPDB`.
 - **On-disk format:** LarderKV cannot read Redis RDB files or a Kvrocks data directory, and won't. Move data through a client instead. The project is pre-1.0, so the on-disk format may still change between versions.
 - **Default port** is 6666, not 6379.
 - **SLOWLOG:** a transaction is one entry (`EXEC`), not one per command inside it, and a blocking command is logged when it blocks, with only that call's time, not when it is unblocked. A command parked on the scan pool counts its time there.
+- **CLIENT LIST:** only client connections are listed; replication links (a master's links to its replicas, a replica's link to its master) are not, so `TYPE master` and `TYPE replica` return nothing.
 - **Memory:** there is no `maxmemory` or eviction, because data lives on disk. Memory use is governed by `block-cache-size`, `memtable-size` and `memtable-queue-max-memory`.
 
 ### Troubleshooting

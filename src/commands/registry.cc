@@ -9,6 +9,7 @@
 
 #include "commands/all_commands.h"
 #include "commands/cluster_routing.h"
+#include "commands/command_meta.h"
 #include "commands/multi_state.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
@@ -241,9 +242,22 @@ void DispatchFound(ExecContext& ctx, const CommandSpec* spec, const ArgList& arg
 
 }  // namespace
 
+std::string_view LastCommandName(const CommandSpec* spec, const ArgList& argv) {
+  if (spec == nullptr) return {};
+  if (argv.size() < 2) return spec->name;
+  const meta::CommandMeta* m = meta::FindMeta(spec->name);
+  if (m == nullptr || m->subcommands.empty()) return spec->name;
+  for (const meta::CommandMeta& sub : m->subcommands) {  // "client|list"
+    const std::string_view name = sub.name;
+    if (EqualsIgnoreCase(name.substr(name.find('|') + 1), argv[1])) return name;
+  }
+  return {};
+}
+
 void Dispatch(const CommandRegistry& registry, ExecContext& ctx, const ArgList& argv) {
   if (argv.empty()) return;
   const CommandSpec* spec = registry.Find(argv[0]);
+  ctx.session.last_cmd = LastCommandName(spec, argv);  // CLIENT LIST cmd=, before any refusal (Redis lastcmd)
   DispatchFound(ctx, spec, argv);
   // Redis resetClient (networking.c:2100): ASKING covers exactly the next command (refused or not), or a
   // whole MULTI..EXEC; a postponed command has not run yet.

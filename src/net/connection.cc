@@ -13,7 +13,8 @@ namespace larderkv::net {
 
 Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
                        std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
-                       std::function<void(Session&)> on_disconnect, CommandObserver* observer)
+                       std::function<void(Session&)> on_disconnect, CommandObserver* observer,
+                       ClientRegistry* clients)
     : socket_(std::move(socket)),
       block_timer_(socket_.get_executor()),
       session_(std::move(session)),
@@ -22,6 +23,7 @@ Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExe
       query_buffer_limit_(query_buffer_limit),
       on_disconnect_(std::move(on_disconnect)),
       observer_(observer),
+      clients_(clients),
       reply_(session_.protocol) {
   stats_->connected.fetch_add(1);
   stats_->total_connections.fetch_add(1);
@@ -36,7 +38,38 @@ Connection::~Connection() {
 
 void Connection::Start() {
   session_.link = std::static_pointer_cast<ClientLink>(shared_from_this());
+  RegisterClient();
   DoRead();
+}
+
+void Connection::RegisterClient() {
+  if (clients_ == nullptr) return;
+  ClientRecord& r = client_record_;
+  r.id = session_.id;
+  r.addr = session_.peer;
+  std::error_code ec;
+  const auto local = socket_.local_endpoint(ec);
+  r.laddr = ec ? "?" : local.address().to_string() + ":" + std::to_string(local.port());
+  r.fd = static_cast<int>(socket_.native_handle());
+  r.created_ms = ClientClockMs();
+  r.last_ms = r.created_ms;
+  ApplySession(session_, &r);
+  client_ = clients_->Add(r);
+}
+
+// No allocation unless a string field changed (ApplySession assigns only those; Update copy-assigns into
+// strings that already have the capacity).
+void Connection::UpdateClient(int64_t now_ms) {
+  if (!client_) return;
+  ClientRecord& r = client_record_;
+  ApplySession(session_, &r);
+  r.last_ms = now_ms;
+  r.qbuf = in_.size();
+  r.qbuf_free = in_.capacity() - in_.size();
+  r.obl = reply_.size();
+  r.omem = out_.capacity();
+  r.tot_mem = sizeof(Connection) + in_.capacity() + out_.capacity();
+  client_.Update(r);
 }
 
 void Connection::DoRead() {
@@ -100,6 +133,11 @@ bool Connection::Execute(const std::vector<std::string>& argv) {
     session_.close_after_reply = true;
   }
   if (observer_ != nullptr) Observe(argv, start);
+  if (client_) {
+    UpdateClient(observer_ != nullptr
+                     ? std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count()
+                     : ClientClockMs());
+  }
   if (session_.blocked) {  // the command parked itself: stop until it ends (F5)
     ArmBlockTimer();
     return false;
@@ -217,7 +255,8 @@ void Connection::OnUnblocked(const std::string& reply, bool close_after) {
 void Connection::ResumeAfterBlock() {
   session_.blocked.reset();
   block_timer_.cancel();
-  ProcessInput();  // the pipelined commands behind the blocking one (one may block again)
+  UpdateClient(ClientClockMs());  // flag b off, even with nothing pipelined behind
+  ProcessInput();                 // the pipelined commands behind the blocking one (one may block again)
   AfterInput();
 }
 
@@ -281,6 +320,7 @@ void Connection::Handoff() {
 
 void Connection::FinishHandoff() {
   closed_ = true;
+  client_.Reset();  // a replication link from here on: not a client CLIENT LIST shows
   auto takeover = std::move(session_.takeover);
   session_.takeover = nullptr;
   std::error_code ec;
@@ -301,6 +341,7 @@ void Connection::FinishHandoff() {
 void Connection::Close() {
   if (closed_) return;
   closed_ = true;
+  client_.Reset();
   if (session_.blocked) {
     session_.blocked->Cancel();
     session_.blocked.reset();

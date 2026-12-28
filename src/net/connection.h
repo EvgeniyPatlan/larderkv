@@ -13,6 +13,7 @@
 #include "resp/reply_builder.h"
 #include "resp/request_parser.h"
 #include "server/blocking.h"
+#include "server/client_registry.h"
 #include "server/session.h"
 
 namespace larderkv::net {
@@ -35,7 +36,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
  public:
   Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
              std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
-             std::function<void(Session&)> on_disconnect = nullptr, CommandObserver* observer = nullptr);
+             std::function<void(Session&)> on_disconnect = nullptr, CommandObserver* observer = nullptr,
+             ClientRegistry* clients = nullptr);
   ~Connection() override;
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
@@ -68,6 +70,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   // start until OnParkedReply reports it.
   void Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start);
   void ReportParked();
+  // CLIENT LIST: registers this client when it starts, then refreshes its record after each command and when
+  // a block ends. Reset at Close and at the PSYNC hand-off (a replica link is not listed).
+  void RegisterClient();
+  void UpdateClient(int64_t now_ms);
 
   // A parked command's timing, from Execute until its reply arrives (reset when the park is cancelled).
   struct ParkedTiming {
@@ -85,6 +91,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   std::function<void(Session&)> on_disconnect_;
   CommandObserver* observer_;  // null: no timing, no clock reads
   std::optional<ParkedTiming> parked_timing_;
+  ClientRegistry* clients_;        // null: not listed (unit tests)
+  ClientRegistry::Handle client_;  // empty before Start and after Close/hand-off
+  ClientRecord client_record_;     // this thread's copy; Update copies it into the registry's
   resp::RequestParser parser_;
   resp::ReplyBuilder reply_;
   std::string in_;

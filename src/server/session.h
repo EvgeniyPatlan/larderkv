@@ -104,6 +104,10 @@ struct Session {
   // queued inside MULTI, postponed by CLIENT PAUSE) leaves it false and is neither timed nor logged, as Redis
   // logs only what reaches call().
   bool handler_ran = false;
+  // CLIENT LIST's cmd=: the full name of the last command looked up ("get", "client|list"), set by Dispatch
+  // before any refusal as Redis sets c->lastcmd; empty (NULL) for an unknown command or subcommand. Points
+  // into the command registry or the static command metadata, which outlive every session.
+  std::string_view last_cmd;
 };
 
 }  // namespace larderkv

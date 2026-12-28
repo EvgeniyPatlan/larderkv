@@ -19,6 +19,7 @@ class MigrationService;
 
 class BlockingRegistry;
 class ClientPause;
+class ClientRegistry;
 class CommandRegistry;
 class CursorStore;
 class Engine;
@@ -171,6 +172,7 @@ class ServerServices {
   virtual KeyCountCache& key_counts() = 0;             // DBSIZE's background count (issue #2)
   virtual LatencyMonitor& latency() = 0;               // LATENCY, fed by the connections' command timing
   virtual SlowLog& slowlog() = 0;                      // SLOWLOG, fed by the connections' command timing
+  virtual ClientRegistry& clients() = 0;               // CLIENT LIST / INFO: every client connection
   // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
   virtual bool WritesStopped() const = 0;
   // LASTSAVE: unix seconds of the last memtable flush to install, the server's start before the first.

@@ -27,6 +27,8 @@ struct ServerOptions {
   // Optional; told about every client command's duration (SLOWLOG). Must outlive the server. Null = no
   // timing.
   CommandObserver* observer = nullptr;
+  // Optional; every client connection is registered here for CLIENT LIST. Must outlive the server.
+  ClientRegistry* clients = nullptr;
 };
 
 struct ServerCounters {

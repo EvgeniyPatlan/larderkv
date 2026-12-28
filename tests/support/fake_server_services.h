@@ -20,6 +20,7 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/client_registry.h"
 #include "server/key_count_cache.h"
 #include "server/latency_monitor.h"
 #include "server/scan_executor.h"
@@ -163,6 +164,7 @@ class FakeServerServices final : public ServerServices {
   KeyCountCache& key_counts() override { return key_counts_; }
   SlowLog& slowlog() override { return slowlog_; }
   LatencyMonitor& latency() override { return latency_; }
+  ClientRegistry& clients() override { return clients_; }
   bool WritesStopped() const override { return writes_stopped; }
   int64_t LastSaveUnix() const override { return last_save_unix; }
 
@@ -182,6 +184,7 @@ class FakeServerServices final : public ServerServices {
   ServerStats stats_;
   SlowLog slowlog_;
   LatencyMonitor latency_;
+  ClientRegistry clients_;
   int64_t last_save_unix = 0;   // what LastSaveUnix() says (LASTSAVE)
   bool writes_stopped = false;  // what WritesStopped() says (stop-writes-on-flush-error)
   int reset_calls_ = 0;

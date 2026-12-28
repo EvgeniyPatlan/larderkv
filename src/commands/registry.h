@@ -108,6 +108,11 @@ CallFlags DeriveCallFlags(const Session& session, const CommandSpec& spec, uint3
 
 // Validates (unknown → arity → auth → busy script, Redis 7 order), queues inside MULTI (M5a G3), and runs one
 // command.
+// CLIENT LIST's cmd= for argv (Redis lookupCommand's fullname): the command's name, "container|sub" for a
+// subcommand Redis' metadata knows, empty (NULL) for an unknown command or subcommand. Static storage or
+// `spec`'s own name.
+std::string_view LastCommandName(const CommandSpec* spec, const ArgList& argv);
+
 void Dispatch(const CommandRegistry& registry, ExecContext& ctx, const ArgList& argv);
 
 }  // namespace larderkv

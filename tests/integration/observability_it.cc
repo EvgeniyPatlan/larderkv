@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/it_helpers.h"
 #include "support/resp_client.h"
 #include "support/test_server.h"
 
@@ -389,6 +390,102 @@ TEST_F(LatencyIT, UnknownEventHistoryIsEmptyAndOffRecordsNothing) {
   EXPECT_TRUE(h.elements.empty());
   ASSERT_EQ(c_->Command({"KEYS", "*"}).type, RespValue::Type::kArray);  // threshold 0: off
   EXPECT_TRUE(Latest().empty());
+}
+
+// CLIENT LIST's lines, one per client.
+std::vector<std::string> ClientLines(RespClient& c, std::vector<std::string> extra = {}) {
+  std::vector<std::string> argv{"CLIENT", "LIST"};
+  argv.insert(argv.end(), extra.begin(), extra.end());
+  const RespValue r = c.Command(argv);
+  EXPECT_EQ(r.type, RespValue::Type::kBulk) << ToDebugString(r);
+  std::vector<std::string> out;
+  size_t start = 0;
+  for (size_t nl = r.str.find('\n'); nl != std::string::npos; nl = r.str.find('\n', start)) {
+    out.push_back(r.str.substr(start, nl - start));
+    start = nl + 1;
+  }
+  EXPECT_EQ(start, r.str.size()) << "every line ends with a newline";
+  return out;
+}
+
+const std::string* LineOf(const std::vector<std::string>& lines, int64_t id) {
+  const std::string prefix = "id=" + std::to_string(id) + " ";
+  for (const std::string& l : lines) {
+    if (l.rfind(prefix, 0) == 0) return &l;
+  }
+  return nullptr;
+}
+
+TEST_F(ObservabilityIT, ClientListShowsEachClientUntilItGoes) {
+  auto other = Connect();
+  ASSERT_NE(other, nullptr);
+  ASSERT_EQ(other->Command({"CLIENT", "SETNAME", "alpha"}).str, "OK");
+  ASSERT_EQ(other->Command({"SELECT", "3"}).str, "OK");
+  const int64_t other_id = other->Command({"CLIENT", "ID"}).integer;
+  const int64_t my_id = c_->Command({"CLIENT", "ID"}).integer;
+  std::vector<std::string> lines = ClientLines(*c_);
+  const std::string* theirs = LineOf(lines, other_id);
+  const std::string* mine = LineOf(lines, my_id);
+  ASSERT_NE(theirs, nullptr);
+  ASSERT_NE(mine, nullptr);
+  EXPECT_NE(theirs->find(" name=alpha "), std::string::npos) << *theirs;
+  EXPECT_NE(theirs->find(" db=3 "), std::string::npos) << *theirs;
+  EXPECT_NE(theirs->find(" cmd=client|id "), std::string::npos) << *theirs;
+  EXPECT_NE(mine->find(" cmd=client|list "), std::string::npos) << *mine;
+  EXPECT_NE(mine->find(" flags=N db=0 "), std::string::npos) << *mine;
+  EXPECT_NE(mine->find(" laddr=127.0.0.1:" + std::to_string(server_->port()) + " "), std::string::npos)
+      << *mine;
+  const RespValue info = c_->Command({"CLIENT", "INFO"});
+  EXPECT_EQ(info.str.rfind("id=" + std::to_string(my_id) + " ", 0), 0u) << info.str;
+  EXPECT_NE(info.str.find(" cmd=client|info "), std::string::npos) << info.str;
+  // MULTI shows as flag x with the queued count.
+  ASSERT_EQ(other->Command({"MULTI"}).str, "OK");
+  ASSERT_EQ(other->Command({"SET", "k", "v"}).str, "QUEUED");
+  lines = ClientLines(*c_, {"ID", std::to_string(other_id)});
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_NE(lines[0].find(" flags=x db=3 "), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(" multi=1 "), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(" cmd=set "), std::string::npos) << lines[0];
+  other.reset();
+  EXPECT_TRUE(WaitFor([&] { return LineOf(ClientLines(*c_), other_id) == nullptr; }));
+}
+
+TEST_F(ObservabilityIT, ClientListShowsABlockedClient) {
+  auto other = Connect();
+  ASSERT_NE(other, nullptr);
+  const int64_t other_id = other->Command({"CLIENT", "ID"}).integer;
+  ASSERT_TRUE(other->Send({"BLPOP", "client-list-empty", "0"}));
+  EXPECT_TRUE(WaitFor([&] {
+    const auto lines = ClientLines(*c_, {"ID", std::to_string(other_id)});
+    return lines.size() == 1 && lines[0].find(" flags=b ") != std::string::npos &&
+           lines[0].find(" cmd=blpop ") != std::string::npos;
+  }));
+  ASSERT_EQ(c_->Command({"CLIENT", "UNBLOCK", std::to_string(other_id)}).integer, 1);
+  EXPECT_TRUE(WaitFor([&] {
+    const auto lines = ClientLines(*c_, {"ID", std::to_string(other_id)});
+    return lines.size() == 1 && lines[0].find(" flags=N ") != std::string::npos;
+  }));
+}
+
+// Replication links are not listed (spec: only client connections): the replica's connection leaves the
+// master's CLIENT LIST once PSYNC hands its socket to replication.
+TEST(ReplicaLinkObservabilityIT, ReplicaLinkIsNotListedOnTheMaster) {
+  TestServer master(LARDERKV_SERVER_BIN);
+  TestServer replica(LARDERKV_SERVER_BIN);
+  auto m = master.Connect();
+  auto r = replica.Connect();
+  ASSERT_NE(m, nullptr);
+  ASSERT_NE(r, nullptr);
+  ASSERT_EQ(m->Command({"SET", "k", "v"}).str, "OK");
+  ASSERT_EQ(r->Command({"REPLICAOF", "127.0.0.1", std::to_string(master.port())}).str, "OK");
+  ASSERT_TRUE(WaitFor([&] { return r->Command({"GET", "k"}).str == "v"; }, 10s));
+  EXPECT_TRUE(WaitFor([&] { return ClientLines(*m).size() == 1; })) << ClientLines(*m).size();
+  const std::vector<std::string> lines = ClientLines(*m);
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_NE(lines[0].find(" cmd=client|list "), std::string::npos) << lines[0];
+  EXPECT_TRUE(ClientLines(*m, {"TYPE", "replica"}).empty());
+  EXPECT_TRUE(ClientLines(*r, {"TYPE", "master"}).empty());
+  EXPECT_EQ(ClientLines(*r).size(), 1u);
 }
 
 }  // namespace

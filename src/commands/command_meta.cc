@@ -21,8 +21,8 @@ std::span<const std::string_view> ImplementedSubcommands(std::string_view comman
   // IMPORTDATA have no Redis meta), OBJECT in cmd_object.cc, SLOWLOG and LATENCY in cmd_server.cc. CLUSTERX's
   // subcommands are Kvrocks-style and have no Redis meta. HELP only where the dispatcher answers it.
   static constexpr std::string_view kConfig[] = {"get", "resetstat", "rewrite", "set"};
-  static constexpr std::string_view kClient[] = {"getname", "id",      "pause",  "setinfo",
-                                                 "setname", "unblock", "unpause"};
+  static constexpr std::string_view kClient[] = {"getname", "id",      "info",    "list",   "pause",
+                                                 "setinfo", "setname", "unblock", "unpause"};
   static constexpr std::string_view kCommand[] = {"count", "docs", "getkeys", "info", "list"};
   static constexpr std::string_view kScript[] = {"debug", "exists", "flush", "help", "kill", "load"};
   static constexpr std::string_view kCluster[] = {"countkeysinslot", "getkeysinslot", "help",  "info",
