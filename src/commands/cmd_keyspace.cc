@@ -9,6 +9,7 @@
 #include "cluster/cluster_errors.h"
 #include "commands/all_commands.h"
 #include "commands/cmd_util.h"
+#include "commands/offload.h"
 #include "commands/park.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
@@ -76,14 +77,18 @@ void Select(ExecContext& ctx, const ArgList& argv) {
 
 // DBSIZE inline: a scan of the whole db on this thread. A replica counts every stored key, expired ones
 // included (M6a D13: it never deletes them itself; the master's DEL does, as in Redis). A master's reaper
-// removes them within a cycle, and until then its DBSIZE hides them, as its reads do.
+// removes them within a cycle, and until then its DBSIZE hides them, as its reads do. Inside EXEC or Lua the
+// scan is cancelled through the batch's InlineScanScope (a full sync, shutdown): the reply is then the
+// error of a cancelled pool scan.
 void DbSizeInline(ExecContext& ctx) {
   Engine& e = ctx.server.engine();
   const bool count_stored = ctx.server.replication().IsReplica();
+  const std::atomic<bool>* cancel = InlineScanScope::Current();
   uint64_t n = 0;
   const Status st = e.Snapshot([&](ReadView& v, int64_t now_ms) {
-    return MoveInto(CountKeys(v, ctx.session.db, count_stored ? kCountStoredKeys : now_ms), &n);
+    return MoveInto(CountKeys(v, ctx.session.db, count_stored ? kCountStoredKeys : now_ms, cancel), &n);
   });
+  if (IsScanCancelled(st)) return ReplyInlineScanCancelled(ctx);
   if (!st.ok()) return ReplyError(ctx, st);
   ctx.reply.Integer(static_cast<int64_t>(n));
 }
@@ -144,8 +149,11 @@ void DbSizeWait(ExecContext& ctx, DbSizeWaitFor wait) {
 // writes, when the last recount was cheap, it waits for an exact count, but at most dbsize-exact-under-ms
 // (then the stored count); with dbsize-max-age-ms 0 it always waits for an exact one. Before the first
 // recount it parks until one that saw its writes ends. SCAN (as in Kvrocks) starts a recount and replies OK;
-// FRESH parks until a recount started after the call ends. Inside MULTI or Lua, DBSIZE and DBSIZE FRESH count
-// inline, exactly, as before.
+// FRESH parks until a recount started after the call ends. Inside MULTI or Lua, where a call cannot park,
+// DBSIZE FRESH counts inline, exactly. Plain DBSIZE there counts inline, exactly (on the batch's view, so it
+// sees the batch's own writes) when the last recount was cheap or there are no counts yet; else it answers
+// the stored count, which misses the batch's own uncommitted writes: the accepted large-keyspace trade-off.
+// Seq cannot decide this inside a batch: the batch's writes have not moved it yet.
 void DbSize(ExecContext& ctx, const ArgList& argv) {
   KeyCountCache& counts = ctx.server.key_counts();
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "SCAN")) {
@@ -154,16 +162,20 @@ void DbSize(ExecContext& ctx, const ArgList& argv) {
   }
   if (argv.size() == 2 && EqualsIgnoreCase(argv[1], "FRESH")) return DbSizeWait(ctx, DbSizeWaitFor::kFresh);
   if (argv.size() != 1) return ctx.reply.Error(ArityError("dbsize"));  // Redis 7.2 takes no argument
-  if (ctx.block == nullptr) return DbSizeInline(ctx);
-  if (!counts.HasCounts()) return DbSizeWait(ctx, DbSizeWaitFor::kExact);  // first recount (startup, load)
-  if (counts.ExactIsCheap()) {
+  const bool can_park = ctx.block != nullptr;
+  // Where the call waits for an exact count, one that cannot park counts inline.
+  const auto exact = [&](DbSizeWaitFor wait) { return can_park ? DbSizeWait(ctx, wait) : DbSizeInline(ctx); };
+  if (!counts.HasCounts()) return exact(DbSizeWaitFor::kExact);  // first recount (startup, load)
+  if (!can_park) {
+    if (counts.LastRecountCheap()) return DbSizeInline(ctx);
+  } else if (counts.ExactIsCheap()) {
     return DbSizeWait(ctx, counts.AlwaysExact() ? DbSizeWaitFor::kExact : DbSizeWaitFor::kExactBounded);
   }
   if (const std::optional<uint64_t> n = counts.Get(ctx.session.db)) {
     ctx.reply.Integer(static_cast<int64_t>(*n));
     return counts.MaybeRefresh();
   }
-  DbSizeWait(ctx, DbSizeWaitFor::kExact);  // the counts were dropped meanwhile (a load began)
+  exact(DbSizeWaitFor::kExact);  // the counts were dropped meanwhile (a load began)
 }
 
 // FLUSHDB/FLUSHALL [ASYNC|SYNC]: both modes are O(1) prefix deletes here.

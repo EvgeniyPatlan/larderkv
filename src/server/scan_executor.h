@@ -27,6 +27,25 @@ class ScanExecutor final : public ScanBarrier {
     std::function<void()> on_dropped;  // instead of run, for a job cancelled before it ran; may be empty
   };
 
+  // An inline scan's flag in the registry CancelInline sets (RegisterInline); unregisters it on destruction.
+  // Must not outlive the executor.
+  class InlineRegistration {
+   public:
+    InlineRegistration() = default;
+    InlineRegistration(InlineRegistration&& other) noexcept;
+    InlineRegistration& operator=(InlineRegistration&& other) noexcept;
+    InlineRegistration(const InlineRegistration&) = delete;
+    InlineRegistration& operator=(const InlineRegistration&) = delete;
+    ~InlineRegistration();
+
+   private:
+    friend class ScanExecutor;
+    InlineRegistration(ScanExecutor* owner, uint64_t id) : owner_(owner), id_(id) {}
+    void Reset();
+    ScanExecutor* owner_ = nullptr;
+    uint64_t id_ = 0;
+  };
+
   // wake_waiters: called after the cancel flags are set, so a job waiting for the engine gate in
   // OpenScanView re-checks its flag (Engine::WakeWaiters; ruling R6). It must not take the gate.
   ScanExecutor(size_t threads, size_t max_queued, std::function<void()> wake_waiters = {});
@@ -38,8 +57,20 @@ class ScanExecutor final : public ScanBarrier {
   bool Submit(Job job);
   // Queued jobs: cancel set, on_dropped run (on this thread). Running jobs: cancel set, then waited for.
   // Jobs submitted meanwhile are neither cancelled nor waited for. Safe under the exclusive gate; never from
-  // a job (it would wait for itself).
+  // a job (it would wait for itself). Also CancelInline.
   void CancelAllAndWait() override;
+  // Sets every registered inline flag, without waiting; safe from any thread, the exclusive gate held or not.
+  void CancelInline() override;
+  // Registers the flag of a scan run inline in a batch (EXEC, Lua; InlineScanScope) until the returned
+  // registration goes. Thread-safe.
+  // After RefuseInline, or while a load is pending, the flag is set at once.
+  InlineRegistration RegisterInline(std::shared_ptr<std::atomic<bool>> flag);
+  void RaiseLoadPending() override;
+  void DropLoadPending() override;
+  // Shutdown's first step (App::Stop, before anything joins a thread that may wait for the gate an EXEC or
+  // script holds): every inline flag set, and every later registration starts cancelled. Stop does it too.
+  void RefuseInline();
+  bool inline_refused() const;  // RefuseInline (or Stop) began: a cancelled inline scan is shutdown's
   // Refuses new jobs, CancelAllAndWait, then joins the threads. Idempotent; never from a job.
   void Stop();
   size_t running() const;  // jobs inside run (INFO scan_jobs_running)
@@ -47,6 +78,7 @@ class ScanExecutor final : public ScanBarrier {
 
  private:
   void WorkerLoop();
+  void UnregisterInline(uint64_t id);
 
   const size_t max_queued_;
   const std::function<void()> wake_waiters_;
@@ -61,6 +93,12 @@ class ScanExecutor final : public ScanBarrier {
   bool stopping_ = false;  // the threads exit once the queue is empty
   std::mutex stop_mu_;     // serialises Stop
   std::vector<std::thread> threads_;
+  // Inline scans' flags (RegisterInline), apart from mu_: CancelInline never waits behind the pool.
+  mutable std::mutex inline_mu_;
+  std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> inline_;
+  uint64_t next_inline_ = 0;
+  bool inline_refusing_ = false;  // RefuseInline/Stop began: a new registration starts cancelled
+  int load_pending_ = 0;          // loads between CancelInline and raising loading_: likewise
 };
 
 }  // namespace larderkv

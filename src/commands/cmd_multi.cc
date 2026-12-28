@@ -5,6 +5,7 @@
 #include "commands/all_commands.h"
 #include "commands/cluster_routing.h"
 #include "commands/multi_state.h"
+#include "commands/offload.h"
 #include "commands/registry.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
@@ -125,6 +126,10 @@ void Exec(ExecContext& ctx, const ArgList&) {
     DiscardTransaction(ctx);
     return ctx.reply.Error(kErrExecAbort);
   }
+  // Before the gate, for the batch's life: a load cancels the queue's inline scans (KEYS, DEBUG DIGEST)
+  // before it waits for the gate the batch holds; so does shutdown. So a DEBUG DIGEST (allowed while
+  // loading, CF6) in an EXEC registered while a load is pending, or before one starts, answers -LOADING.
+  const InlineScanScope inline_scans(ctx.server);
   auto batch = ctx.server.engine().BeginBatch();
   if (!batch.ok()) {
     DiscardTransaction(ctx);

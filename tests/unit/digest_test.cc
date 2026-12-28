@@ -6,11 +6,13 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "exec/engine.h"
 #include "exec/scan_barrier.h"
 #include "support/command_harness.h"
+#include "types/scan.h"
 
 namespace larderkv {
 namespace {
@@ -185,6 +188,56 @@ TEST(Digest, DatasetDigestStopsWhenCancelled) {
                   })
                   .ok());
 }
+
+// Issue #2 follow-up: a cancel arriving while DatasetDigest is inside one huge collection stops it there,
+// not after the collection. 20 000 elements at 500 us each would take 10 s uncancelled.
+class DigestCancelInsideCollection : public ::testing::TestWithParam<const char*> {
+ protected:
+  void TearDown() override { SetScanKeyDelayUs(0); }
+};
+
+TEST_P(DigestCancelInsideCollection, StopsInsideTheCollection) {
+  const std::string kind = GetParam();
+  constexpr int kElements = 20000;
+  CommandHarness h;
+  for (int base = 0; base < kElements; base += 1000) {
+    std::vector<std::string> argv{kind == "hash"   ? "HSET"
+                                  : kind == "set"  ? "SADD"
+                                  : kind == "zset" ? "ZADD"
+                                                   : "RPUSH",
+                                  "big"};
+    for (int i = base; i < base + 1000; ++i) {
+      if (kind == "hash") {
+        argv.push_back("f" + std::to_string(i));
+        argv.push_back("v");
+      } else if (kind == "zset") {
+        argv.push_back(std::to_string(i));
+        argv.push_back("m" + std::to_string(i));
+      } else {
+        argv.push_back("m" + std::to_string(i));
+      }
+    }
+    ASSERT_NE(h.Run(argv).substr(0, 1), "-");
+  }
+  SetScanKeyDelayUs(500);
+  std::atomic<bool> cancel{false};
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    cancel.store(true, std::memory_order_release);
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  const Status st = h.services.engine().Snapshot([&](ReadView& v, int64_t) {
+    auto r = DatasetDigest(v, &cancel);
+    return r.ok() ? Status::Ok() : r.status();
+  });
+  const auto took = std::chrono::steady_clock::now() - t0;
+  canceller.join();
+  EXPECT_TRUE(IsScanCancelled(st)) << st.ToString();
+  EXPECT_LT(took, std::chrono::seconds(3));
+}
+
+INSTANTIATE_TEST_SUITE_P(Kinds, DigestCancelInsideCollection,
+                         ::testing::Values("hash", "set", "zset", "list"));
 
 TEST(Digest, ValueDigestOfMissingKeyIsZeros) {
   CommandHarness h;

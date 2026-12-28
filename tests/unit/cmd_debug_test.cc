@@ -1,10 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
+#include <future>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "script/sha1hex.h"
+#include "server/special_key_service.h"
 #include "support/command_harness.h"
 #include "types/errors.h"
 
@@ -144,6 +150,53 @@ TEST_F(CmdDebugTest, DebugDigestOffloadedSameDigest) {
   EXPECT_EQ(h.link->parked_deliveries(), 1);
 }
 
+// Issue #2: the other whole-keyspace DEBUG scans also run on the pool, with the reply the inline path gives.
+void ExpectOffloadedLikeInline(CommandHarness& h, const ArgList& cmd) {
+  EXPECT_EQ(h.Run({"MULTI"}), "+OK\r\n");
+  EXPECT_EQ(h.Run(cmd), "+QUEUED\r\n");
+  const std::string inline_reply = h.Run({"EXEC"});
+  ASSERT_EQ(inline_reply.substr(0, 4), "*1\r\n");
+  EXPECT_EQ(h.Dispatch(cmd), "");
+  ASSERT_NE(h.session.parked, nullptr);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{inline_reply.substr(4)});
+  EXPECT_EQ(h.link->parked_deliveries(), 1);
+}
+
+void SeedMixed(CommandHarness& h) {
+  h.Run({"SET", "a", "1"});
+  h.Run({"SET", "t", "1", "PX", "100000"});
+  h.Run({"HSET", "h", "f", "v"});
+  h.Run({"ZADD", "z", "1", "m"});
+}
+
+TEST_F(CmdDebugTest, DebugDigestIndexOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "DIGEST-INDEX"});
+}
+
+TEST_F(CmdDebugTest, DebugSpecialKeysOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "SPECIAL-KEYS"});
+}
+
+TEST_F(CmdDebugTest, DebugDigestSlotsOffloaded) {
+  SeedMixed(h);
+  ExpectOffloadedLikeInline(h, {"DEBUG", "DIGEST-SLOTS", "0-16383", "TTL"});
+}
+
+TEST_F(CmdDebugTest, DebugScansCancelledByALoadAreLoading) {
+  SeedMixed(h);
+  for (const ArgList& cmd : {ArgList{"DEBUG", "DIGEST-INDEX"}, ArgList{"DEBUG", "SPECIAL-KEYS"},
+                             ArgList{"DEBUG", "DIGEST-SLOTS", "0-16383"}}) {
+    ScanPoolHold hold(h.services.scans());
+    EXPECT_EQ(h.Dispatch(cmd), "");
+    std::thread barrier([&] { h.services.scans().CancelAllAndWait(); });
+    EXPECT_EQ(h.TakeParked(std::chrono::seconds(10)), std::vector<std::string>{Err(kErrLoading)});
+    hold.Release();
+    barrier.join();
+  }
+}
+
 TEST_F(CmdDebugTest, DigestValueOfMissingKeyIsZeros) {
   EXPECT_EQ(Run({"DEBUG", "DIGEST-VALUE", "nokey"}), "*1\r\n" + kZeros);
 }
@@ -214,6 +267,63 @@ TEST_F(CmdDebugTest, DebugSpecialKeysReportsMissing) {
   h.services.storage_.SetMetaPutHook(&h.services.special_keys_);
   EXPECT_EQ(Run({"DEBUG", "SPECIAL-KEYS"}), Arr({"+ready\r\n", Int(2), Int(1)}));
   EXPECT_EQ(Run({"DEBUG", "SPECIAL-KEYS", "x"}).rfind("-ERR", 0), 0u);
+}
+
+// Final review C2: a filter rebuild (Install + free of the old bits) must not overlap a DEBUG SPECIAL-KEYS
+// walking on the scan pool, which reads the bits without the gate (a use-after-free under ASAN, a race under
+// TSAN). The walk is slowed to ~2 ms a key; the rebuild starts in the middle of it and waits for it.
+TEST_F(CmdDebugTest, DebugSpecialKeysExcludesAFilterRebuild) {
+  constexpr int kHashes = 60;
+  for (int i = 0; i < kHashes; ++i) ASSERT_EQ(Run({"HSET", "h" + std::to_string(i), "f", "v"}), Int(1));
+  SpecialKeyService service(h.services.special_keys_, h.services.storage_, h.services.engine_);
+  std::string reply;
+  {
+    const ScopedScanKeyDelay delay(2000);
+    EXPECT_EQ(h.Dispatch({"DEBUG", "SPECIAL-KEYS"}), "");        // parked: on the pool
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the walk is under way
+    std::atomic<bool> rebuilt{false};
+    std::thread rebuild([&] {
+      EXPECT_TRUE(service.RebuildNow(h.services.special_keys_.Capacity()).ok());
+      rebuilt = true;
+    });
+    const std::vector<std::string> parked = h.TakeParked(CommandHarness::kParkedWait);
+    rebuild.join();
+    ASSERT_EQ(parked.size(), 1u);
+    reply = parked[0];
+    EXPECT_TRUE(rebuilt);
+  }
+  // Every hash was in the bits the walk read: none is missing, and the walk saw no rebuild (state ready).
+  EXPECT_EQ(reply, Arr({"+ready\r\n", Int(kHashes), Int(0)}));
+  EXPECT_EQ(service.rebuilds(), 1u);
+  EXPECT_EQ(Run({"DEBUG", "SPECIAL-KEYS"}), Arr({"+ready\r\n", Int(kHashes), Int(0)}));
+}
+
+// A pool walk waiting for the check lock (a rebuild holds it, waiting for the gate a load holds) gives up
+// when the load cancels it, so the load's CancelAllAndWait cannot deadlock with the rebuild.
+TEST_F(CmdDebugTest, DebugSpecialKeysWaitingForARebuildIsCancelledByALoad) {
+  ASSERT_EQ(Run({"HSET", "h", "f", "v"}), Int(1));
+  std::unique_lock rebuild_lock(h.services.special_keys_.check_mutex());  // as a rebuild holds it
+  EXPECT_EQ(h.Dispatch({"DEBUG", "SPECIAL-KEYS"}), "");
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the job waits for the lock
+  auto barrier = std::async(std::launch::async, [&] { h.services.scans().CancelAllAndWait(); });
+  EXPECT_EQ(barrier.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  EXPECT_EQ(h.TakeParked(std::chrono::seconds(2)), std::vector<std::string>{Err(kErrLoading)});
+  rebuild_lock.unlock();
+  barrier.wait();
+}
+
+// Inline (EXEC) the Snapshot's gate excludes a rebuild's Install, so the walk does not take the check lock:
+// taking it under the gate could deadlock with a rebuild that holds it and waits for the gate.
+TEST_F(CmdDebugTest, DebugSpecialKeysInExecDoesNotTakeTheCheckLock) {
+  ASSERT_EQ(Run({"HSET", "h", "f", "v"}), Int(1));
+  std::unique_lock rebuild_lock(h.services.special_keys_.check_mutex());
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"DEBUG", "SPECIAL-KEYS"}), "+QUEUED\r\n");
+  auto exec = std::async(std::launch::async, [&] { return Run({"EXEC"}); });
+  const bool done = exec.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  rebuild_lock.unlock();  // lets a wrongly blocked EXEC finish before the test ends
+  EXPECT_TRUE(done);
+  EXPECT_EQ(exec.get(), "*1\r\n" + Arr({"+ready\r\n", Int(1), Int(0)}));
 }
 
 }  // namespace

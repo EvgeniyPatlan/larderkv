@@ -1,10 +1,14 @@
 #include "types/special_key_filter.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
+#include <thread>
 #include <utility>
 
 #include "encoding/meta_codec.h"
+#include "exec/scan_barrier.h"
+#include "types/scan.h"
 
 namespace larderkv {
 namespace {
@@ -132,14 +136,41 @@ size_t SpecialKeyFilter::Bytes() const noexcept {
 void SpecialKeyFilter::NoteSkippedRead() noexcept { skipped_.fetch_add(1, std::memory_order_relaxed); }
 uint64_t SpecialKeyFilter::skipped_reads() const noexcept { return skipped_.load(std::memory_order_relaxed); }
 
-Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter) {
+namespace {
+// Polled try_lock, not try_lock_for: TSAN does not see the pthread_rwlock_clock*lock the timed calls use.
+constexpr auto kLockPoll = std::chrono::milliseconds(1);
+}  // namespace
+
+Result<std::shared_lock<std::shared_mutex>> LockForCheck(const SpecialKeyFilter& filter,
+                                                         const std::atomic<bool>& cancel) {
+  std::shared_lock lock(filter.check_mutex(), std::defer_lock);
+  while (!lock.try_lock()) {
+    if (cancel.load(std::memory_order_acquire)) return ScanCancelledStatus();
+    std::this_thread::sleep_for(kLockPoll);
+  }
+  return lock;
+}
+
+std::optional<std::unique_lock<std::shared_mutex>> LockForInstall(const SpecialKeyFilter& filter,
+                                                                  const std::atomic<bool>& stop) {
+  std::unique_lock lock(filter.check_mutex(), std::defer_lock);
+  while (!lock.try_lock()) {
+    if (stop.load(std::memory_order_acquire)) return std::nullopt;
+    std::this_thread::sleep_for(kLockPoll);
+  }
+  return lock;
+}
+
+Result<SpecialKeyCheck> CheckSpecialKeys(ReadView& view, const SpecialKeyFilter& filter,
+                                         const std::atomic<bool>* cancel) {
   IterOptions opts;
   opts.tolerate_lost_values = true;  // special, as the scan that fills the filter takes it
   auto it = view.NewIterator(ColumnFamily::kMeta, std::move(opts));
   if (!it.ok()) return it.status();
   SpecialKeyCheck out;
   Status st = (*it)->SeekToFirst();
-  while (st.ok() && (*it)->Valid()) {
+  for (size_t n = 0; st.ok() && (*it)->Valid(); ++n) {
+    if (ScanCancelPoll(n, cancel)) return ScanCancelledStatus();
     if ((*it)->value_lost() || encoding::MetaIsSpecial((*it)->value())) {
       ++out.specials;
       if (!filter.MayContain((*it)->key())) ++out.missing;

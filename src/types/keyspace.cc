@@ -56,7 +56,7 @@ Status FlushAll(WriteTxn& txn) {
   return Status::Ok();
 }
 
-Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms) {
+Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms, const std::atomic<bool>* cancel) {
   IterOptions range{encoding::DbPrefix(db), encoding::DbPrefix(static_cast<uint8_t>(db + 1))};
   range.tolerate_lost_values = true;  // a key whose value is lost is a key: its deadline cannot be told
   auto it = view.NewIterator(ColumnFamily::kMeta, std::move(range));
@@ -64,7 +64,7 @@ Result<uint64_t> CountKeys(ReadView& view, uint8_t db, int64_t now_ms) {
   uint64_t n = 0;
   Status st = (*it)->SeekToFirst();
   for (size_t i = 0; st.ok() && (*it)->Valid(); st = (*it)->Next(), ++i) {
-    ScanCancelPoll(i, nullptr);  // nothing to cancel: only the scan-key-delay-us test knob
+    if (ScanCancelPoll(i, cancel)) return ScanCancelledStatus();
     if ((*it)->value_lost()) {
       ++n;
       continue;

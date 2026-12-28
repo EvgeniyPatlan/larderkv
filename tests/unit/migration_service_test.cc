@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -320,6 +321,34 @@ TEST_F(ServiceTest, ACleanupWaitsOutABusyScriptWithoutFailing) {  // controller 
   EXPECT_TRUE(c.manager->States()->cleanup.empty());
   EXPECT_FALSE(engine.SlotFenced(5061));
   EXPECT_EQ(h.Run({"CLUSTER", "COUNTKEYSINSLOT", "5061"}), Int(0));
+}
+
+// Task 7 fix round 1 (ruling 9): a timed-out script holding the gate mid-flush is waited out; FLUSHSLOTS
+// ends +OK with the whole range erased, not "storage busy" after a partial erase.
+TEST_F(ServiceTest, AFlushWaitsOutABusyScript) {
+  LARDERKV_SKIP_IF_SLOTLESS();
+  ASSERT_EQ(h.Run({"SET", "bar", "1"}), kOk);  // 5061
+  auto svc = Make();
+  Engine& engine = h.services.engine_;
+  engine.SetBusyGuard([] { return true; }, std::string(kErrBusyScript));
+  std::atomic<int> held{0};
+  std::atomic<bool> release{false};
+  std::thread script([&] {  // a timed-out script holds the gate
+    auto batch = engine.BeginBatch();
+    held = batch.ok() ? 1 : 2;
+    while (!release.load()) std::this_thread::sleep_for(1ms);
+  });
+  while (held.load() == 0) std::this_thread::yield();
+  std::promise<Status> outcome;
+  ASSERT_TRUE(
+      svc->FlushSlotsAsync({{5061, 5061}}, [&outcome](const Status& st) { outcome.set_value(st); }).ok());
+  std::this_thread::sleep_for(50ms);  // the eraser meets BUSY
+  release = true;
+  script.join();
+  ASSERT_EQ(held.load(), 1);
+  EXPECT_TRUE(outcome.get_future().get().ok());
+  EXPECT_FALSE(svc->FlushSlotsRunning());
+  EXPECT_EQ(h.Run({"GET", "bar"}), kNil);
 }
 
 // Fix round 1 (a): the first Mutate after a promotion only rebuilds the states; the half import's erase runs

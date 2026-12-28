@@ -53,10 +53,11 @@ class SpecialKeyService {
 
   void Start();  // background thread: RebuildNow(filter.Capacity()), then the watch loop
   void Stop();   // sets stop, joins; idempotent
-  // filter.PrepareBits(capacity) outside the gate, engine.Quiesce([&]{ filter.Install(...); }) (the old
-  // bits are freed after it), ScanSpecialKeys, filter.MarkReady(). On an allocation failure nothing changes
-  // and the gate is not taken. On a scan error the filter stays kBuilding (SET reads) and the error is
-  // returned. Never concurrent with itself: the service thread is its only caller once Start ran.
+  // filter.PrepareBits(capacity) outside the gate, then under LockForInstall (taken before the gate; it
+  // waits for a DEBUG SPECIAL-KEYS walking on the scan pool) engine.Quiesce([&]{ filter.Install(...); })
+  // and the free of the old bits, then ScanSpecialKeys, filter.MarkReady(). On an allocation failure nothing
+  // changes and the gate is not taken. On a scan error the filter stays kBuilding (SET reads) and the error
+  // is returned. Never concurrent with itself: the service thread is its only caller once Start ran.
   Status RebuildNow(size_t capacity);
   uint64_t rebuilds() const;  // completed RebuildNow calls
 

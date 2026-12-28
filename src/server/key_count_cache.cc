@@ -105,12 +105,22 @@ void KeyCountCache::AutoRefresh() {
   Submit(run);
 }
 
-bool KeyCountCache::ExactIsCheap() const {
-  const std::lock_guard lock(mu_);
-  if (!has_counts_ || options_.seq() == published_seq_) return false;  // none yet, or exact already
+bool KeyCountCache::LastRecountCheapLocked() const {
+  if (!has_counts_) return false;
   if (max_age_ms_.load(std::memory_order_relaxed) == 0) return true;
   const int64_t under = exact_under_ms_.load(std::memory_order_relaxed);
   return under > 0 && published_took_ms_ <= under;
+}
+
+bool KeyCountCache::ExactIsCheap() const {
+  const std::lock_guard lock(mu_);
+  if (options_.seq() == published_seq_) return false;  // exact already
+  return LastRecountCheapLocked();
+}
+
+bool KeyCountCache::LastRecountCheap() const {
+  const std::lock_guard lock(mu_);
+  return LastRecountCheapLocked();
 }
 
 void KeyCountCache::WhenExact(bool bounded, FreshFn cb) {

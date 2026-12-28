@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "commands/offload.h"
 #include "commands/reply_util.h"
 #include "encoding/key_layout.h"
 #include "exec/engine.h"
@@ -20,6 +21,12 @@
 #include "types/string_type.h"
 
 namespace larderkv {
+
+uint64_t ScanEntriesExaminedForTest();  // test-only counter, defined in scan.cc
+Result<std::optional<std::string>> RandomKeyBounded(ReadView& view, uint8_t db, int64_t now_ms,
+                                                    uint64_t random, std::string_view cursor, int attempts,
+                                                    size_t max_skip);
+
 namespace {
 
 using test::CommandHarness;
@@ -373,6 +380,21 @@ TEST(ScanCancelPoll, EveryKCancelCheckEveryEntriesOrEveryEntryWithTheDelay) {
   EXPECT_FALSE(ScanCancelPoll(1, nullptr));
 }
 
+// Whole-branch review M3: an ordinary collection read (no cancel flag) does not poll, so the scan-key-delay
+// knob does not sleep per element in it (10 fields at 0.5 s each would take 5 s).
+TEST_F(ScanCmds, CollectionReadsDoNotTakeTheScanKeyDelay) {
+  std::vector<std::string> hset = {"HSET", "h"};
+  for (int i = 0; i < 10; ++i) {
+    hset.push_back("f" + std::to_string(i));
+    hset.push_back("v");
+  }
+  ASSERT_EQ(h.Run(ArgList(hset.begin(), hset.end())), ":10\r\n");
+  const test::ScopedScanKeyDelay delay(500'000);
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(Run({"HGETALL", "h"}).substr(0, 5), "*20\r\n");
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(2));
+}
+
 // Final review M3: a KEYS that shutdown cancels, queued or running, answers as shutdown, not as a load.
 TEST_F(ScanCmds, KeysQueuedAtShutdownIsShuttingDown) {
   test::ScanPoolHold hold(h.services.scans());
@@ -417,6 +439,103 @@ TEST_F(ScanCmds, KeysOfADisconnectedClientDeliversNothing) {
   EXPECT_EQ(h.link->parked_deliveries(), 0);
 }
 
+// Issue #2 follow-up: a cancelled inline KEYS (EXEC, Lua) answers the pool path's error as its own reply; the
+// rest of the transaction runs.
+TEST_F(ScanCmds, CancelledKeysInExecRunsTheRest) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();  // as a full-sync load does before it takes the gate
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"SET", "k", "v"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*2\r\n" + Err(kErrLoading) + kOk);
+  EXPECT_EQ(Run({"GET", "k"}), test::Bulk("v"));
+}
+
+// What INLINEPROBE saw: InlineScanScope::Current() on each call.
+std::vector<const std::atomic<bool>*> g_probe_seen;
+void InlineProbe(ExecContext& ctx, const ArgList&) {
+  g_probe_seen.push_back(InlineScanScope::Current());
+  ctx.reply.SimpleString("OK");
+}
+
+TEST_F(ScanCmds, InlineScopeNestsInsideExec) {
+  h.services.registry_.Register({"inlineprobe", 1, kCmdReadOnly, 0, 0, 0, &InlineProbe});
+  g_probe_seen.clear();
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"INLINEPROBE"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EVAL", "redis.call('INLINEPROBE'); return redis.call('KEYS', '*')", "0"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*2\r\n" + kOk + test::Arr({test::Bulk("a")}));
+  ASSERT_EQ(g_probe_seen.size(), 2u);
+  EXPECT_NE(g_probe_seen[0], nullptr);
+  EXPECT_EQ(g_probe_seen[1], g_probe_seen[0]);  // the script reuses EXEC's flag
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+  // A script alone opens its own scope.
+  EXPECT_EQ(Run({"EVAL", "return redis.call('INLINEPROBE')", "0"}), kOk);
+  ASSERT_EQ(g_probe_seen.size(), 3u);
+  EXPECT_NE(g_probe_seen[2], nullptr);
+  EXPECT_EQ(InlineScanScope::Current(), nullptr);
+}
+
+// In Lua a cancelled KEYS is an ordinary redis.call error, and the flag stays set for the rest of the script.
+TEST_F(ScanCmds, CancelledKeysInScriptIsACallError) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();
+  const std::string r = Run({"EVAL",
+                             "local ok1 = redis.pcall('KEYS', '*'); local ok2 = redis.pcall('KEYS', '*'); "
+                             "return {ok1['err'], ok2['err']}",
+                             "0"});
+  EXPECT_EQ(r.substr(0, 4), "*2\r\n") << r;
+  size_t loading = 0;
+  for (size_t at = r.find("LOADING"); at != std::string::npos; at = r.find("LOADING", at + 1)) ++loading;
+  EXPECT_EQ(loading, 2u) << r;  // both calls failed: the flag stayed set
+}
+
+// DEBUG DIGEST inside EXEC runs inline too, and a set flag ends it the same way.
+TEST_F(ScanCmds, CancelledDebugDigestInExecIsLoading) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  const InlineScanScope outer(h.services);
+  h.services.scans().CancelInline();
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"DEBUG", "DIGEST"}), "+QUEUED\r\n");
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrLoading));
+}
+
+// After Stop the inline error is shutdown's, as on the pool path.
+TEST_F(ScanCmds, CancelledKeysInExecAfterStopIsShuttingDown) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  h.services.scans().Stop();
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrShuttingDown));
+}
+
+// Fix round 1: while a load is pending a new scope's flag is already set; once it drops, a new one is clear.
+TEST_F(ScanCmds, InlineScopeWhileALoadIsPendingStartsCancelled) {
+  h.services.scans().RaiseLoadPending();
+  {
+    const InlineScanScope scope(h.services);
+    ASSERT_NE(InlineScanScope::Current(), nullptr);
+    EXPECT_TRUE(InlineScanScope::Current()->load());
+  }
+  h.services.scans().DropLoadPending();
+  const InlineScanScope scope(h.services);
+  ASSERT_NE(InlineScanScope::Current(), nullptr);
+  EXPECT_FALSE(InlineScanScope::Current()->load());
+}
+
+// Shutdown's RefuseInline (before the pool stops) answers as shutdown too.
+TEST_F(ScanCmds, CancelledKeysInExecAfterRefuseInlineIsShuttingDown) {
+  EXPECT_EQ(Run({"SET", "a", "1"}), kOk);
+  EXPECT_EQ(Run({"MULTI"}), kOk);
+  EXPECT_EQ(Run({"KEYS", "*"}), "+QUEUED\r\n");
+  h.services.scans().RefuseInline();
+  EXPECT_EQ(Run({"EXEC"}), "*1\r\n" + Err(kErrShuttingDown));
+}
+
 TEST_F(ScanCmds, RandomKey) {
   EXPECT_EQ(Run({"RANDOMKEY"}), kNil);
   EXPECT_EQ(Run({"SET", "only", "v"}), kOk);
@@ -425,6 +544,108 @@ TEST_F(ScanCmds, RandomKey) {
   EXPECT_EQ(Run({"DEL", "only"}), test::Int(1));
   h.clock().Advance(1);
   EXPECT_EQ(Run({"RANDOMKEY"}), kNil);  // only an expired key remains
+}
+
+// Issue #2 follow-up: RANDOMKEY over expired, unreaped keys does bounded work and never answers an expired
+// key. Bounds are entry counts (ScanEntriesExaminedForTest), never wall-clock.
+std::optional<std::string> PickRandom(CommandHarness& h, uint64_t random, std::string_view cursor = {}) {
+  std::optional<std::string> key;
+  EXPECT_TRUE(h.services.engine_
+                  .Snapshot([&](ReadView& v, int64_t now_ms) {
+                    return MoveInto(RandomKey(v, 0, now_ms, random, cursor), &key);
+                  })
+                  .ok());
+  return key;
+}
+
+// Writes `prefix<i>` for i in [0, n) straight through the engine, 1000 keys per exclusive write. With
+// `expired` they carry a deadline the clock then passes, so they stay in the meta CF but are logically gone.
+void SeedKeys(CommandHarness& h, const std::string& prefix, int n, bool expired) {
+  for (int base = 0; base < n; base += 1000) {
+    const Status st = h.services.engine().WriteExclusive([&](WriteTxn& txn, int64_t now_ms) {
+      SetOptions opts;
+      if (expired) opts.expire_ms = now_ms + 1;
+      for (int i = base; i < std::min(n, base + 1000); ++i) {
+        SetResult ignored;
+        if (Status s = StringSet(txn, 0, prefix + std::to_string(i), "v", opts, now_ms, &ignored); !s.ok())
+          return s;
+      }
+      return Status::Ok();
+    });
+    ASSERT_TRUE(st.ok()) << st.ToString();
+  }
+  if (expired) h.clock().Advance(1);
+}
+
+TEST_F(ScanCmds, RandomKeyAllExpiredIsBoundedNil) {
+  const uint64_t empty0 = ScanEntriesExaminedForTest();
+  EXPECT_EQ(PickRandom(h, 7), std::nullopt);
+  EXPECT_EQ(ScanEntriesExaminedForTest() - empty0, 0u);  // an empty db costs nothing
+
+  SeedKeys(h, "s", 5, true);
+  const uint64_t small0 = ScanEntriesExaminedForTest();
+  EXPECT_EQ(PickRandom(h, 7), std::nullopt);
+  EXPECT_EQ(ScanEntriesExaminedForTest() - small0,
+            5u);  // one walk of the whole db proves there is no live key
+}
+
+// More expired keys than one attempt may examine: the attempts together cover the db once, each expired run
+// is walked once (later attempts jump over it), and the call ends with nil at about the db's size, not at
+// kRandomKeyAttempts * kRandomKeyMaxSkip.
+TEST_F(ScanCmds, RandomKeyExpiredRunIsWalkedOncePerCall) {
+  const int n = static_cast<int>(kRandomKeyMaxSkip) + 76;  // 1 100
+  SeedKeys(h, "e", n, true);
+  for (uint64_t random : {uint64_t{12345}, uint64_t{0}, uint64_t{999999}}) {
+    const uint64_t before = ScanEntriesExaminedForTest();
+    EXPECT_EQ(PickRandom(h, random), std::nullopt);
+    const uint64_t used = ScanEntriesExaminedForTest() - before;
+    EXPECT_GE(used, static_cast<uint64_t>(n));
+    EXPECT_LE(used, static_cast<uint64_t>(n) + kRandomKeyAttempts);
+  }
+  EXPECT_EQ(Run({"RANDOMKEY"}), kNil);
+}
+
+// A live key reachable only past an expired run an earlier attempt already walked is still found.
+TEST_F(ScanCmds, RandomKeyFindsALiveKeyBehindCoveredRuns) {
+  SeedKeys(h, "e", static_cast<int>(kRandomKeyMaxSkip) + 500, true);
+  SeedKeys(h, "live", 1, false);
+  for (uint64_t r = 0; r < 60; ++r) {
+    const auto key = PickRandom(h, r * 0x9E3779B97F4A7C15ULL);
+    ASSERT_TRUE(key.has_value()) << r;
+    EXPECT_EQ(*key, "live0");
+  }
+}
+
+// Caps smaller than the db: a call stops at attempts * max_skip entries (the real caps, scaled down so the
+// test needs 1 100 keys, not 102 400). Slotless: batches stop the same way.
+TEST_F(ScanCmds, RandomKeyStopsAtTheCapOnAHugeExpiredRun) {
+  SeedKeys(h, "e", 1100, true);
+  std::optional<std::string> key;
+  const uint64_t before = ScanEntriesExaminedForTest();
+  ASSERT_TRUE(h.services.engine_
+                  .Snapshot([&](ReadView& v, int64_t now_ms) {
+                    return MoveInto(RandomKeyBounded(v, 0, now_ms, 42, {}, 3, 100), &key);
+                  })
+                  .ok());
+  const uint64_t used = ScanEntriesExaminedForTest() - before;
+  EXPECT_EQ(key, std::nullopt);
+  EXPECT_GT(used, 100u);  // it kept trying
+  EXPECT_LE(used, 300u);
+}
+
+// 2 000 expired keys among 20 live ones: every answer is live and (the live keys being spread over the slots)
+// never nil. The cap itself is covered by the tests above and below.
+TEST_F(ScanCmds, RandomKeyNeverReturnsExpired) {
+  SeedKeys(h, "e", 2000, true);
+  SeedKeys(h, "live", 20, false);
+  size_t found = 0;
+  for (uint64_t r = 0; r < 300; ++r) {
+    const auto key = PickRandom(h, r * 0x9E3779B97F4A7C15ULL);
+    if (!key) continue;
+    ++found;
+    EXPECT_EQ(key->rfind("live", 0), 0u) << *key;
+  }
+  EXPECT_EQ(found, 300u);
 }
 
 // Slotless: Kvrocks' RandomKey (redis_db.cc): a random one of the next kRandomKeyBatch live keys after the
@@ -482,6 +703,49 @@ TEST_F(SlotlessRandomKey, TheCommandWalksTheWholeDb) {  // the saved cursor adva
   EXPECT_TRUE(seen.count(Key(199)) == 1 || seen.count(Key(198)) == 1 || seen.count(Key(197)) == 1);
   h.session.db = 1;  // another db has its own cursor
   EXPECT_EQ(h.Run({"RANDOMKEY"}), kNil);
+}
+
+struct SlotlessBounded : SlotlessRandomKey {};
+
+// The slotless caps: batches skip at most max_skip expired entries each and there are at most `attempts`
+// of them, so 1 100 expired keys with (3, 100) cost 300 entries and answer nil. Ignoring either cap fails it.
+TEST_F(SlotlessBounded, StopsAtTheCaps) {
+  SeedKeys(h, "e", 1100, true);
+  auto bounded = [&](int attempts, size_t max_skip) {
+    std::optional<std::string> key;
+    const uint64_t before = ScanEntriesExaminedForTest();
+    EXPECT_TRUE(h.services.engine_
+                    .Snapshot([&](ReadView& v, int64_t now_ms) {
+                      return MoveInto(RandomKeyBounded(v, 0, now_ms, 5, {}, attempts, max_skip), &key);
+                    })
+                    .ok());
+    EXPECT_EQ(key, std::nullopt);
+    return ScanEntriesExaminedForTest() - before;
+  };
+  EXPECT_EQ(bounded(3, 100), 300u);
+  EXPECT_EQ(bounded(2, 500), 1000u);
+  EXPECT_EQ(bounded(100, 100), 1100u);  // enough attempts: the whole db is walked once
+}
+
+// The cursor walk never revisits an entry: nil costs exactly the db's size, from the first key or mid-db (the
+// wrap pass stops at the cursor).
+TEST_F(SlotlessBounded, AllExpiredWalksEachEntryOnce) {
+  const int n = static_cast<int>(kRandomKeyMaxSkip) + 76;
+  SeedKeys(h, "e", n, true);
+  const uint64_t b0 = ScanEntriesExaminedForTest();
+  EXPECT_EQ(Pick("", 3), std::nullopt);
+  EXPECT_EQ(ScanEntriesExaminedForTest() - b0, static_cast<uint64_t>(n));
+  const uint64_t b1 = ScanEntriesExaminedForTest();
+  EXPECT_EQ(Pick("e5", 3), std::nullopt);
+  EXPECT_EQ(ScanEntriesExaminedForTest() - b1, static_cast<uint64_t>(n));
+}
+
+TEST_F(SlotlessBounded, FindsALiveKeyBehindAnExpiredRunAndNeverReturnsExpired) {
+  SeedKeys(h, "e", static_cast<int>(kRandomKeyMaxSkip) + 76, true);
+  SeedKeys(h, "zlive", 1, false);  // sorts after the run: reached by continuing past the capped batch
+  for (uint64_t r = 0; r < 5; ++r) EXPECT_EQ(Pick("", r), "zlive0");
+  EXPECT_EQ(Pick("zlive0", 0), "zlive0");  // wraps; the run before it is skipped
+  EXPECT_EQ(Pick("e5", 1), "zlive0");
 }
 
 }  // namespace

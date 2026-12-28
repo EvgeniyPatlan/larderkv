@@ -163,6 +163,8 @@ EVAL "local v = redis.call('INCR', KEYS[1]); if v > tonumber(ARGV[1]) then retur
 
 Run it four times. It returns 1, 2, 3, and then `(error) rate limited`. `SCRIPT LOAD` with `EVALSHA` caches a script by its SHA1, as in Redis.
 
+Inside `MULTI` or a script, `KEYS` runs inline and blocks the server until it ends, as in Redis, so avoid it there on a large keyspace. `DBSIZE` there can return the stored key count instead of an exact one on a large keyspace.
+
 > **Talking point:** scripts use Lua 5.1 with Redis's sandbox. A script that runs longer than `lua-time-limit` (5 s) makes other clients get `BUSY` until it finishes or `SCRIPT KILL` stops it.
 
 ### Act 3: pull the plug, keep the data

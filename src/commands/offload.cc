@@ -20,6 +20,9 @@
 namespace larderkv {
 namespace {
 
+thread_local const std::atomic<bool>* t_inline_cancel = nullptr;  // the outermost InlineScanScope's flag
+thread_local bool t_offload_inline = false;                       // RunInline's work is running
+
 std::string EncodedError(int protocol, std::string_view message) {
   resp::ReplyBuilder reply(protocol);
   reply.Error(message);
@@ -60,19 +63,51 @@ std::string RunJob(Engine& engine, const ScanExecutor& pool, const OffloadWork& 
   return EncodedError(protocol, kErrInternal);
 }
 
-// Today's path, where the call cannot park.
+// Where the call cannot park (MULTI, Lua): in the batch, cancelled through the InlineScanScope's flag (a
+// never-set one outside any scope); a cancelled scan answers as on the pool.
 void RunInline(ExecContext& ctx, const OffloadWork& work, bool allow_while_loading) {
   const std::atomic<bool> never_cancelled{false};
+  const std::atomic<bool>* scoped = InlineScanScope::Current();
+  const std::atomic<bool>& cancel = scoped != nullptr ? *scoped : never_cancelled;
   resp::ReplyBuilder reply(ctx.reply.protocol());
   std::optional<Engine::LoadingReadScope> during_load;
   if (allow_while_loading) during_load.emplace();
-  const Status st = ctx.server.engine().Snapshot(
-      [&](ReadView& view, int64_t now_ms) { return work(view, now_ms, never_cancelled, reply); });
+  const Status st = ctx.server.engine().Snapshot([&](ReadView& view, int64_t now_ms) {
+    const bool outer = std::exchange(t_offload_inline, true);
+    struct Restore {
+      bool v;
+      ~Restore() { t_offload_inline = v; }
+    } restore{outer};
+    return work(view, now_ms, cancel, reply);
+  });
+  if (IsScanCancelled(st)) return ReplyInlineScanCancelled(ctx);
   if (!st.ok()) return ReplyError(ctx, st);
   ctx.reply.Raw(reply.buffer());
 }
 
 }  // namespace
+
+bool OffloadWorkRunsInline() { return t_offload_inline; }
+
+void ReplyInlineScanCancelled(ExecContext& ctx) {
+  const ScanExecutor& pool = ctx.server.scans();
+  ctx.reply.Error(pool.stopped() || pool.inline_refused() ? kErrShuttingDown : kErrLoading);
+}
+
+InlineScanScope::InlineScanScope(ServerServices& server) {
+  if (t_inline_cancel != nullptr) return;  // nested: the outer scope's flag serves
+  flag_ = std::make_shared<std::atomic<bool>>(false);
+  registration_ = server.scans().RegisterInline(flag_);
+  t_inline_cancel = flag_.get();
+}
+
+InlineScanScope::~InlineScanScope() {
+  if (flag_ == nullptr) return;
+  t_inline_cancel = nullptr;
+  registration_ = ScanExecutor::InlineRegistration();  // unregistered before the flag can go
+}
+
+const std::atomic<bool>* InlineScanScope::Current() { return t_inline_cancel; }
 
 void RunOffloaded(ExecContext& ctx, OffloadWork work, bool allow_while_loading) {
   const std::shared_ptr<ParkedCall> parked = ParkCall(ctx);

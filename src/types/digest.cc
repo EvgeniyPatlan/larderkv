@@ -64,22 +64,29 @@ uint32_t RedisTypeCode(ValueType type) {
   return 0;
 }
 
-Status DigestList(ReadView& view, const Collection& c, Digest20& d) {
+Status DigestList(ReadView& view, const Collection& c, Digest20& d, const std::atomic<bool>* cancel) {
   std::vector<std::string> chunk;
+  size_t n = 0;
   for (uint64_t from = 0; from < c.size(); from += kListChunk) {
     chunk.clear();
     const uint64_t to = std::min(c.size(), from + kListChunk) - 1;
     if (Status st = ReadListRange(view, c, from, to, &chunk); !st.ok()) return st;
-    for (const auto& e : chunk) MixDigest(d, e);
+    for (const auto& e : chunk) {
+      if (ScanCancelPoll(n++, cancel)) return ScanCancelledStatus();
+      MixDigest(d, e);
+    }
   }
   return Status::Ok();
 }
 
-Status DigestSet(ReadView& view, const Collection& c, Digest20& d) {
-  return ForEachElement(view, c, [&d](std::string_view member, std::string_view) {
-    XorDigest(d, member);
-    return true;
-  });
+Status DigestSet(ReadView& view, const Collection& c, Digest20& d, const std::atomic<bool>* cancel) {
+  return ForEachElement(
+      view, c,
+      [&d](std::string_view member, std::string_view) {
+        XorDigest(d, member);
+        return true;
+      },
+      cancel);
 }
 
 // One element of a zset or hash: e = 0; mix(e, name); mix(e, value); d ^= SHA1(e).
@@ -90,30 +97,37 @@ void XorPairDigest(Digest20& d, std::string_view name, std::string_view value) {
   XorDigest(d, Bytes(e));
 }
 
-Status DigestZset(ReadView& view, const Collection& c, Digest20& d) {
+Status DigestZset(ReadView& view, const Collection& c, Digest20& d, const std::atomic<bool>* cancel) {
   bool corrupt = false;
-  Status st = ForEachElement(view, c, [&](std::string_view member, std::string_view raw) {
-    if (raw.size() != 8) {
-      corrupt = true;
-      return false;
-    }
-    XorPairDigest(d, member, FormatDtoa(DecodeRawScore(raw)));  // debug.c: fpconv_dtoa, not d2string
-    return true;
-  });
+  Status st = ForEachElement(
+      view, c,
+      [&](std::string_view member, std::string_view raw) {
+        if (raw.size() != 8) {
+          corrupt = true;
+          return false;
+        }
+        XorPairDigest(d, member, FormatDtoa(DecodeRawScore(raw)));  // debug.c: fpconv_dtoa, not d2string
+        return true;
+      },
+      cancel);
   if (!st.ok()) return st;
   return corrupt ? Status::Corruption("zset member score is not 8 bytes") : Status::Ok();
 }
 
-Status DigestHash(ReadView& view, const Collection& c, Digest20& d) {
-  return ForEachElement(view, c, [&d](std::string_view field, std::string_view value) {
-    XorPairDigest(d, field, value);
-    return true;
-  });
+Status DigestHash(ReadView& view, const Collection& c, Digest20& d, const std::atomic<bool>* cancel) {
+  return ForEachElement(
+      view, c,
+      [&d](std::string_view field, std::string_view value) {
+        XorPairDigest(d, field, value);
+        return true;
+      },
+      cancel);
 }
 
 // debug.c xorObjectDigest for the stored object (db, slot, key) whose meta record is `m`; continues from d.
 Status XorObjectDigest(ReadView& view, uint8_t db, uint16_t slot, std::string_view key,
-                       const encoding::DecodedMetadata& m, Digest20& d) {
+                       const encoding::DecodedMetadata& m, Digest20& d,
+                       const std::atomic<bool>* cancel = nullptr) {
   MixUint32(d, RedisTypeCode(m.meta.type));
   Status st = Status::Ok();
   if (m.meta.type == ValueType::kString) {
@@ -123,16 +137,16 @@ Status XorObjectDigest(ReadView& view, uint8_t db, uint16_t slot, std::string_vi
     Collection c{db, std::string(key), slot, StoredObject{ObjectState::kLive, m.meta, {}}, true, {}};
     switch (m.meta.type) {
       case ValueType::kList:
-        st = DigestList(view, c, d);
+        st = DigestList(view, c, d, cancel);
         break;
       case ValueType::kSet:
-        st = DigestSet(view, c, d);
+        st = DigestSet(view, c, d, cancel);
         break;
       case ValueType::kZSet:
-        st = DigestZset(view, c, d);
+        st = DigestZset(view, c, d, cancel);
         break;
       default:
-        st = DigestHash(view, c, d);
+        st = DigestHash(view, c, d, cancel);
         break;
     }
   }
@@ -162,7 +176,7 @@ Status DigestMetas(ReadView& view, uint8_t db, IterOptions range, bool with_ttl,
     }
     Digest20 d{};
     MixDigest(d, mk.user_key);
-    if (Status ost = XorObjectDigest(view, db, mk.slot, mk.user_key, *meta, d); !ost.ok()) return ost;
+    if (Status ost = XorObjectDigest(view, db, mk.slot, mk.user_key, *meta, d, cancel); !ost.ok()) return ost;
     if (with_ttl && meta->meta.expire_ms != 0) {
       std::string ms;
       coding::PutFixed64BE(&ms, static_cast<uint64_t>(meta->meta.expire_ms));
@@ -194,14 +208,19 @@ Result<Digest20> ValueDigest(ReadView& view, uint8_t db, std::string_view key) {
   if (!raw.ok()) return raw.status().IsNotFound() ? Result<Digest20>(d) : Result<Digest20>(raw.status());
   auto meta = encoding::DecodeMetadata(*raw);
   if (!meta.ok()) return meta.status();
-  if (Status st = XorObjectDigest(view, db, encoding::LayoutSlot(key), key, *meta, d); !st.ok()) return st;
+  if (Status st = XorObjectDigest(view, db, encoding::LayoutSlot(key), key, *meta, d, /*cancel=*/nullptr);
+      !st.ok())
+    return st;
   return d;
 }
 
-Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, bool with_ttl) {
+Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, bool with_ttl,
+                                 const std::atomic<bool>* cancel) {
   Digest20 d{};
   if (!encoding::Slotless()) {
-    if (Status st = DigestMetas(view, 0, SlotRangeBounds(first, last), with_ttl, d); !st.ok()) return st;
+    if (Status st = DigestMetas(view, 0, SlotRangeBounds(first, last), with_ttl, d, nullptr, cancel);
+        !st.ok())
+      return st;
     return d;
   }
   // No slot in the keys: walk db 0 and keep the range's keys (O(db), debug only). The XOR of the per-key
@@ -210,7 +229,8 @@ Result<Digest20> SlotRangeDigest(ReadView& view, uint16_t first, uint16_t last, 
     const uint16_t slot = KeySlot(key);
     return slot >= first && slot <= last;
   };
-  if (Status st = DigestMetas(view, 0, {encoding::DbPrefix(0), encoding::DbPrefix(1)}, with_ttl, d, in_range);
+  if (Status st =
+          DigestMetas(view, 0, {encoding::DbPrefix(0), encoding::DbPrefix(1)}, with_ttl, d, in_range, cancel);
       !st.ok()) {
     return st;
   }

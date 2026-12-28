@@ -116,6 +116,16 @@ inline constexpr std::string_view kErrMultipleRanges = "ERR Can't migrate multip
 // cmd_cluster.cc:299-312 (D13); cluster.cc:963-965 (D20).
 inline constexpr std::string_view kErrFlushWhileMigrating =
     "ERR Cannot flush slot when migration is in progress";
+// LarderKV-only: CLUSTERX FLUSHSLOTS erases on the migration worker, one flush at a time; a second FLUSHSLOTS
+// or a MIGRATE while one runs is refused instead of waiting.
+inline constexpr std::string_view kErrFlushSlotsRunning = "ERR FLUSHSLOTS is already running";
+// LarderKV-only: FLUSHSLOTS and an IMPORT start refuse each other instead of waiting (an import start would
+// otherwise wait behind the erase on a network worker); the MIGRATE that sent the IMPORT fails and is
+// retried.
+inline constexpr std::string_view kErrFlushWhileImporting =
+    "ERR Cannot flush slot when import is in progress";
+inline constexpr std::string_view kErrImportWhileFlushing =
+    "ERR Can't import slot while FLUSHSLOTS is running";
 inline constexpr std::string_view kErrResetWhileMigrating = "ERR Can't reset cluster while migrating slot";
 inline constexpr std::string_view kErrResetWhileImporting = "ERR Can't reset cluster while importing slot";
 

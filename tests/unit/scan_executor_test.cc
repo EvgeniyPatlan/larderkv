@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "exec/engine.h"
 #include "exec/lock_manager.h"
@@ -293,6 +294,94 @@ TEST(ScanExecutor, StopWakesAJobWaitingForTheGate) {
   }
   EXPECT_TRUE(exclusive.get().ok());
   EXPECT_TRUE(gave_up.load());
+}
+
+// Issue #2 follow-up: a scan that runs inline (EXEC, Lua) registers its flag; CancelInline sets every
+// registered flag and never waits.
+TEST(ScanExecutor, CancelInlineSetsRegisteredFlags) {
+  ScanExecutor ex(1, 4);
+  auto a = NewFlag();
+  auto b = NewFlag();
+  auto gone = NewFlag();
+  { const ScanExecutor::InlineRegistration ignored = ex.RegisterInline(gone); }  // unregistered
+  const ScanExecutor::InlineRegistration ra = ex.RegisterInline(a);
+  const ScanExecutor::InlineRegistration rb = ex.RegisterInline(b);
+  ex.CancelInline();
+  EXPECT_TRUE(a->load());
+  EXPECT_TRUE(b->load());
+  EXPECT_FALSE(gone->load());
+}
+
+TEST(ScanExecutor, CancelAllAndWaitAlsoCancelsInline) {
+  ScanExecutor ex(1, 4);
+  auto flag = NewFlag();
+  const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+  ex.CancelAllAndWait();
+  EXPECT_TRUE(flag->load());
+}
+
+// An EXEC that starts after Stop began would otherwise scan the whole keyspace while the server stops.
+TEST(ScanExecutor, RegisterInlineAfterStopIsCancelled) {
+  ScanExecutor ex(1, 4);
+  ex.Stop();
+  auto flag = NewFlag();
+  const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+  EXPECT_TRUE(flag->load());
+}
+
+// TSan: registrations come and go on other threads while CancelInline runs.
+TEST(ScanExecutor, CancelInlineRacesRegistrations) {
+  ScanExecutor ex(1, 4);
+  std::atomic<bool> done{false};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 2000; ++i) {
+        auto flag = NewFlag();
+        const ScanExecutor::InlineRegistration r = ex.RegisterInline(flag);
+      }
+    });
+  }
+  std::thread canceller([&] {
+    while (!done.load()) ex.CancelInline();
+  });
+  for (std::thread& t : threads) t.join();
+  done = true;
+  canceller.join();
+}
+
+// Fix round 1: a load between its CancelInline and raising loading_ makes new registrations start cancelled,
+// so an EXEC that wins the gate before the load cannot scan uncancelled. Counted: two loads, two drops.
+TEST(ScanExecutor, RegisterInlineWhileALoadIsPendingIsCancelled) {
+  ScanExecutor ex(1, 4);
+  ex.RaiseLoadPending();
+  ex.RaiseLoadPending();
+  auto first = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(first); }
+  EXPECT_TRUE(first->load());
+  ex.DropLoadPending();
+  auto second = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(second); }
+  EXPECT_TRUE(second->load());  // the other load is still pending
+  ex.DropLoadPending();
+  auto third = NewFlag();
+  { const ScanExecutor::InlineRegistration r = ex.RegisterInline(third); }
+  EXPECT_FALSE(third->load());
+}
+
+// Shutdown's first step: flags set, later registrations cancelled, the pool itself still running.
+TEST(ScanExecutor, RefuseInlineCancelsAndRefuses) {
+  ScanExecutor ex(1, 4);
+  auto before = NewFlag();
+  const ScanExecutor::InlineRegistration rb = ex.RegisterInline(before);
+  EXPECT_FALSE(ex.inline_refused());
+  ex.RefuseInline();
+  EXPECT_TRUE(before->load());
+  EXPECT_TRUE(ex.inline_refused());
+  EXPECT_FALSE(ex.stopped());
+  auto after = NewFlag();
+  const ScanExecutor::InlineRegistration ra = ex.RegisterInline(after);
+  EXPECT_TRUE(after->load());
 }
 
 }  // namespace

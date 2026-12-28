@@ -9,6 +9,7 @@
 #include "cluster/cluster_views.h"
 #include "commands/all_commands.h"
 #include "commands/cluster_import.h"
+#include "commands/offload.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/crc16.h"
@@ -112,11 +113,14 @@ void CountKeys(ExecContext& ctx, ClusterManager&, const Topology&, const ArgList
   int64_t slot = 0;
   if (!ParseInt64(argv[2], &slot)) return ctx.reply.Error(kErrNotInteger);
   if (slot < 0 || slot >= kSlotCount) return ctx.reply.Error(cluster::kErrInvalidSlot);
-  uint64_t n = 0;
-  const Status st = ctx.server.engine().Read(
-      [&](ReadView& v, int64_t) { return MoveInto(CountKeysInSlot(v, static_cast<uint16_t>(slot)), &n); });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.Integer(static_cast<int64_t>(n));
+  // On the scan pool (issue #2); the argument errors above stay on the worker.
+  RunOffloaded(ctx, [slot](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+    uint64_t n = 0;
+    if (Status st = MoveInto(CountKeysInSlot(v, static_cast<uint16_t>(slot), &cancel), &n); !st.ok())
+      return st;
+    reply.Integer(static_cast<int64_t>(n));
+    return Status::Ok();
+  });
 }
 
 void GetKeys(ExecContext& ctx, ClusterManager&, const Topology&, const ArgList& argv) {
@@ -124,13 +128,18 @@ void GetKeys(ExecContext& ctx, ClusterManager&, const Topology&, const ArgList& 
   int64_t count = 0;
   if (!ParseInt64(argv[2], &slot) || !ParseInt64(argv[3], &count)) return ctx.reply.Error(kErrNotInteger);
   if (slot < 0 || slot >= kSlotCount || count < 0) return ctx.reply.Error(cluster::kErrInvalidSlotOrCount);
-  std::vector<std::string> keys;
-  const Status st = ctx.server.engine().Read([&](ReadView& v, int64_t) {
-    return MoveInto(KeysInSlot(v, static_cast<uint16_t>(slot), static_cast<uint64_t>(count)), &keys);
-  });
-  if (!st.ok()) return ReplyError(ctx, st);
-  ctx.reply.ArrayHeader(keys.size());
-  for (const std::string& k : keys) ctx.reply.Bulk(k);
+  RunOffloaded(
+      ctx, [slot, count](ReadView& v, int64_t, const std::atomic<bool>& cancel, resp::ReplyBuilder& reply) {
+        std::vector<std::string> keys;
+        if (Status st = MoveInto(
+                KeysInSlot(v, static_cast<uint16_t>(slot), static_cast<uint64_t>(count), &cancel), &keys);
+            !st.ok()) {
+          return st;
+        }
+        reply.ArrayHeader(keys.size());
+        for (const std::string& k : keys) reply.Bulk(k);
+        return Status::Ok();
+      });
 }
 
 void Replicas(ExecContext& ctx, ClusterManager&, const Topology& t, const ArgList& argv) {
