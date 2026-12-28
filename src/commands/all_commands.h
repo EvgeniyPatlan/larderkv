@@ -36,6 +36,7 @@ void RegisterWaitCommand(CommandRegistry& registry);           // cmd_wait.cc (M
 void RegisterClusterxCommand(CommandRegistry& registry);       // cmd_clusterx.cc (M7a)
 void RegisterClusterCommands(CommandRegistry& registry);       // cmd_cluster.cc (M7a)
 void RegisterObjectCommands(CommandRegistry& registry);        // cmd_object.cc
+void RegisterMemoryCommands(CommandRegistry& registry);        // cmd_memory.cc
 // Redis rejects an unknown or mis-sized SCRIPT subcommand at lookup time, before MULTI queues it.
 // Returns the error text, or empty when `argv` (size >= 2) names a valid subcommand.
 std::string ScriptSubcommandError(const ArgList& argv);

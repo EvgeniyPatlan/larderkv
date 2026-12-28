@@ -249,6 +249,22 @@ std::vector<Option> BaseOptions() {
       {"scan-threads", false,
        [](ConfigValues& c, std::string_view v) { return SetInt(v, 1, 64, &c.scan_threads); },
        [](const ConfigValues& c) { return std::to_string(c.scan_threads); }},
+      {"latency-monitor-threshold", true,
+       [](ConfigValues& c, std::string_view v) {  // Redis 7.2 config.c: 0 to LLONG_MAX
+         return SetInt(v, 0, std::numeric_limits<int64_t>::max(), &c.latency_monitor_threshold);
+       },
+       [](const ConfigValues& c) { return std::to_string(c.latency_monitor_threshold); }},
+      {"slowlog-log-slower-than", true,
+       [](ConfigValues& c, std::string_view v) {
+         // Redis 7.2 config.c: -1 (off) to LLONG_MAX.
+         return SetInt(v, -1, std::numeric_limits<int64_t>::max(), &c.slowlog_log_slower_than);
+       },
+       [](const ConfigValues& c) { return std::to_string(c.slowlog_log_slower_than); }},
+      {"slowlog-max-len", true,
+       [](ConfigValues& c, std::string_view v) {
+         return SetInt(v, 0, std::numeric_limits<int64_t>::max(), &c.slowlog_max_len);  // 0 to LONG_MAX
+       },
+       [](const ConfigValues& c) { return std::to_string(c.slowlog_max_len); }},
       {"stop-writes-on-flush-error", true,
        [](ConfigValues& c, std::string_view v) { return YesNo(v, &c.stop_writes_on_flush_error); },
        [](const ConfigValues& c) { return std::string(c.stop_writes_on_flush_error ? "yes" : "no"); }},

@@ -19,6 +19,7 @@ class MigrationService;
 
 class BlockingRegistry;
 class ClientPause;
+class ClientRegistry;
 class CommandRegistry;
 class CursorStore;
 class Engine;
@@ -27,6 +28,8 @@ class OidAllocator;
 class Replication;
 class ScanExecutor;
 class ScriptEngine;
+class SlowLog;
+class LatencyMonitor;
 class SpecialKeyFilter;
 class WatchRegistry;
 
@@ -99,6 +102,8 @@ struct ServerStats {
   // Block cache: bytes charged for the nodes it holds, and how many.
   uint64_t storage_block_cache_bytes = 0;
   uint64_t storage_block_cache_entries = 0;
+  uint64_t storage_block_cache_hits = 0;
+  uint64_t storage_block_cache_misses = 0;
   // Per-column-family flush/compaction byte counters and level layout, in ColumnFamily order.
   struct CfIo {
     std::string name;
@@ -165,6 +170,9 @@ class ServerServices {
   virtual SpecialKeyFilter& special_keys() = 0;        // blind SET (B1); fed by the storage hook
   virtual ScanExecutor& scans() = 0;                   // whole-keyspace scans off the workers (issue #2)
   virtual KeyCountCache& key_counts() = 0;             // DBSIZE's background count (issue #2)
+  virtual LatencyMonitor& latency() = 0;               // LATENCY, fed by the connections' command timing
+  virtual SlowLog& slowlog() = 0;                      // SLOWLOG, fed by the connections' command timing
+  virtual ClientRegistry& clients() = 0;               // CLIENT LIST / INFO: every client connection
   // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
   virtual bool WritesStopped() const = 0;
   // LASTSAVE: unix seconds of the last memtable flush to install, the server's start before the first.

@@ -20,6 +20,7 @@
 #include "common/version.h"
 #include "encoding/key_layout.h"
 #include "server/connection_block_handler.h"
+#include "server/redact.h"
 #include "types/errors.h"
 #include "types/format_version.h"
 #include "types/scan.h"
@@ -118,6 +119,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   // filter; what was committed before is found by the startup scan.
   storage_->SetMetaPutHook(&special_keys_);
   special_keys_.set_enabled(config_->Snapshot().blind_set);
+  ConfigureMonitors();
   repl_log_ = std::make_unique<ReplLog>(*storage_, clock_, config_->Snapshot().repl_backlog_lazy);
   oids_ = std::make_unique<OidAllocator>(
       *storage_, [this] { return storage_->Checkpoint(); },
@@ -178,6 +180,32 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
 }
 
 App::~App() { Stop(); }
+
+void App::ConfigureMonitors() {
+  std::lock_guard lock(slowlog_config_mu_);
+  const ConfigValues v = config_->Snapshot();
+  slowlog_.Configure(v.slowlog_log_slower_than, v.slowlog_max_len);
+  latency_.SetThresholdMs(v.latency_monitor_threshold);
+}
+
+void App::OnCommandDone(const Session& session, const std::vector<std::string>& argv, net::CommandTiming t) {
+  // Both checks are lock-free; a command neither wants costs two relaxed loads.
+  const bool slow = slowlog_.Wants(t.total_us);
+  const bool latent_total = latency_.Wants(t.total_us / 1000);
+  const bool latent_worker = latency_.Wants(t.worker_us / 1000);
+  if (!slow && !latent_total && !latent_worker) return;
+  const int64_t now =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  if (slow) slowlog_.Add(now, t.total_us, argv, SecretArgIndexes(argv), session.peer, session.name);
+  if (latent_total || latent_worker) {
+    // The registry is only looked up here, for a command over the threshold.
+    const CommandSpec* spec = latent_total && !argv.empty() ? registry_.Find(argv[0]) : nullptr;
+    const LatencyEvents ev = RouteLatencyEvents(spec != nullptr && (spec->flags & kCmdFast) != 0, t);
+    latency_.Record(ev.command_event, now, ev.command_ms);
+    latency_.Record(LatencyMonitor::kNetworkWorkerEvent, now, ev.worker_ms);
+  }
+}
 
 // The node's replication identity and whether its log describes its data; both persisted before any
 // connection is accepted. R12: a node that starts as a master takes a fresh replid. F5: a directory that
@@ -325,6 +353,7 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
+    ConfigureMonitors();  // re-reads the config: concurrent SetMany hooks run unordered (CF-M6b-1)
     key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
     key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
     key_counts_->SetAutoRecountPct(v.dbsize_auto_recount_pct);
@@ -370,6 +399,8 @@ net::ServerOptions App::MakeServerOptions() {
     return static_cast<size_t>(config_->Snapshot().client_query_buffer_limit);
   };
   o.init_session = [this](Session& s) { s.authenticated = config_->Snapshot().requirepass.empty(); };
+  o.observer = this;
+  o.clients = &clients_;
   o.on_disconnect = [this](Session& s) {
     if (s.watch) watches_.UnwatchAll(*s.watch);
     if (s.on_close) s.on_close();  // M7b D14: an import link's loss (posts to the migrate worker)
@@ -565,6 +596,8 @@ void App::FillStorageStats(ServerStats& s) const {
     s.storage_write_stall_us = st->write_stall_us;
     s.storage_block_cache_bytes = st->block_cache_bytes;
     s.storage_block_cache_entries = st->block_cache_entries;
+    s.storage_block_cache_hits = st->block_cache_hits;
+    s.storage_block_cache_misses = st->block_cache_misses;
     const VlogStats& v = st->vlog;
     s.storage_vlog = {{"file_size", v.file_size},
                       {"value_count", v.value_count},

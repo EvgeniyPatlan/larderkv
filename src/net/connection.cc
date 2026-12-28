@@ -13,7 +13,8 @@ namespace larderkv::net {
 
 Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
                        std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
-                       std::function<void(Session&)> on_disconnect)
+                       std::function<void(Session&)> on_disconnect, CommandObserver* observer,
+                       ClientRegistry* clients)
     : socket_(std::move(socket)),
       block_timer_(socket_.get_executor()),
       session_(std::move(session)),
@@ -21,6 +22,8 @@ Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExe
       stats_(std::move(stats)),
       query_buffer_limit_(query_buffer_limit),
       on_disconnect_(std::move(on_disconnect)),
+      observer_(observer),
+      clients_(clients),
       reply_(session_.protocol) {
   stats_->connected.fetch_add(1);
   stats_->total_connections.fetch_add(1);
@@ -35,7 +38,42 @@ Connection::~Connection() {
 
 void Connection::Start() {
   session_.link = std::static_pointer_cast<ClientLink>(shared_from_this());
+  RegisterClient();
   DoRead();
+}
+
+void Connection::RegisterClient() {
+  if (clients_ == nullptr) return;
+  ClientRecord& r = client_record_;
+  r.id = session_.id;
+  r.addr = session_.peer;
+  std::error_code ec;
+  const auto local = socket_.local_endpoint(ec);
+  r.laddr = ec ? "?" : local.address().to_string() + ":" + std::to_string(local.port());
+  r.fd = static_cast<int>(socket_.native_handle());
+  r.created_ms = ClientClockMs();
+  r.last_ms = r.created_ms;
+  ApplySession(session_, &r);
+  client_ = clients_->Add(r);
+}
+
+// No allocation unless a string field changed (ApplySession assigns only those; Update copy-assigns into
+// strings that already have the capacity).
+void Connection::UpdateClient(int64_t now_ms) {
+  if (!client_) return;
+  if (session_.import_link) {  // a cluster migration link from now on (CLUSTER IMPORT): never listed again
+    client_.Reset();
+    return;
+  }
+  ClientRecord& r = client_record_;
+  ApplySession(session_, &r);
+  r.last_ms = now_ms;
+  r.qbuf = in_.size();
+  r.qbuf_free = in_.capacity() - in_.size();
+  r.obl = reply_.size();
+  r.omem = out_.capacity();
+  r.tot_mem = sizeof(Connection) + in_.capacity() + out_.capacity();
+  client_.Update(r);
 }
 
 void Connection::DoRead() {
@@ -86,7 +124,10 @@ void Connection::ProcessInput() {
 // Runs one command. False when the pipeline must stop after it: it blocked (F5), parked (issue #2) or was
 // postponed (D21).
 bool Connection::Execute(const std::vector<std::string>& argv) {
+  const auto start =
+      observer_ != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   const size_t reply_mark = reply_.size();
+  session_.handler_ran = false;
   try {
     executor_(session_, argv, reply_);
   } catch (const std::exception& e) {
@@ -95,11 +136,47 @@ bool Connection::Execute(const std::vector<std::string>& argv) {
     reply_.Error(kErrInternal);
     session_.close_after_reply = true;
   }
+  if (observer_ != nullptr) Observe(argv, start);
+  if (client_) {
+    UpdateClient(observer_ != nullptr
+                     ? std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count()
+                     : ClientClockMs());
+  }
   if (session_.blocked) {  // the command parked itself: stop until it ends (F5)
     ArmBlockTimer();
     return false;
   }
   return !session_.parked && !session_.postponed;  // parked: no timer, the reply comes via DeliverParked
+}
+
+namespace {
+
+int64_t MicrosSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+}  // namespace
+
+// The spec's duration rule. A command that never reached its handler (refused, answered +QUEUED, postponed by
+// CLIENT PAUSE: it runs again from the start) is not reported; EXEC is, with the whole transaction. A parked
+// one is reported when its reply arrives, with its pool time; a blocked one now, with the call that blocked
+// (its wait and the push that serves it are not its time).
+void Connection::Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start) {
+  if (session_.postponed || !session_.handler_ran) return;
+  const int64_t worker_us = MicrosSince(start);
+  if (session_.parked) {
+    parked_timing_ = ParkedTiming{start, worker_us, argv};
+    return;
+  }
+  observer_->OnCommandDone(session_, argv, {worker_us, worker_us});
+}
+
+void Connection::ReportParked() {
+  if (!parked_timing_) return;
+  const ParkedTiming t = std::move(*parked_timing_);
+  parked_timing_.reset();
+  observer_->OnCommandDone(session_, t.argv, {MicrosSince(t.start), t.worker_us});
 }
 
 bool Connection::Waiting() const {
@@ -182,7 +259,8 @@ void Connection::OnUnblocked(const std::string& reply, bool close_after) {
 void Connection::ResumeAfterBlock() {
   session_.blocked.reset();
   block_timer_.cancel();
-  ProcessInput();  // the pipelined commands behind the blocking one (one may block again)
+  UpdateClient(ClientClockMs());  // flag b off, even with nothing pipelined behind
+  ProcessInput();                 // the pipelined commands behind the blocking one (one may block again)
   AfterInput();
 }
 
@@ -193,11 +271,13 @@ void Connection::OnParkedReply(const std::string& reply) {
   if (closed_ || !session_.parked) return;
   reply_.Raw(reply);
   session_.parked.reset();
+  ReportParked();  // before the pipelined commands behind it run and report
   ProcessInput();  // the pipelined commands behind the parked one (one may park or block again)
   AfterInput();
 }
 
 void Connection::CancelParked() {
+  parked_timing_.reset();  // its reply never comes: nothing is reported
   if (!session_.parked) return;
   session_.parked->Cancel();
   session_.parked.reset();
@@ -244,6 +324,7 @@ void Connection::Handoff() {
 
 void Connection::FinishHandoff() {
   closed_ = true;
+  client_.Reset();  // a replication link from here on: not a client CLIENT LIST shows
   auto takeover = std::move(session_.takeover);
   session_.takeover = nullptr;
   std::error_code ec;
@@ -264,6 +345,7 @@ void Connection::FinishHandoff() {
 void Connection::Close() {
   if (closed_) return;
   closed_ = true;
+  client_.Reset();
   if (session_.blocked) {
     session_.blocked->Cancel();
     session_.blocked.reset();

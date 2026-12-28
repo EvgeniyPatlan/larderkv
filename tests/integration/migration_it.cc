@@ -146,6 +146,26 @@ TEST(MigrationIT, SyncRepliesOkOrNilAndTheJobGoesOn) {  // D12, KM §2.3
   EXPECT_TRUE(WaitMigrate(*p.ac, "5061", "success"));
 }
 
+// Cluster migration links are not listed (observability spec, goal 4): once CLUSTER IMPORT makes a connection
+// the import link, it leaves CLIENT LIST, for good.
+TEST(MigrationIT, AnImportLinkIsNotListedInClientList) {
+  Pair p;
+  auto link = p.b.Connect();
+  ASSERT_NE(link, nullptr);
+  const int64_t link_id = link->Command({"CLIENT", "ID"}).integer;
+  const auto listed = [&](int64_t id) {
+    const std::string all = p.bc->Command({"CLIENT", "LIST"}).str;
+    return all.find("id=" + std::to_string(id) + " ") != std::string::npos;
+  };
+  ASSERT_TRUE(listed(link_id));
+  ASSERT_EQ(link->Command({"CLUSTER", "IMPORT", "3300", "0"}).str, "OK");
+  EXPECT_FALSE(listed(link_id));
+  ASSERT_EQ(link->Command({"CLUSTER", "IMPORT", "3300", "1"}).str, "OK");  // no longer the import link
+  EXPECT_FALSE(listed(link_id));
+  const int64_t mine = p.bc->Command({"CLIENT", "ID"}).integer;
+  EXPECT_TRUE(listed(mine));
+}
+
 TEST(MigrationIT, TheTargetErasesAHalfImportWhenTheSourceIsKilled) {  // D14, gocase: gone within 100 ms
   Pair p;
   ASSERT_EQ(p.ac->Command({"CONFIG", "SET", "migrate-batch-size-kb", "1"}).str, "OK");

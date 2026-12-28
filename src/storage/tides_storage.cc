@@ -722,6 +722,8 @@ Result<StorageStats> TidesStorage::Stats() {
     return FromTdb(rc, "get_cache_stats");
   out.block_cache_bytes = cache.enabled ? cache.total_bytes : 0;
   out.block_cache_entries = cache.enabled ? cache.total_entries : 0;
+  out.block_cache_hits = cache.enabled ? cache.hits : 0;
+  out.block_cache_misses = cache.enabled ? cache.misses : 0;
   out.family_config_updates = impl_->family_config_updates;
   for (ColumnFamily cf : kAllColumnFamilies) {
     tidesdb_cf_stats_t st{};

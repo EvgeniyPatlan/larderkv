@@ -65,6 +65,13 @@ struct ConfigValues {
   int maxclients = 10000;
   int64_t busy_reply_threshold_ms = 5000;  // busy-reply-threshold / lua-time-limit (M5b)
   uint64_t client_query_buffer_limit = 1ULL << 30;
+  // SLOWLOG (Redis 7.2 names and defaults; runtime): commands taking at least this many microseconds are
+  // logged (0 = every command, -1 = none), and the log keeps the newest slowlog-max-len of them.
+  int64_t slowlog_log_slower_than = 10000;
+  int64_t slowlog_max_len = 128;
+  // LATENCY (Redis 7.2, runtime): events (command, fast-command, LarderKV's network-worker) taking at least
+  // this many milliseconds are recorded; 0 = the monitor is off.
+  int64_t latency_monitor_threshold = 0;
   std::string compression = "lz4";  // no | lz4 | zstd (startup only)
   std::string loglevel = "notice";  // debug | verbose | notice | warning
   std::string logfile;              // empty = stderr

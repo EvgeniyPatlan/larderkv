@@ -2,6 +2,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "commands/all_commands.h"
 #include "commands/block_args.h"
@@ -11,6 +12,7 @@
 #include "repl/replication.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/client_registry.h"
 #include "types/errors.h"
 
 namespace larderkv {
@@ -228,6 +230,72 @@ void ClientPauseCmd(ExecContext& ctx, const ArgList& argv) {
   ctx.reply.SimpleString("OK");
 }
 
+// The caller's record is refreshed from its session first: the connection updates it after each command, but
+// Redis shows the caller as it is now (cmd=client|list, idle 0). A caller missing from the registry (unit
+// tests without a connection) still gets a line from its session.
+void RefreshOwn(const Session& session, int64_t now_ms, ClientRecord* r) {
+  ApplySession(session, r);
+  r->last_ms = now_ms;
+}
+
+ClientRecord OwnRecord(ExecContext& ctx, int64_t now_ms) {
+  ClientRecord r;
+  if (auto found = ctx.server.clients().Get(ctx.session.id)) {
+    r = std::move(*found);
+  } else {
+    r.id = ctx.session.id;
+    r.addr = ctx.session.peer;
+    r.created_ms = now_ms;
+  }
+  RefreshOwn(ctx.session, now_ms, &r);
+  return r;
+}
+
+// CLIENT INFO (networking.c:3075): the caller's line, newline-terminated, as a verbatim string.
+void ClientInfo(ExecContext& ctx) {
+  const int64_t now = ClientClockMs();
+  ctx.reply.Verbatim(FormatClientLine(OwnRecord(ctx, now), now) + "\n");
+}
+
+// CLIENT LIST [TYPE normal|master|replica|pubsub] [ID id ...] (networking.c:3081). Only client connections
+// are listed (spec decision A), all of type normal: the other types list nothing. Records are copied out of
+// the registry first and formatted after, outside every lock.
+void ClientList(ExecContext& ctx, const ArgList& argv) {
+  bool none = false;
+  std::vector<int64_t> ids;
+  if (argv.size() == 4 && EqualsIgnoreCase(argv[2], "type")) {
+    const std::string type = ToLower(argv[3]);
+    if (type != "normal" && type != "master" && type != "replica" && type != "slave" && type != "pubsub") {
+      return ctx.reply.Error("ERR Unknown client type '" + argv[3] + "'");
+    }
+    none = type != "normal";
+  } else if (argv.size() > 3 && EqualsIgnoreCase(argv[2], "id")) {
+    for (size_t i = 3; i < argv.size(); ++i) {
+      int64_t id = 0;
+      if (!ParseInt64(argv[i], &id)) return ctx.reply.Error("ERR Invalid client ID");
+      ids.push_back(id);
+    }
+  } else if (argv.size() != 2) {
+    return ctx.reply.Error(kErrSyntax);
+  }
+  if (none) return ctx.reply.Verbatim("");
+  const int64_t now = ClientClockMs();
+  std::vector<ClientRecord> records;
+  if (ids.empty()) {
+    records = ctx.server.clients().Snapshot([](const ClientRecord&) { return true; });
+  } else {
+    for (const int64_t id : ids) {  // argument order, repeats kept, unknown ids skipped (as Redis)
+      if (auto r = ctx.server.clients().Get(static_cast<uint64_t>(id))) records.push_back(std::move(*r));
+    }
+  }
+  std::string out;
+  for (ClientRecord& r : records) {
+    if (r.id == ctx.session.id) RefreshOwn(ctx.session, now, &r);
+    out.append(FormatClientLine(r, now)).push_back('\n');
+  }
+  ctx.reply.Verbatim(out);
+}
+
 void Client(ExecContext& ctx, const ArgList& argv) {
   const std::string sub = ToLower(argv[1]);
   if (sub == "id" && argv.size() == 2) return ctx.reply.Integer(static_cast<int64_t>(ctx.session.id));
@@ -240,6 +308,8 @@ void Client(ExecContext& ctx, const ArgList& argv) {
     return ctx.reply.SimpleString("OK");
   }
   if (sub == "setinfo" && argv.size() == 4) return ClientSetInfo(ctx, argv);
+  if (sub == "info" && argv.size() == 2) return ClientInfo(ctx);
+  if (sub == "list") return ClientList(ctx, argv);
   if (sub == "unblock" && (argv.size() == 3 || argv.size() == 4)) return ClientUnblock(ctx, argv);
   if (sub == "pause" && (argv.size() == 3 || argv.size() == 4)) return ClientPauseCmd(ctx, argv);
   if (sub == "unpause" && argv.size() == 2) {

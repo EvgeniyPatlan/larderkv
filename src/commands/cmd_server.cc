@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <string>
@@ -10,10 +11,13 @@
 #include "commands/command_meta.h"
 #include "commands/info.h"
 #include "commands/key_extraction.h"
+#include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/string_util.h"
 #include "script/script_engine.h"
 #include "server/key_count_cache.h"
+#include "server/latency_monitor.h"
+#include "server/slowlog.h"
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
 
@@ -31,6 +35,16 @@ std::string Section(const std::string& title, const Fields& fields) {
     out += "\r\n";
   }
   return out;
+}
+
+// hits / (hits + misses) to four decimals; 0.0000 before any lookup.
+std::string BlockCacheHitRate(const ServerStats& s) {
+  const double total =
+      static_cast<double>(s.storage_block_cache_hits) + static_cast<double>(s.storage_block_cache_misses);
+  const double rate = total > 0 ? static_cast<double>(s.storage_block_cache_hits) / total : 0.0;
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.4f", rate);
+  return buf;
 }
 
 // loading, async_loading, rdb_last_save_time, the LarderKV fields, then (only while loading) the progress
@@ -59,6 +73,9 @@ Fields PersistenceFields(const ServerStats& s) {
               {"storage_write_stall_us", std::to_string(s.storage_write_stall_us)},
               {"storage_block_cache_bytes", std::to_string(s.storage_block_cache_bytes)},
               {"storage_block_cache_entries", std::to_string(s.storage_block_cache_entries)},
+              {"storage_block_cache_hits", std::to_string(s.storage_block_cache_hits)},
+              {"storage_block_cache_misses", std::to_string(s.storage_block_cache_misses)},
+              {"storage_block_cache_hit_rate", BlockCacheHitRate(s)},
               {"background_compactions", std::to_string(s.background_compactions)},
               {"background_compaction_failures", std::to_string(s.background_compaction_failures)}};
   for (const auto& [name, value] : s.storage_vlog)
@@ -224,6 +241,117 @@ void ConfigCmd(ExecContext& ctx, const ArgList& argv) {
     return ctx.reply.Error("ERR CONFIG REWRITE failed");
   }
   UnknownSub(ctx, argv[1], "CONFIG");
+}
+
+// slowlog.c slowlogCommand's help, as addReplyHelp frames it.
+constexpr std::string_view kSlowlogHelp[] = {
+    "SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+    "GET [<count>]",
+    "    Return top <count> entries from the slowlog (default: 10, -1 mean all).",
+    "    Entries are made of:",
+    "    id, timestamp, time in microseconds, arguments array, client IP and port,",
+    "    client name",
+    "LEN",
+    "    Return the length of the slowlog.",
+    "RESET",
+    "    Reset the slowlog.",
+    "HELP",
+    "    Print this help."};
+
+constexpr std::string_view kErrSlowlogCount = "ERR count should be greater than or equal to -1";
+
+void SlowlogGet(ExecContext& ctx, const ArgList& argv) {
+  int64_t count = 10;
+  if (argv.size() == 3 && (!ParseInt64(argv[2], &count) || count < -1)) {
+    return ctx.reply.Error(kErrSlowlogCount);
+  }
+  const std::vector<SlowLogEntry> entries = ctx.server.slowlog().Get(count);
+  ctx.reply.ArrayHeader(entries.size());
+  for (const SlowLogEntry& e : entries) {
+    ctx.reply.ArrayHeader(6);
+    ctx.reply.Integer(static_cast<int64_t>(e.id));
+    ctx.reply.Integer(e.unix_s);
+    ctx.reply.Integer(e.duration_us);
+    ctx.reply.ArrayHeader(e.args.size());
+    for (const std::string& a : e.args) ctx.reply.Bulk(a);
+    ctx.reply.Bulk(e.peer);
+    ctx.reply.Bulk(e.name);
+  }
+}
+
+// Redis 7.2: an unknown subcommand and a wrong arity are refused by the command table (server.c), GET with
+// more than one argument by slowlogCommand itself.
+void SlowlogCmd(ExecContext& ctx, const ArgList& argv) {
+  const std::string sub = ToLower(argv[1]);
+  if (sub == "get") {
+    if (argv.size() > 3) return ctx.reply.Error(SubcommandSyntaxError(argv[1], "SLOWLOG"));
+    return SlowlogGet(ctx, argv);
+  }
+  if (sub != "len" && sub != "reset" && sub != "help") {
+    return ctx.reply.Error(UnknownSubcommandError(argv[1], "SLOWLOG"));
+  }
+  if (argv.size() != 2) return ctx.reply.Error(larderkv::ArityError("slowlog|" + sub));
+  if (sub == "len") return ctx.reply.Integer(static_cast<int64_t>(ctx.server.slowlog().Len()));
+  if (sub == "reset") {
+    ctx.server.slowlog().Reset();
+    return ctx.reply.SimpleString("OK");
+  }
+  ctx.reply.ArrayHeader(std::size(kSlowlogHelp));
+  for (std::string_view line : kSlowlogHelp) ctx.reply.SimpleString(line);
+}
+
+// latency.c latencyCommand's help, as addReplyHelp frames it, without DOCTOR, GRAPH and HISTOGRAM (those
+// answer the unknown-subcommand error).
+constexpr std::string_view kLatencyHelp[] = {
+    "LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+    "HISTORY <event>",
+    "    Return time-latency samples for the <event> class.",
+    "LATEST",
+    "    Return the latest latency samples for all events.",
+    "RESET [<event> ...]",
+    "    Reset latency data of one or more <event> classes.",
+    "    (default: reset all data for all event classes)",
+    "HELP",
+    "    Print this help."};
+
+// Redis 7.2: the command table refuses an unknown subcommand and a wrong arity of LATENCY HISTORY / LATEST /
+// HELP (RESET takes any number of events); the handler's own fallthrough is the syntax error.
+void LatencyCmd(ExecContext& ctx, const ArgList& argv) {
+  const std::string sub = ToLower(argv[1]);
+  LatencyMonitor& monitor = ctx.server.latency();
+  if (sub != "history" && sub != "latest" && sub != "reset" && sub != "help") {
+    return ctx.reply.Error(UnknownSubcommandError(argv[1], "LATENCY"));
+  }
+  if (sub == "reset") {
+    const std::vector<std::string> events(argv.begin() + 2, argv.end());
+    return ctx.reply.Integer(static_cast<int64_t>(monitor.Reset(events)));
+  }
+  const size_t want = sub == "history" ? 3 : 2;
+  if (argv.size() != want) return ctx.reply.Error(larderkv::ArityError("latency|" + sub));
+  if (sub == "history") {
+    const auto samples = monitor.History(argv[2]);
+    ctx.reply.ArrayHeader(samples.size());
+    for (const auto& [unix_s, ms] : samples) {
+      ctx.reply.ArrayHeader(2);
+      ctx.reply.Integer(unix_s);
+      ctx.reply.Integer(ms);
+    }
+    return;
+  }
+  if (sub == "latest") {
+    const std::vector<LatencyMonitor::Latest> all = monitor.LatestAll();
+    ctx.reply.ArrayHeader(all.size());
+    for (const LatencyMonitor::Latest& e : all) {
+      ctx.reply.ArrayHeader(4);
+      ctx.reply.Bulk(e.event);
+      ctx.reply.Integer(e.unix_s);
+      ctx.reply.Integer(e.latest_ms);
+      ctx.reply.Integer(e.max_ms);
+    }
+    return;
+  }
+  ctx.reply.ArrayHeader(std::size(kLatencyHelp));
+  for (std::string_view line : kLatencyHelp) ctx.reply.SimpleString(line);
 }
 
 // The metas of the subcommands of `command` that LarderKV answers (sorted by name).
@@ -428,6 +556,8 @@ void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
   r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
+  r.Register({"latency", -2, kCmdAdmin | kCmdNoScript | kCmdLoading | kCmdStale, 0, 0, 0, &LatencyCmd});
+  r.Register({"slowlog", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &SlowlogCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
               &Shutdown});

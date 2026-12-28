@@ -20,8 +20,11 @@
 #include "script/script_engine.h"
 #include "server/blocking.h"
 #include "server/client_pause.h"
+#include "server/client_registry.h"
 #include "server/key_count_cache.h"
+#include "server/latency_monitor.h"
 #include "server/scan_executor.h"
+#include "server/slowlog.h"
 #include "server/watch.h"
 #include "storage/memory_storage.h"
 #include "support/fake_clock.h"
@@ -125,6 +128,8 @@ class FakeServerServices final : public ServerServices {
     special_keys_.MarkReady();
     config_.SetOnChange([this](const ConfigValues& v) {
       special_keys_.set_enabled(v.blind_set);
+      slowlog_.Configure(v.slowlog_log_slower_than, v.slowlog_max_len);
+      latency_.SetThresholdMs(v.latency_monitor_threshold);
       key_counts_.SetMaxAgeMs(v.dbsize_max_age_ms);
       key_counts_.SetExactUnderMs(v.dbsize_exact_under_ms);
     });
@@ -157,6 +162,9 @@ class FakeServerServices final : public ServerServices {
   SpecialKeyFilter& special_keys() override { return special_keys_; }
   ScanExecutor& scans() override { return scans_; }
   KeyCountCache& key_counts() override { return key_counts_; }
+  SlowLog& slowlog() override { return slowlog_; }
+  LatencyMonitor& latency() override { return latency_; }
+  ClientRegistry& clients() override { return clients_; }
   bool WritesStopped() const override { return writes_stopped; }
   int64_t LastSaveUnix() const override { return last_save_unix; }
 
@@ -174,6 +182,9 @@ class FakeServerServices final : public ServerServices {
   CommandRegistry registry_;
   Config config_;
   ServerStats stats_;
+  SlowLog slowlog_;
+  LatencyMonitor latency_;
+  ClientRegistry clients_;
   int64_t last_save_unix = 0;   // what LastSaveUnix() says (LASTSAVE)
   bool writes_stopped = false;  // what WritesStopped() says (stop-writes-on-flush-error)
   int reset_calls_ = 0;

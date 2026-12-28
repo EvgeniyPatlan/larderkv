@@ -9,6 +9,7 @@
 
 #include "commands/all_commands.h"
 #include "commands/cluster_routing.h"
+#include "commands/command_meta.h"
 #include "commands/multi_state.h"
 #include "commands/reply_util.h"
 #include "commands/server_services.h"
@@ -42,12 +43,6 @@ std::string UnknownCommandMessage(const ArgList& argv) {
   }
   return "ERR unknown command '" + std::string(CStrPrefix(argv[0], kMaxEchoedLen)) +
          "', with args beginning with: " + args;
-}
-
-// Run at once even inside MULTI (server.c:4155-4161).
-bool RunsImmediately(std::string_view name) {
-  return name == "exec" || name == "discard" || name == "multi" || name == "watch" || name == "quit" ||
-         name == "reset";
 }
 
 // A command refused before it runs: replies `error` and, inside MULTI, dooms the transaction (Redis
@@ -150,6 +145,7 @@ bool Postpone(ExecContext& ctx, const CommandSpec& spec, const CallFlags& call, 
 
 void CommandRegistry::Register(CommandSpec spec) {
   spec.name = ToLower(spec.name);
+  spec.meta = meta::FindMeta(spec.name);
   std::string key = spec.name;
   if (!commands_.emplace(std::move(key), std::move(spec)).second) {
     throw std::logic_error("duplicate command registration");
@@ -238,17 +234,30 @@ void DispatchFound(ExecContext& ctx, const CommandSpec* spec, const ArgList& arg
     return Reject(ctx, spec, kErrBusyScript);  // flags MULTI; EXEC becomes EXECABORT (sv:4115)
   }
   if (Postpone(ctx, *spec, call, argv)) return;  // CLIENT PAUSE (D21), before queueing (server.c:4146)
-  if (ctx.session.multi.active && !RunsImmediately(spec->name)) return Queue(ctx, *spec, argv, flags);
+  if (ctx.session.multi.active && !RunsInsideMulti(spec->name)) return Queue(ctx, *spec, argv, flags);
   const uint64_t commits = ThreadCommitCount();
+  ctx.session.handler_ran = true;  // SLOWLOG: only commands that reach their handler are timed
   spec->handler(ctx, argv);
   if (ThreadCommitCount() != commits) ctx.session.woff = ThreadLastCommitSeq();  // WAIT (M6b D9, M7a D24)
 }
 
 }  // namespace
 
+std::string_view LastCommandName(const CommandSpec* spec, const ArgList& argv) {
+  if (spec == nullptr) return {};
+  const meta::CommandMeta* m = spec->meta;  // resolved at registration: no lookup per command
+  if (argv.size() < 2 || m == nullptr || m->subcommands.empty()) return spec->name;
+  for (const meta::CommandMeta& sub : m->subcommands) {  // containers only: "client|list"
+    const std::string_view name = sub.name;
+    if (EqualsIgnoreCase(name.substr(name.find('|') + 1), argv[1])) return name;
+  }
+  return {};
+}
+
 void Dispatch(const CommandRegistry& registry, ExecContext& ctx, const ArgList& argv) {
   if (argv.empty()) return;
   const CommandSpec* spec = registry.Find(argv[0]);
+  ctx.session.last_cmd = LastCommandName(spec, argv);  // CLIENT LIST cmd=, before any refusal (Redis lastcmd)
   DispatchFound(ctx, spec, argv);
   // Redis resetClient (networking.c:2100): ASKING covers exactly the next command (refused or not), or a
   // whole MULTI..EXEC; a postponed command has not run yet.

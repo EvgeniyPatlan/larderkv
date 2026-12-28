@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "encoding/key_layout.h"
@@ -44,6 +45,13 @@ struct MultiState {
   bool has_stoppable = false;      // a queued write stop-writes-on-flush-error refuses (StopsWithFlushes)
   std::vector<std::vector<std::string>> queued;
 };
+
+// Commands that run at once even inside MULTI (Redis server.c:4155-4161); every other command is queued
+// (+QUEUED) or refused there. `lower_name` is the lower-case command name.
+inline bool RunsInsideMulti(std::string_view lower_name) {
+  return lower_name == "exec" || lower_name == "discard" || lower_name == "multi" || lower_name == "watch" ||
+         lower_name == "quit" || lower_name == "reset";
+}
 
 // What a would-be replica told us with REPLCONF (M6a), copied into the replica's entry at PSYNC.
 struct ReplicaHandshake {
@@ -91,6 +99,15 @@ struct Session {
   // Dispatch admitted a may-replicate command that ClientPause counts in flight; DispatchAndServe ends it
   // once the command and the waiters it served are done (M7a D21 barrier).
   bool write_in_flight = false;
+  // Set by Dispatch just before a command's handler runs; the connection clears it before each command. A
+  // command refused before its handler (unknown, arity, NOAUTH, LOADING, a cluster redirect, BUSY, refused or
+  // queued inside MULTI, postponed by CLIENT PAUSE) leaves it false and is neither timed nor logged, as Redis
+  // logs only what reaches call().
+  bool handler_ran = false;
+  // CLIENT LIST's cmd=: the full name of the last command looked up ("get", "client|list"), set by Dispatch
+  // before any refusal as Redis sets c->lastcmd; empty (NULL) for an unknown command or subcommand. Points
+  // into the command registry or the static command metadata, which outlive every session.
+  std::string_view last_cmd;
 };
 
 }  // namespace larderkv
