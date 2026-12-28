@@ -31,6 +31,7 @@ The aim is a production alternative to Kvrocks: a dataset larger than RAM, durab
 **Protocol and connections**
 - RESP2 and RESP3 (`HELLO`).
 - `AUTH`, `CLIENT`, `CONFIG GET/SET`, `INFO`, `COMMAND` and `DEBUG`.
+- `SLOWLOG GET/LEN/RESET/HELP`, as in Redis 7.2 (`slowlog-log-slower-than`, `slowlog-max-len`). A command's duration runs to its reply, so a `KEYS` that waits on the scan pool shows its full time; a blocking command's wait is not counted, and passwords are logged as `(redacted)`.
 
 **Durability**
 - Three sync modes:

@@ -44,12 +44,6 @@ std::string UnknownCommandMessage(const ArgList& argv) {
          "', with args beginning with: " + args;
 }
 
-// Run at once even inside MULTI (server.c:4155-4161).
-bool RunsImmediately(std::string_view name) {
-  return name == "exec" || name == "discard" || name == "multi" || name == "watch" || name == "quit" ||
-         name == "reset";
-}
-
 // A command refused before it runs: replies `error` and, inside MULTI, dooms the transaction (Redis
 // flagTransaction). A refused EXEC discards the transaction instead and names the reason, without
 // "ERR " (execCommandAbort, multi.c:136).
@@ -238,7 +232,7 @@ void DispatchFound(ExecContext& ctx, const CommandSpec* spec, const ArgList& arg
     return Reject(ctx, spec, kErrBusyScript);  // flags MULTI; EXEC becomes EXECABORT (sv:4115)
   }
   if (Postpone(ctx, *spec, call, argv)) return;  // CLIENT PAUSE (D21), before queueing (server.c:4146)
-  if (ctx.session.multi.active && !RunsImmediately(spec->name)) return Queue(ctx, *spec, argv, flags);
+  if (ctx.session.multi.active && !RunsInsideMulti(spec->name)) return Queue(ctx, *spec, argv, flags);
   const uint64_t commits = ThreadCommitCount();
   spec->handler(ctx, argv);
   if (ThreadCommitCount() != commits) ctx.session.woff = ThreadLastCommitSeq();  // WAIT (M6b D9, M7a D24)

@@ -11,10 +11,12 @@
 #include "commands/command_meta.h"
 #include "commands/info.h"
 #include "commands/key_extraction.h"
+#include "commands/reply_util.h"
 #include "commands/server_services.h"
 #include "common/string_util.h"
 #include "script/script_engine.h"
 #include "server/key_count_cache.h"
+#include "server/slowlog.h"
 #include "spdlog/spdlog.h"
 #include "types/errors.h"
 
@@ -240,6 +242,63 @@ void ConfigCmd(ExecContext& ctx, const ArgList& argv) {
   UnknownSub(ctx, argv[1], "CONFIG");
 }
 
+// slowlog.c slowlogCommand's help, as addReplyHelp frames it.
+constexpr std::string_view kSlowlogHelp[] = {
+    "SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+    "GET [<count>]",
+    "    Return top <count> entries from the slowlog (default: 10, -1 mean all).",
+    "    Entries are made of:",
+    "    id, timestamp, time in microseconds, arguments array, client IP and port,",
+    "    client name",
+    "LEN",
+    "    Return the length of the slowlog.",
+    "RESET",
+    "    Reset the slowlog.",
+    "HELP",
+    "    Print this help."};
+
+constexpr std::string_view kErrSlowlogCount = "ERR count should be greater than or equal to -1";
+
+void SlowlogGet(ExecContext& ctx, const ArgList& argv) {
+  int64_t count = 10;
+  if (argv.size() == 3 && (!ParseInt64(argv[2], &count) || count < -1)) {
+    return ctx.reply.Error(kErrSlowlogCount);
+  }
+  const std::vector<SlowLogEntry> entries = ctx.server.slowlog().Get(count);
+  ctx.reply.ArrayHeader(entries.size());
+  for (const SlowLogEntry& e : entries) {
+    ctx.reply.ArrayHeader(6);
+    ctx.reply.Integer(static_cast<int64_t>(e.id));
+    ctx.reply.Integer(e.unix_s);
+    ctx.reply.Integer(e.duration_us);
+    ctx.reply.ArrayHeader(e.args.size());
+    for (const std::string& a : e.args) ctx.reply.Bulk(a);
+    ctx.reply.Bulk(e.peer);
+    ctx.reply.Bulk(e.name);
+  }
+}
+
+// Redis 7.2: an unknown subcommand and a wrong arity are refused by the command table (server.c), GET with
+// more than one argument by slowlogCommand itself.
+void SlowlogCmd(ExecContext& ctx, const ArgList& argv) {
+  const std::string sub = ToLower(argv[1]);
+  if (sub == "get") {
+    if (argv.size() > 3) return ctx.reply.Error(SubcommandSyntaxError(argv[1], "SLOWLOG"));
+    return SlowlogGet(ctx, argv);
+  }
+  if (sub != "len" && sub != "reset" && sub != "help") {
+    return ctx.reply.Error(UnknownSubcommandError(argv[1], "SLOWLOG"));
+  }
+  if (argv.size() != 2) return ctx.reply.Error(larderkv::ArityError("slowlog|" + sub));
+  if (sub == "len") return ctx.reply.Integer(static_cast<int64_t>(ctx.server.slowlog().Len()));
+  if (sub == "reset") {
+    ctx.server.slowlog().Reset();
+    return ctx.reply.SimpleString("OK");
+  }
+  ctx.reply.ArrayHeader(std::size(kSlowlogHelp));
+  for (std::string_view line : kSlowlogHelp) ctx.reply.SimpleString(line);
+}
+
 // The metas of the subcommands of `command` that LarderKV answers (sorted by name).
 std::vector<const meta::CommandMeta*> ImplementedSubMetas(std::string_view command) {
   std::vector<const meta::CommandMeta*> subs;
@@ -442,6 +501,7 @@ void RegisterServerCommands(CommandRegistry& r) {
   r.Register({"lastsave", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &LastSave});
   r.Register({"time", 1, kCmdFast | kCmdLoading | kCmdStale, 0, 0, 0, &Time});
   r.Register({"command", -1, kCmdLoading | kCmdStale, 0, 0, 0, &CommandCmd});
+  r.Register({"slowlog", -2, kCmdAdmin | kCmdLoading | kCmdStale, 0, 0, 0, &SlowlogCmd});
   r.Register({"shutdown", -1,
               kCmdAdmin | kCmdNoScript | kCmdNoMulti | kCmdAllowBusy | kCmdLoading | kCmdStale, 0, 0, 0,
               &Shutdown});

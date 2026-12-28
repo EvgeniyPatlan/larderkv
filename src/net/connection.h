@@ -2,11 +2,14 @@
 #include <array>
 #include <asio.hpp>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "net/command_observer.h"
 #include "resp/reply_builder.h"
 #include "resp/request_parser.h"
 #include "server/blocking.h"
@@ -32,7 +35,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
  public:
   Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
              std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
-             std::function<void(Session&)> on_disconnect = nullptr);
+             std::function<void(Session&)> on_disconnect = nullptr, CommandObserver* observer = nullptr);
   ~Connection() override;
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
@@ -61,6 +64,17 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   void Handoff();        // PSYNC's reply is flushed: give the socket to session_.takeover (M6a D10)
   void FinishHandoff();
   void Close();
+  // Timing (CommandObserver): reports a command that ran to its reply in Execute, or keeps a parked one's
+  // start until OnParkedReply reports it.
+  void Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start);
+  void ReportParked();
+
+  // A parked command's timing, from Execute until its reply arrives (reset when the park is cancelled).
+  struct ParkedTiming {
+    std::chrono::steady_clock::time_point start;
+    int64_t worker_us = 0;
+    std::vector<std::string> argv;
+  };
 
   asio::ip::tcp::socket socket_;
   asio::steady_timer block_timer_;
@@ -69,6 +83,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   std::shared_ptr<ConnStats> stats_;
   size_t query_buffer_limit_;
   std::function<void(Session&)> on_disconnect_;
+  CommandObserver* observer_;  // null: no timing, no clock reads
+  std::optional<ParkedTiming> parked_timing_;
   resp::RequestParser parser_;
   resp::ReplyBuilder reply_;
   std::string in_;

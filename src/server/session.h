@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "encoding/key_layout.h"
@@ -44,6 +45,13 @@ struct MultiState {
   bool has_stoppable = false;      // a queued write stop-writes-on-flush-error refuses (StopsWithFlushes)
   std::vector<std::vector<std::string>> queued;
 };
+
+// Commands that run at once even inside MULTI (Redis server.c:4155-4161); every other command is queued
+// (+QUEUED) or refused there. `lower_name` is the lower-case command name.
+inline bool RunsInsideMulti(std::string_view lower_name) {
+  return lower_name == "exec" || lower_name == "discard" || lower_name == "multi" || lower_name == "watch" ||
+         lower_name == "quit" || lower_name == "reset";
+}
 
 // What a would-be replica told us with REPLCONF (M6a), copied into the replica's entry at PSYNC.
 struct ReplicaHandshake {

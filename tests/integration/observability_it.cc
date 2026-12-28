@@ -1,0 +1,262 @@
+// SLOWLOG end to end: reply shape, configs, and what the duration of a parked, blocked, queued or abandoned
+// command is (spec "The duration rule").
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "support/resp_client.h"
+#include "support/test_server.h"
+
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
+namespace larderkv::test {
+namespace {
+
+using namespace std::chrono_literals;
+
+struct Entry {
+  int64_t id = 0;
+  int64_t unix_s = 0;
+  int64_t duration_us = 0;
+  std::vector<std::string> args;
+  std::string peer;
+  std::string name;
+};
+
+class ObservabilityIT : public ::testing::Test {
+ protected:
+  static constexpr int kKeys = 2000;
+
+  // KEYS sleeps 100 us per key (2000 keys: about 200 ms on the scan pool); no background recount.
+  static void SetUpTestSuite() {
+    server_ =
+        new TestServer(LARDERKV_SERVER_BIN,
+                       {.extra_args = {"--scan-key-delay-us", "100", "--dbsize-auto-recount-pct", "0"}});
+    auto c = server_->Connect();
+    ASSERT_NE(c, nullptr);
+    std::vector<std::string> mset{"MSET"};
+    for (int i = 0; i < kKeys; ++i) {
+      mset.push_back("key:" + std::to_string(i));
+      mset.push_back("v");
+    }
+    ASSERT_EQ(c->Command(mset).str, "OK");
+  }
+  static void TearDownTestSuite() {
+    delete server_;
+    server_ = nullptr;
+  }
+
+  void SetUp() override {
+    c_ = Connect();
+    ASSERT_NE(c_, nullptr);
+    Threshold("-1");  // off while the log is emptied
+    ASSERT_EQ(c_->Command({"SLOWLOG", "RESET"}).str, "OK");
+  }
+
+  static std::unique_ptr<RespClient> Connect() { return RespClient::Connect(server_->port(), 10s); }
+
+  void Threshold(const std::string& us) {
+    ASSERT_EQ(c_->Command({"CONFIG", "SET", "slowlog-log-slower-than", us}).str, "OK");
+  }
+
+  // SLOWLOG GET -1, newest first. Entries of the SLOWLOG / CONFIG calls the test itself makes are dropped.
+  std::vector<Entry> Entries(bool keep_admin = false) {
+    const RespValue r = c_->Command({"SLOWLOG", "GET", "-1"});
+    EXPECT_EQ(r.type, RespValue::Type::kArray) << ToDebugString(r);
+    std::vector<Entry> out;
+    for (const RespValue& e : r.elements) {
+      EXPECT_EQ(e.elements.size(), 6u) << ToDebugString(e);
+      if (e.elements.size() != 6) continue;
+      Entry x;
+      x.id = e.elements[0].integer;
+      x.unix_s = e.elements[1].integer;
+      x.duration_us = e.elements[2].integer;
+      for (const RespValue& a : e.elements[3].elements) x.args.push_back(a.str);
+      x.peer = e.elements[4].str;
+      x.name = e.elements[5].str;
+      if (!keep_admin && !x.args.empty() && (x.args[0] == "SLOWLOG" || x.args[0] == "CONFIG")) continue;
+      out.push_back(std::move(x));
+    }
+    return out;
+  }
+
+  static std::vector<std::string> FirstArgs(const std::vector<Entry>& entries) {
+    std::vector<std::string> out;
+    for (const Entry& e : entries) out.push_back(e.args.empty() ? "" : e.args[0]);
+    return out;
+  }
+
+  std::unique_ptr<RespClient> c_;
+  static TestServer* server_;
+};
+TestServer* ObservabilityIT::server_ = nullptr;
+
+TEST_F(ObservabilityIT, SlowlogGetShapeAndOrder) {
+  ASSERT_EQ(c_->Command({"CLIENT", "SETNAME", "probe"}).str, "OK");
+  Threshold("0");
+  ASSERT_EQ(c_->Command({"SET", "k", "v"}).str, "OK");
+  ASSERT_EQ(c_->Command({"GET", "k"}).str, "v");
+  const RespValue raw = c_->Command({"SLOWLOG", "GET"});
+  ASSERT_EQ(raw.type, RespValue::Type::kArray);
+  ASSERT_GE(raw.elements.size(), 3u);  // GET, SET, CONFIG SET
+  const RespValue& first = raw.elements[0];
+  ASSERT_EQ(first.elements.size(), 6u);
+  EXPECT_EQ(first.elements[0].type, RespValue::Type::kInteger);
+  EXPECT_EQ(first.elements[1].type, RespValue::Type::kInteger);
+  EXPECT_EQ(first.elements[2].type, RespValue::Type::kInteger);
+  EXPECT_EQ(first.elements[3].type, RespValue::Type::kArray);
+  EXPECT_EQ(first.elements[4].type, RespValue::Type::kBulk);
+  EXPECT_EQ(first.elements[5].type, RespValue::Type::kBulk);
+
+  const std::vector<Entry> e = Entries();
+  ASSERT_EQ(e.size(), 2u);
+  EXPECT_EQ(e[0].args, (std::vector<std::string>{"GET", "k"}));
+  EXPECT_EQ(e[1].args, (std::vector<std::string>{"SET", "k", "v"}));
+  EXPECT_GT(e[0].id, e[1].id);
+  const int64_t now =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  EXPECT_LE(e[0].unix_s, now);
+  EXPECT_GE(e[0].unix_s, now - 60);
+  EXPECT_GE(e[0].duration_us, 0);
+  EXPECT_TRUE(std::regex_match(e[0].peer, std::regex(R"(127\.0\.0\.1:\d+)"))) << e[0].peer;
+  EXPECT_EQ(e[0].name, "probe");
+}
+
+TEST_F(ObservabilityIT, SlowlogLenResetHelp) {
+  EXPECT_EQ(c_->Command({"SLOWLOG", "LEN"}).integer, 0);
+  Threshold("0");
+  ASSERT_EQ(c_->Command({"PING"}).str, "PONG");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "LEN"}).integer, 2);  // CONFIG SET and PING
+  EXPECT_EQ(c_->Command({"SLOWLOG", "RESET"}).str, "OK");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "LEN"}).integer, 1);  // the RESET itself, logged after it ran
+  const RespValue help = c_->Command({"SLOWLOG", "HELP"});
+  ASSERT_EQ(help.type, RespValue::Type::kArray);
+  ASSERT_EQ(help.elements.size(), 12u);
+  EXPECT_EQ(help.elements[0].str, "SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:");
+  EXPECT_EQ(help.elements[1].str, "GET [<count>]");
+  EXPECT_EQ(help.elements[11].str, "    Print this help.");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "NOPE"}).str, "ERR unknown subcommand 'NOPE'. Try SLOWLOG HELP.");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "LEN", "x"}).str,
+            "ERR wrong number of arguments for 'slowlog|len' command");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET", "1", "2"}).str,
+            "ERR unknown subcommand or wrong number of arguments for 'GET'. Try SLOWLOG HELP.");
+}
+
+TEST_F(ObservabilityIT, SlowlogGetCountRules) {
+  Threshold("0");
+  for (int i = 0; i < 12; ++i) ASSERT_EQ(c_->Command({"PING"}).str, "PONG");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET"}).elements.size(), 10u);
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET", "1"}).elements.size(), 1u);
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET", "0"}).elements.size(), 0u);
+  const int64_t len = c_->Command({"SLOWLOG", "LEN"}).integer;
+  // -1: all of them, the LEN call (logged after its reply) included.
+  EXPECT_EQ(static_cast<int64_t>(c_->Command({"SLOWLOG", "GET", "-1"}).elements.size()), len + 1);
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET", "-2"}).str, "ERR count should be greater than or equal to -1");
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET", "abc"}).str, "ERR count should be greater than or equal to -1");
+}
+
+TEST_F(ObservabilityIT, ParkedCommandDurationIncludesPoolTime) {
+  Threshold("100000");
+  const RespValue keys = c_->Command({"KEYS", "*"});
+  ASSERT_EQ(keys.type, RespValue::Type::kArray);
+  ASSERT_GE(keys.elements.size(), static_cast<size_t>(kKeys));
+  ASSERT_EQ(c_->Command({"GET", "key:1"}).str, "v");
+  const std::vector<Entry> e = Entries();
+  ASSERT_EQ(e.size(), 1u) << "KEYS only: the fast GET is under the threshold";
+  EXPECT_EQ(e[0].args, (std::vector<std::string>{"KEYS", "*"}));
+  EXPECT_GE(e[0].duration_us, 100000);
+}
+
+TEST_F(ObservabilityIT, ParkedThenPipelinedReportsEachOnce) {
+  Threshold("0");
+  ASSERT_TRUE(
+      c_->SendRaw(EncodeCommand({"KEYS", "*"}) + EncodeCommand({"GET", "a"}) + EncodeCommand({"GET", "b"})));
+  for (int i = 0; i < 3; ++i) ASSERT_TRUE(c_->Read().has_value());
+  const std::vector<Entry> e = Entries();
+  ASSERT_EQ(FirstArgs(e), (std::vector<std::string>{"GET", "GET", "KEYS"}));
+  EXPECT_EQ(e[0].args[1], "b");
+  EXPECT_EQ(e[1].args[1], "a");
+  EXPECT_GE(e[2].duration_us, e[0].duration_us);
+  EXPECT_GE(e[2].duration_us, e[1].duration_us);
+}
+
+TEST_F(ObservabilityIT, BlockedCommandExcludesWait) {
+  Threshold("0");
+  auto waiter = Connect();
+  auto pusher = Connect();
+  ASSERT_NE(waiter, nullptr);
+  ASSERT_NE(pusher, nullptr);
+  ASSERT_EQ(pusher->Command({"DEL", "bq"}).type, RespValue::Type::kInteger);
+  ASSERT_TRUE(waiter->Send({"BLPOP", "bq", "1"}));
+  std::this_thread::sleep_for(300ms);
+  ASSERT_EQ(pusher->Command({"LPUSH", "bq", "x"}).integer, 1);
+  const std::optional<RespValue> popped = waiter->Read();
+  ASSERT_TRUE(popped.has_value());
+  ASSERT_EQ(popped->elements.size(), 2u) << ToDebugString(*popped);
+  const std::vector<Entry> e = Entries();
+  bool saw_blpop = false;
+  for (const Entry& x : e) {
+    if (x.args[0] != "BLPOP") continue;
+    EXPECT_FALSE(saw_blpop) << "BLPOP is logged once";
+    saw_blpop = true;
+    EXPECT_LT(x.duration_us, 300000) << "the wait is not counted";
+  }
+  EXPECT_TRUE(saw_blpop);
+  EXPECT_EQ(FirstArgs(e)[0], "LPUSH");
+}
+
+TEST_F(ObservabilityIT, QueuedCommandsNotLoggedExecIs) {
+  Threshold("0");
+  ASSERT_EQ(c_->Command({"MULTI"}).str, "OK");
+  ASSERT_EQ(c_->Command({"SET", "tx", "1"}).str, "QUEUED");
+  ASSERT_EQ(c_->Command({"EXEC"}).type, RespValue::Type::kArray);
+  EXPECT_EQ(FirstArgs(Entries()), (std::vector<std::string>{"EXEC", "MULTI"}));
+}
+
+TEST_F(ObservabilityIT, DisconnectWhileParkedReportsNothing) {
+  Threshold("100000");
+  {
+    auto quitter = Connect();
+    ASSERT_NE(quitter, nullptr);
+    ASSERT_TRUE(quitter->Send({"KEYS", "*"}));
+    std::this_thread::sleep_for(20ms);  // the KEYS is on the scan pool
+    quitter->Close();
+  }
+  std::this_thread::sleep_for(500ms);  // longer than the KEYS would have taken
+  ASSERT_EQ(c_->Command({"PING"}).str, "PONG");
+  EXPECT_TRUE(Entries().empty());
+  EXPECT_EQ(c_->Command({"SLOWLOG", "GET"}).type, RespValue::Type::kArray);
+}
+
+TEST_F(ObservabilityIT, SecretsAreRedacted) {
+  const std::string pw = "s3cr3t-pw-xyzzy";
+  Threshold("0");
+  ASSERT_EQ(c_->Command({"CONFIG", "SET", "requirepass", pw}).str, "OK");
+  auto other = Connect();
+  ASSERT_NE(other, nullptr);
+  EXPECT_EQ(other->Command({"AUTH", pw}).str, "OK");
+  EXPECT_EQ(other->Command({"HELLO", "2", "AUTH", "default", pw}).type, RespValue::Type::kArray);
+  const std::string all = ToDebugString(c_->Command({"SLOWLOG", "GET", "-1"}));
+  EXPECT_EQ(all.find(pw), std::string::npos) << all;
+  EXPECT_NE(all.find("(redacted)"), std::string::npos) << all;
+  bool saw_auth = false;
+  bool saw_config = false;
+  for (const Entry& e : Entries(/*keep_admin=*/true)) {
+    if (e.args == std::vector<std::string>{"AUTH", "(redacted)"}) saw_auth = true;
+    if (e.args == std::vector<std::string>{"CONFIG", "SET", "requirepass", "(redacted)"}) saw_config = true;
+  }
+  EXPECT_TRUE(saw_auth);
+  EXPECT_TRUE(saw_config);
+  ASSERT_EQ(c_->Command({"CONFIG", "SET", "requirepass", ""}).str, "OK");
+}
+
+}  // namespace
+}  // namespace larderkv::test

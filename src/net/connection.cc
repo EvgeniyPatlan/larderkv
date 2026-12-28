@@ -6,6 +6,7 @@
 #include <string_view>
 #include <utility>
 
+#include "common/string_util.h"
 #include "server/parked_call.h"
 #include "types/errors.h"
 
@@ -13,7 +14,7 @@ namespace larderkv::net {
 
 Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExecutor executor,
                        std::shared_ptr<ConnStats> stats, size_t query_buffer_limit,
-                       std::function<void(Session&)> on_disconnect)
+                       std::function<void(Session&)> on_disconnect, CommandObserver* observer)
     : socket_(std::move(socket)),
       block_timer_(socket_.get_executor()),
       session_(std::move(session)),
@@ -21,6 +22,7 @@ Connection::Connection(asio::ip::tcp::socket socket, Session session, CommandExe
       stats_(std::move(stats)),
       query_buffer_limit_(query_buffer_limit),
       on_disconnect_(std::move(on_disconnect)),
+      observer_(observer),
       reply_(session_.protocol) {
   stats_->connected.fetch_add(1);
   stats_->total_connections.fetch_add(1);
@@ -86,6 +88,8 @@ void Connection::ProcessInput() {
 // Runs one command. False when the pipeline must stop after it: it blocked (F5), parked (issue #2) or was
 // postponed (D21).
 bool Connection::Execute(const std::vector<std::string>& argv) {
+  const auto start =
+      observer_ != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   const size_t reply_mark = reply_.size();
   try {
     executor_(session_, argv, reply_);
@@ -95,11 +99,43 @@ bool Connection::Execute(const std::vector<std::string>& argv) {
     reply_.Error(kErrInternal);
     session_.close_after_reply = true;
   }
+  if (observer_ != nullptr) Observe(argv, start);
   if (session_.blocked) {  // the command parked itself: stop until it ends (F5)
     ArmBlockTimer();
     return false;
   }
   return !session_.parked && !session_.postponed;  // parked: no timer, the reply comes via DeliverParked
+}
+
+namespace {
+
+int64_t MicrosSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+}  // namespace
+
+// The spec's duration rule. A postponed command (CLIENT PAUSE) is not reported: it runs again from the start.
+// A parked one is reported when its reply arrives, with its pool time; a blocked one now, with the call that
+// blocked (its wait and the push that serves it are not its time). A command answered +QUEUED is not reported
+// (EXEC is, with the whole transaction): MULTI is still active after it and it is not one that runs at once.
+void Connection::Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start) {
+  if (session_.postponed) return;
+  const int64_t worker_us = MicrosSince(start);
+  if (session_.parked) {
+    parked_timing_ = ParkedTiming{start, worker_us, argv};
+    return;
+  }
+  if (session_.multi.active && !argv.empty() && !RunsInsideMulti(ToLower(argv[0]))) return;
+  observer_->OnCommandDone(session_, argv, {worker_us, worker_us});
+}
+
+void Connection::ReportParked() {
+  if (!parked_timing_) return;
+  const ParkedTiming t = std::move(*parked_timing_);
+  parked_timing_.reset();
+  observer_->OnCommandDone(session_, t.argv, {MicrosSince(t.start), t.worker_us});
 }
 
 bool Connection::Waiting() const {
@@ -193,11 +229,13 @@ void Connection::OnParkedReply(const std::string& reply) {
   if (closed_ || !session_.parked) return;
   reply_.Raw(reply);
   session_.parked.reset();
+  ReportParked();  // before the pipelined commands behind it run and report
   ProcessInput();  // the pipelined commands behind the parked one (one may park or block again)
   AfterInput();
 }
 
 void Connection::CancelParked() {
+  parked_timing_.reset();  // its reply never comes: nothing is reported
   if (!session_.parked) return;
   session_.parked->Cancel();
   session_.parked.reset();

@@ -18,8 +18,8 @@ const CommandMeta* FindMeta(std::string_view name) {
 std::span<const std::string_view> ImplementedSubcommands(std::string_view command) {
   // Read from each container's dispatcher: CONFIG and COMMAND in cmd_server.cc, CLIENT in
   // cmd_connection.cc, SCRIPT in cmd_script.cc, CLUSTER in cmd_cluster.cc (its Kvrocks-only IMPORT and
-  // IMPORTDATA have no Redis meta), OBJECT in cmd_object.cc. CLUSTERX's subcommands are Kvrocks-style
-  // and have no Redis meta. HELP only where the dispatcher answers it.
+  // IMPORTDATA have no Redis meta), OBJECT in cmd_object.cc, SLOWLOG in cmd_server.cc. CLUSTERX's subcommands
+  // are Kvrocks-style and have no Redis meta. HELP only where the dispatcher answers it.
   static constexpr std::string_view kConfig[] = {"get", "resetstat", "rewrite", "set"};
   static constexpr std::string_view kClient[] = {"getname", "id",      "pause",  "setinfo",
                                                  "setname", "unblock", "unpause"};
@@ -29,12 +29,14 @@ std::span<const std::string_view> ImplementedSubcommands(std::string_view comman
                                                   "keyslot",         "myid",          "nodes", "replicas",
                                                   "reset",           "shards",        "slots"};
   static constexpr std::string_view kObject[] = {"encoding", "freq", "help", "refcount"};
+  static constexpr std::string_view kSlowlog[] = {"get", "help", "len", "reset"};
   if (command == "config") return kConfig;
   if (command == "client") return kClient;
   if (command == "command") return kCommand;
   if (command == "script") return kScript;
   if (command == "cluster") return kCluster;
   if (command == "object") return kObject;
+  if (command == "slowlog") return kSlowlog;
   return {};
 }
 

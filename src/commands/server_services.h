@@ -27,6 +27,7 @@ class OidAllocator;
 class Replication;
 class ScanExecutor;
 class ScriptEngine;
+class SlowLog;
 class SpecialKeyFilter;
 class WatchRegistry;
 
@@ -167,6 +168,7 @@ class ServerServices {
   virtual SpecialKeyFilter& special_keys() = 0;        // blind SET (B1); fed by the storage hook
   virtual ScanExecutor& scans() = 0;                   // whole-keyspace scans off the workers (issue #2)
   virtual KeyCountCache& key_counts() = 0;             // DBSIZE's background count (issue #2)
+  virtual SlowLog& slowlog() = 0;                      // SLOWLOG, fed by the connections' command timing
   // stop-writes-on-flush-error: flushes have failed for longer than its bound, so writes get MISCONF.
   virtual bool WritesStopped() const = 0;
   // LASTSAVE: unix seconds of the last memtable flush to install, the server's start before the first.

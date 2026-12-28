@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/status.h"
+#include "net/command_observer.h"
 #include "net/connection.h"
 
 namespace larderkv::net {
@@ -23,6 +24,9 @@ struct ServerOptions {
   std::function<size_t()> query_buffer_limit = [] { return size_t{1} << 30; };
   std::function<void(Session&)> init_session;   // optional
   std::function<void(Session&)> on_disconnect;  // optional; runs from ~Connection, must not throw
+  // Optional; told about every client command's duration (SLOWLOG). Must outlive the server. Null = no
+  // timing.
+  CommandObserver* observer = nullptr;
 };
 
 struct ServerCounters {

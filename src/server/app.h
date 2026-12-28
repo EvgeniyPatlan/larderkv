@@ -25,6 +25,7 @@
 #include "server/flush_error_guard.h"
 #include "server/key_count_cache.h"
 #include "server/scan_executor.h"
+#include "server/slowlog.h"
 #include "server/special_key_service.h"
 #include "server/watch.h"
 #include "storage/tides_storage.h"
@@ -36,8 +37,9 @@ namespace larderkv {
 
 Status SetupLogging(const ConfigValues& values);
 
-// Owns every long-lived component and implements ServerServices for commands.
-class App final : public ServerServices {
+// Owns every long-lived component, implements ServerServices for commands, and observes every client
+// command's duration (SLOWLOG).
+class App final : public ServerServices, public net::CommandObserver {
  public:
   static Result<std::unique_ptr<App>> Create(std::unique_ptr<Config> config);
   ~App() override;
@@ -65,7 +67,11 @@ class App final : public ServerServices {
   SpecialKeyFilter& special_keys() override { return special_keys_; }
   ScanExecutor& scans() override { return *scans_; }
   KeyCountCache& key_counts() override { return *key_counts_; }
+  SlowLog& slowlog() override { return slowlog_; }
   bool WritesStopped() const override { return flush_guard_ && flush_guard_->Refusing(); }
+  // net::CommandObserver, on the connections' threads: logs a command over slowlog-log-slower-than.
+  void OnCommandDone(const Session& session, const std::vector<std::string>& argv,
+                     net::CommandTiming t) override;
   int64_t LastSaveUnix() const override {
     return flush_guard_ ? flush_guard_->LastInstallUnix() : started_unix_;
   }
@@ -83,11 +89,14 @@ class App final : public ServerServices {
   void FillStorageStats(ServerStats& s) const;
   void FillReplStats(ServerStats& s, const ConfigValues& v) const;
   void ConfigureFlushGuard(const ConfigValues& v);
+  void ConfigureSlowLog();  // from the config's latest values, under slowlog_config_mu_
   // DBSIZE's auto-recount tick (issue #2): KeyCountCache::AutoRefresh once a second on main_ctx_.
   void ArmRecountTick();
   Status StartRole();  // the reaper on a master, the replica client when replicaof (or the topology) says so
 
   std::unique_ptr<Config> config_;
+  SlowLog slowlog_;  // before server_, whose connections report to it until they are gone
+  std::mutex slowlog_config_mu_;
   // B1: before storage_, which holds it as its meta-put hook (and so do its open write txns): it outlives
   // the storage and every transaction.
   SpecialKeyFilter special_keys_;

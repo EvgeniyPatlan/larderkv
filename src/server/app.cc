@@ -20,6 +20,7 @@
 #include "common/version.h"
 #include "encoding/key_layout.h"
 #include "server/connection_block_handler.h"
+#include "server/redact.h"
 #include "types/errors.h"
 #include "types/format_version.h"
 #include "types/scan.h"
@@ -118,6 +119,7 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
   // filter; what was committed before is found by the startup scan.
   storage_->SetMetaPutHook(&special_keys_);
   special_keys_.set_enabled(config_->Snapshot().blind_set);
+  ConfigureSlowLog();
   repl_log_ = std::make_unique<ReplLog>(*storage_, clock_, config_->Snapshot().repl_backlog_lazy);
   oids_ = std::make_unique<OidAllocator>(
       *storage_, [this] { return storage_->Checkpoint(); },
@@ -178,6 +180,20 @@ App::App(std::unique_ptr<Config> config, std::unique_ptr<TidesStorage> storage)
 }
 
 App::~App() { Stop(); }
+
+void App::ConfigureSlowLog() {
+  std::lock_guard lock(slowlog_config_mu_);
+  const ConfigValues v = config_->Snapshot();
+  slowlog_.Configure(v.slowlog_log_slower_than, v.slowlog_max_len);
+}
+
+void App::OnCommandDone(const Session& session, const std::vector<std::string>& argv, net::CommandTiming t) {
+  if (!slowlog_.Wants(t.total_us)) return;
+  const int64_t now =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  slowlog_.Add(now, t.total_us, RedactForLog(argv), session.peer, session.name);
+}
 
 // The node's replication identity and whether its log describes its data; both persisted before any
 // connection is accepted. R12: a node that starts as a master takes a fresh replid. F5: a directory that
@@ -325,6 +341,7 @@ Status App::CreateReplication() {
   // server_ stopped.
   config_->SetOnChange([this](const ConfigValues& v) {
     special_keys_.set_enabled(v.blind_set);
+    ConfigureSlowLog();  // re-reads the config: concurrent SetMany hooks run unordered (CF-M6b-1)
     key_counts_->SetMaxAgeMs(v.dbsize_max_age_ms);
     key_counts_->SetExactUnderMs(v.dbsize_exact_under_ms);
     key_counts_->SetAutoRecountPct(v.dbsize_auto_recount_pct);
@@ -370,6 +387,7 @@ net::ServerOptions App::MakeServerOptions() {
     return static_cast<size_t>(config_->Snapshot().client_query_buffer_limit);
   };
   o.init_session = [this](Session& s) { s.authenticated = config_->Snapshot().requirepass.empty(); };
+  o.observer = this;
   o.on_disconnect = [this](Session& s) {
     if (s.watch) watches_.UnwatchAll(*s.watch);
     if (s.on_close) s.on_close();  // M7b D14: an import link's loss (posts to the migrate worker)

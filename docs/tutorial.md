@@ -461,7 +461,7 @@ LarderKV 0.1.0 supports 172 commands. They behave as in Redis 7.2, so the [Redis
 | Transactions | Atomic groups, optimistic locking | MULTI, EXEC, DISCARD, WATCH, UNWATCH |
 | Scripting | Lua 5.1 on the server | EVAL, EVALSHA, EVAL_RO, EVALSHA_RO, SCRIPT LOAD / EXISTS / FLUSH / KILL |
 | Connection | Sessions and protocol | AUTH, CLIENT (ID, GETNAME, SETNAME, SETINFO, PAUSE, UNPAUSE), ECHO, HELLO, PING, QUIT, RESET |
-| Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, TIME |
+| Server | Inspect and manage | COMMAND (COUNT, LIST, INFO, DOCS, …), CONFIG GET / SET, DEBUG, INFO, LASTSAVE, SHUTDOWN, SLOWLOG (GET, LEN, RESET, HELP), TIME |
 | Replication | Master and replicas | REPLICAOF, SLAVEOF, ROLE, WAIT. PSYNC, SYNC and REPLCONF are used between servers. |
 | Cluster | Routing and topology | CLUSTER (INFO, NODES, SLOTS, SHARDS, KEYSLOT, MYID, COUNTKEYSINSLOT, GETKEYSINSLOT, …), CLUSTERX (SETNODEID, SETNODES, SETSLOT, MIGRATE), READONLY, READWRITE, ASKING |
 
@@ -487,7 +487,7 @@ Settings are read in this order, and later sources win:
 | `dbsize-auto-recount-pct` | `10` | yes | While writes continue, `DBSIZE`'s counts are recounted in the background, at most once a second and at most this percent of the time: after a recount that took T, the next waits T x (100 - pct) / pct (9 x T at 10, none at 100), so a plain `DBSIZE` catches up after a bulk load without `DBSIZE SCAN`. Each recount uses one scan thread. `0` turns it off. 0 to 100 |
 | `sync-mode` | `interval` | no | `none`, `interval` or `full` |
 | `sync-interval-us` | `1000000` | no | fsync period for `interval` |
-| `block-cache-size` | `4gb` | no | TidesDB read cache; what it charges for the nodes it holds, and how many, show in `INFO persistence` (`storage_block_cache_bytes`, `storage_block_cache_entries`) |
+| `block-cache-size` | `4gb` | no | TidesDB read cache; what it charges for the nodes it holds, and how many, show in `INFO persistence` (`storage_block_cache_bytes`, `storage_block_cache_entries`), with its lookups (`storage_block_cache_hits`, `storage_block_cache_misses`, `storage_block_cache_hit_rate`), which count from the server's start: `CONFIG RESETSTAT` does not reset them |
 | `memtable-size` | `256mb` | no | TidesDB write buffer |
 | `memtable-queue-max-memory` | `2gb` | no | Soft budget for the queued (sealed, not yet flushed) memtables, not a hard cap: queued memtables throttle writes from 3/4 of either `l0-stall-threshold` memtables or `memtable-queue-max-memory` bytes and hold a commit at either, but a held commit is admitted after 2 s, so the queue can grow past it while flushing stays behind. The active memtable and the memtable blooms are outside the budget, and a flushed memtable stays allocated until its last reader is done. Plan for about `block-cache-size` + `memtable-size` x (1 + queued memtables) + 1/64 of that for the blooms + up to 64 MB for the special-key filter + compaction. `0` = the count alone; a non-zero value below 2 x `memtable-size` is raised to that, so one sealed memtable never blocks writes on its own. The queue's bytes and the paced commits show in `INFO persistence` (`storage_memtable_queue_bytes`, `storage_writes_throttled`, `storage_writes_blocked`, `storage_write_stall_us`) |
 | `memtable-bloom` | `yes` | no | Give each memtable a whole-key bloom filter, so a point read (`GET`, the read before a write) skips the memtables that cannot hold its key instead of searching each one. Each filter takes 1/64 of `memtable-size` (4 MB at the default), at least 64 KB, on top of it; `no` searches every memtable |
@@ -500,6 +500,8 @@ Settings are read in this order, and later sources win:
 | `stop-writes-on-flush-error` | `yes` | yes | Like Redis's `stop-writes-on-bgsave-error`. A memtable whose flush to disk fails is kept with its log, and every newer one waits behind it, so while flushes keep failing (a full or failing disk) memory and logs grow. Once they have failed for longer than `stop-writes-on-flush-error-after`, commands that add data answer `-MISCONF`; reads, `DEL`, `UNLINK`, `FLUSHDB`, `FLUSHALL` and admin commands still work, and writes are accepted again as soon as a flush succeeds. `INFO persistence` shows it (`flush_status`, `flush_failing_seconds`, `flush_failures`, `flush_last_error`, `flush_writes_stopped`) |
 | `stop-writes-on-flush-error-after` | `60` | yes | Seconds flushes may fail before writes are refused, 0 to 86400; 0 refuses at the first failure |
 | `requirepass` | empty | yes | Password for `AUTH` |
+| `slowlog-log-slower-than` | `10000` | yes | `SLOWLOG` records commands that took at least this many microseconds; `0` records every command, a negative value none |
+| `slowlog-max-len` | `128` | yes | How many entries `SLOWLOG` keeps (the newest), 0 to 2147483647 |
 | `maxclients` | `10000` | yes | Connection limit |
 | `lua-time-limit` | `5000` ms | yes | When a long script starts answering `BUSY` |
 | `replicaof` | empty | no (use `REPLICAOF`) | `<host> <port>` to start as a replica |
@@ -518,6 +520,12 @@ Exit codes: 0 for a clean shutdown, 1 for a configuration error, 2 when storage 
 - `ROLE` shows the role compactly, with each replica's offset on a master.
 - `CLUSTER INFO` shows the cluster state and the progress of any slot migration (`migrating_slot(s)`, `migrating_state`).
 - `DBSIZE` and `INFO keyspace` show key counts.
+
+#### Seeing what the server does
+
+- `SLOWLOG GET [count]` lists the slowest recent commands, newest first, as Redis 7.2 does: each entry is `[id, unix time, duration in microseconds, [arguments], "ip:port", client name]`, with at most 32 arguments of at most 128 bytes each. `SLOWLOG LEN` counts the entries, `SLOWLOG RESET` empties the log. Set the threshold with `CONFIG SET slowlog-log-slower-than <us>` (`0` logs everything) and the length with `slowlog-max-len`.
+- A command's duration runs from the start of its execution to its reply. A `KEYS` or `DEBUG DIGEST` that runs on the scan pool therefore shows its whole time, queueing included, not just the moment it held a network thread. A blocking command (`BLPOP` …) shows only the call that blocked, not its wait; the write that wakes it includes the time it spent serving the waiters. A transaction is one entry, `EXEC`; the commands answered `+QUEUED` are not logged.
+- Passwords never reach the log: the arguments of `AUTH`, `HELLO … AUTH` and `CONFIG SET requirepass|masterauth|masteruser` show as `(redacted)`.
 - Changed in this version, for anything that reads `INFO persistence`: `storage_vlog_index_resizes` now counts the resizes of one of the value log index's 4096 shards, each a small step, not of the whole index, and `storage_vlog_index_tombstones` is always 0, since the index no longer leaves tombstones. `flush_status`, `flush_failing_seconds`, `flush_failures`, `flush_last_error` and `flush_writes_stopped` are new (see `stop-writes-on-flush-error`).
 
 ### Using it from application code
