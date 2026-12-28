@@ -1,19 +1,25 @@
 #include "server/slowlog.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 namespace larderkv {
 namespace {
 
-// Redis slowlogCreateEntry's argument folding.
-std::vector<std::string> TruncateArgs(const std::vector<std::string>& argv) {
+constexpr std::string_view kRedactedArg = "(redacted)";
+
+// Redis slowlogCreateEntry's argument folding, after redactClientCommandArgument's replacements.
+std::vector<std::string> TruncateArgs(const std::vector<std::string>& argv,
+                                      const std::vector<size_t>& secrets) {
   const size_t argc = std::min(argv.size(), SlowLog::kMaxArgc);
   std::vector<std::string> out;
   out.reserve(argc);
   for (size_t j = 0; j < argc; ++j) {
     if (argc != argv.size() && j == argc - 1) {
       out.push_back("... (" + std::to_string(argv.size() - argc + 1) + " more arguments)");
+    } else if (std::binary_search(secrets.begin(), secrets.end(), j)) {
+      out.emplace_back(kRedactedArg);
     } else if (argv[j].size() > SlowLog::kMaxArgLen) {
       out.push_back(argv[j].substr(0, SlowLog::kMaxArgLen) + "... (" +
                     std::to_string(argv[j].size() - SlowLog::kMaxArgLen) + " more bytes)");
@@ -40,7 +46,13 @@ bool SlowLog::Wants(int64_t duration_us) const {
 
 void SlowLog::Add(int64_t unix_s, int64_t duration_us, const std::vector<std::string>& argv, std::string peer,
                   std::string name) {
-  SlowLogEntry e{0, unix_s, duration_us, TruncateArgs(argv), std::move(peer), std::move(name)};
+  Add(unix_s, duration_us, argv, {}, std::move(peer), std::move(name));
+}
+
+void SlowLog::Add(int64_t unix_s, int64_t duration_us, const std::vector<std::string>& argv,
+                  const std::vector<size_t>& secret_indexes, std::string peer, std::string name) {
+  SlowLogEntry e{
+      0, unix_s, duration_us, TruncateArgs(argv, secret_indexes), std::move(peer), std::move(name)};
   std::lock_guard lock(mu_);
   e.id = next_id_++;
   entries_.push_front(std::move(e));

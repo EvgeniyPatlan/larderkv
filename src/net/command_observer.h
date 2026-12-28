@@ -19,9 +19,10 @@ struct CommandTiming {
 };
 
 // Told about every command a client connection ran, once, on the connection's own thread, after its reply is
-// ready (for a parked command: when the reply arrives). Not told about a command answered +QUEUED, one
-// postponed by CLIENT PAUSE (it is told when the command finally runs), or a parked command whose connection
-// closed before the reply came. Must be thread-safe (one call per network thread at a time) and cheap.
+// ready (for a parked command: when the reply arrives). Only commands that reached their handler
+// (Session::handler_ran) are reported: not one refused before it, answered +QUEUED, or postponed by CLIENT
+// PAUSE (it is told when the command finally runs); nor a parked command whose connection closed before the
+// reply came. Must be thread-safe (one call per network thread at a time) and cheap.
 class CommandObserver {
  public:
   virtual ~CommandObserver() = default;

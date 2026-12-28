@@ -22,6 +22,9 @@ TEST(Redact, SecretsAreRedacted) {
             (Args{"HELLO", "3", "AUTH", kR, kR, "SETNAME", "n"}));
   EXPECT_EQ(RedactForLog({"hello", "3", "setname", "auth", "auth", "u", "p"}),
             (Args{"hello", "3", "setname", "auth", "auth", kR, kR}));
+  // No protover: refused by HELLO's handler (which ran, so it is logged), the secret still hidden.
+  EXPECT_EQ(RedactForLog({"HELLO", "AUTH", "default", "pw"}), (Args{"HELLO", "AUTH", kR, kR}));
+  EXPECT_EQ(RedactForLog({"hello", "auth", "pw"}), (Args{"hello", "auth", kR}));
   EXPECT_EQ(RedactForLog({"CONFIG", "SET", "requirepass", "x", "maxclients", "5"}),
             (Args{"CONFIG", "SET", "requirepass", kR, "maxclients", "5"}));
   EXPECT_EQ(RedactForLog({"CONFIG", "SET", "masterauth", "x"}), (Args{"CONFIG", "SET", "masterauth", kR}));
@@ -36,6 +39,14 @@ TEST(Redact, MalformedSecretFormsStillHideTheSecret) {
   // An odd argument count is refused, but the log must not show the value in any alignment.
   EXPECT_EQ(RedactForLog({"CONFIG", "SET", "maxclients", "requirepass", "x"}),
             (Args{"CONFIG", "SET", kR, kR, kR}));
+}
+
+TEST(Redact, SecretArgIndexesAreAscendingPositions) {
+  EXPECT_EQ(SecretArgIndexes({"AUTH", "u", "p"}), (std::vector<size_t>{1, 2}));
+  EXPECT_EQ(SecretArgIndexes({"CONFIG", "SET", "maxclients", "5", "requirepass", "x"}),
+            (std::vector<size_t>{5}));
+  EXPECT_EQ(SecretArgIndexes({"HELLO", "3", "SETNAME", "n", "AUTH", "u", "p"}), (std::vector<size_t>{5, 6}));
+  EXPECT_TRUE(SecretArgIndexes({"GET", "k"}).empty());
 }
 
 TEST(Redact, EverythingElseIsUnchanged) {

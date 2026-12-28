@@ -304,7 +304,7 @@ Every command goes down one path. The router checks it, and in cluster mode it a
 ```mermaid
 flowchart TD
     C["Redis clients<br/>redis-cli, redis-py, Jedis, go-redis"] --> N["Network layer (asio)<br/>one session per connection, RESP2/RESP3"]
-    N --> R["Command table and router<br/>172 commands; MOVED / ASK in cluster mode"]
+    N --> R["Command table and router<br/>173 commands; MOVED / ASK in cluster mode"]
     R --> E["Engine: the single write path<br/>key locks, MULTI/EXEC, WATCH, Lua<br/>one atomic batch per commit, slot fences"]
     E --> T["Type encoding<br/>metadata record + one sub-key per field or member"]
     T --> S["TidesDB (LSM-tree)<br/>WAL + memtable, SSTables, block cache, compaction"]
@@ -445,7 +445,7 @@ Replicas are read-only by default (`replica-read-only yes`).
 
 ### Command reference
 
-LarderKV 0.1.0 supports 172 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
+LarderKV supports 173 commands. They behave as in Redis 7.2, so the [Redis command docs](https://redis.io/docs/latest/commands/) apply to each one. `COMMAND LIST` on a running server prints the exact set.
 
 | Group | Use | Commands |
 |---|---|---|
@@ -500,8 +500,8 @@ Settings are read in this order, and later sources win:
 | `stop-writes-on-flush-error` | `yes` | yes | Like Redis's `stop-writes-on-bgsave-error`. A memtable whose flush to disk fails is kept with its log, and every newer one waits behind it, so while flushes keep failing (a full or failing disk) memory and logs grow. Once they have failed for longer than `stop-writes-on-flush-error-after`, commands that add data answer `-MISCONF`; reads, `DEL`, `UNLINK`, `FLUSHDB`, `FLUSHALL` and admin commands still work, and writes are accepted again as soon as a flush succeeds. `INFO persistence` shows it (`flush_status`, `flush_failing_seconds`, `flush_failures`, `flush_last_error`, `flush_writes_stopped`) |
 | `stop-writes-on-flush-error-after` | `60` | yes | Seconds flushes may fail before writes are refused, 0 to 86400; 0 refuses at the first failure |
 | `requirepass` | empty | yes | Password for `AUTH` |
-| `slowlog-log-slower-than` | `10000` | yes | `SLOWLOG` records commands that took at least this many microseconds; `0` records every command, a negative value none |
-| `slowlog-max-len` | `128` | yes | How many entries `SLOWLOG` keeps (the newest), 0 to 2147483647 |
+| `slowlog-log-slower-than` | `10000` | yes | `SLOWLOG` records commands that took at least this many microseconds; `0` records every command, `-1` none |
+| `slowlog-max-len` | `128` | yes | How many entries `SLOWLOG` keeps (the newest), 0 to 9223372036854775807 |
 | `maxclients` | `10000` | yes | Connection limit |
 | `lua-time-limit` | `5000` ms | yes | When a long script starts answering `BUSY` |
 | `replicaof` | empty | no (use `REPLICAOF`) | `<host> <port>` to start as a replica |
@@ -520,13 +520,13 @@ Exit codes: 0 for a clean shutdown, 1 for a configuration error, 2 when storage 
 - `ROLE` shows the role compactly, with each replica's offset on a master.
 - `CLUSTER INFO` shows the cluster state and the progress of any slot migration (`migrating_slot(s)`, `migrating_state`).
 - `DBSIZE` and `INFO keyspace` show key counts.
+- Changed in this version, for anything that reads `INFO persistence`: `storage_vlog_index_resizes` now counts the resizes of one of the value log index's 4096 shards, each a small step, not of the whole index, and `storage_vlog_index_tombstones` is always 0, since the index no longer leaves tombstones. `flush_status`, `flush_failing_seconds`, `flush_failures`, `flush_last_error` and `flush_writes_stopped` are new (see `stop-writes-on-flush-error`).
 
 #### Seeing what the server does
 
-- `SLOWLOG GET [count]` lists the slowest recent commands, newest first, as Redis 7.2 does: each entry is `[id, unix time, duration in microseconds, [arguments], "ip:port", client name]`, with at most 32 arguments of at most 128 bytes each. `SLOWLOG LEN` counts the entries, `SLOWLOG RESET` empties the log. Set the threshold with `CONFIG SET slowlog-log-slower-than <us>` (`0` logs everything) and the length with `slowlog-max-len`.
-- A command's duration runs from the start of its execution to its reply. A `KEYS` or `DEBUG DIGEST` that runs on the scan pool therefore shows its whole time, queueing included, not just the moment it held a network thread. A blocking command (`BLPOP` …) shows only the call that blocked, not its wait; the write that wakes it includes the time it spent serving the waiters. A transaction is one entry, `EXEC`; the commands answered `+QUEUED` are not logged.
+- `SLOWLOG GET [count]` lists the slowest recent commands, newest first, in Redis 7.2's format: each entry is `[id, unix time, duration in microseconds, [arguments], "ip:port", client name]`, with at most 32 arguments of at most 128 bytes each. `SLOWLOG LEN` counts the entries, `SLOWLOG RESET` empties the log. Set the threshold with `CONFIG SET slowlog-log-slower-than <us>` (`0` logs everything) and the length with `slowlog-max-len`.
+- A command's duration runs from the start of its execution to its reply. A `KEYS` or `DEBUG DIGEST` that runs on the scan pool therefore shows its whole time, queueing included, not just the moment it held a network thread. Only commands that reach their handler are logged, as in Redis: an unknown command, a wrong argument count, a `NOAUTH`, `LOADING`, cluster redirect or `BUSY` refusal, and a command answered `+QUEUED` are not. Two LarderKV differences: a transaction is one entry, `EXEC`, with the whole transaction's time (Redis logs the commands inside it instead), and a blocking command (`BLPOP` …) is logged once, when it blocks, with only that call's time (Redis logs it when it is unblocked); the write that wakes it includes the time it spent serving the waiters.
 - Passwords never reach the log: the arguments of `AUTH`, `HELLO … AUTH` and `CONFIG SET requirepass|masterauth|masteruser` show as `(redacted)`.
-- Changed in this version, for anything that reads `INFO persistence`: `storage_vlog_index_resizes` now counts the resizes of one of the value log index's 4096 shards, each a small step, not of the whole index, and `storage_vlog_index_tombstones` is always 0, since the index no longer leaves tombstones. `flush_status`, `flush_failing_seconds`, `flush_failures`, `flush_last_error` and `flush_writes_stopped` are new (see `stop-writes-on-flush-error`).
 
 ### Using it from application code
 
@@ -558,6 +558,7 @@ For cluster mode, use your client's cluster mode, such as `redis.RedisCluster` o
 - **Not supported yet** (planned for v1.x): Streams, Bitmaps, HyperLogLog, Geo, Pub/Sub, JSON, Search, TLS, ACLs, and the commands `MOVE`, `COPY`, `SWAPDB` and `CLIENT LIST`.
 - **On-disk format:** LarderKV cannot read Redis RDB files or a Kvrocks data directory, and won't. Move data through a client instead. The project is pre-1.0, so the on-disk format may still change between versions.
 - **Default port** is 6666, not 6379.
+- **SLOWLOG:** a transaction is one entry (`EXEC`), not one per command inside it, and a blocking command is logged when it blocks, with only that call's time, not when it is unblocked. A command parked on the scan pool counts its time there.
 - **Memory:** there is no `maxmemory` or eviction, because data lives on disk. Memory use is governed by `block-cache-size`, `memtable-size` and `memtable-queue-max-memory`.
 
 ### Troubleshooting

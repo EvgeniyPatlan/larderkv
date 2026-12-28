@@ -60,6 +60,24 @@ TEST(SlowLog, TruncatesArgsAndArgCount) {
   EXPECT_EQ(log.Get(1)[0].args[0], std::string(128, 'z'));
 }
 
+TEST(SlowLog, SecretsAreRedactedBeforeTruncation) {
+  SlowLog log;
+  log.Configure(0, 128);
+  const std::string secret(200, 's');
+  log.Add(1, 1, {"CONFIG", "SET", "requirepass", secret}, {3}, "p", "");
+  EXPECT_EQ(log.Get(1)[0].args, (std::vector<std::string>{"CONFIG", "SET", "requirepass", "(redacted)"}));
+  std::vector<std::string> many(40, "a");
+  many[0] = "AUTH";
+  std::vector<size_t> all;
+  for (size_t i = 1; i < many.size(); ++i) all.push_back(i);
+  log.Add(1, 1, many, all, "p", "");
+  const std::vector<std::string> args = log.Get(1)[0].args;
+  ASSERT_EQ(args.size(), 32u);
+  EXPECT_EQ(args[1], "(redacted)");
+  EXPECT_EQ(args[30], "(redacted)");
+  EXPECT_EQ(args[31], "... (9 more arguments)");
+}
+
 TEST(SlowLog, ThresholdZeroLogsAllNegativeLogsNone) {
   SlowLog log;
   log.Configure(0, 128);

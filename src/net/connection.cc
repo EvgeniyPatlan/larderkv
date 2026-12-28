@@ -6,7 +6,6 @@
 #include <string_view>
 #include <utility>
 
-#include "common/string_util.h"
 #include "server/parked_call.h"
 #include "types/errors.h"
 
@@ -91,6 +90,7 @@ bool Connection::Execute(const std::vector<std::string>& argv) {
   const auto start =
       observer_ != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   const size_t reply_mark = reply_.size();
+  session_.handler_ran = false;
   try {
     executor_(session_, argv, reply_);
   } catch (const std::exception& e) {
@@ -116,18 +116,17 @@ int64_t MicrosSince(std::chrono::steady_clock::time_point start) {
 
 }  // namespace
 
-// The spec's duration rule. A postponed command (CLIENT PAUSE) is not reported: it runs again from the start.
-// A parked one is reported when its reply arrives, with its pool time; a blocked one now, with the call that
-// blocked (its wait and the push that serves it are not its time). A command answered +QUEUED is not reported
-// (EXEC is, with the whole transaction): MULTI is still active after it and it is not one that runs at once.
+// The spec's duration rule. A command that never reached its handler (refused, answered +QUEUED, postponed by
+// CLIENT PAUSE: it runs again from the start) is not reported; EXEC is, with the whole transaction. A parked
+// one is reported when its reply arrives, with its pool time; a blocked one now, with the call that blocked
+// (its wait and the push that serves it are not its time).
 void Connection::Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start) {
-  if (session_.postponed) return;
+  if (session_.postponed || !session_.handler_ran) return;
   const int64_t worker_us = MicrosSince(start);
   if (session_.parked) {
     parked_timing_ = ParkedTiming{start, worker_us, argv};
     return;
   }
-  if (session_.multi.active && !argv.empty() && !RunsInsideMulti(ToLower(argv[0]))) return;
   observer_->OnCommandDone(session_, argv, {worker_us, worker_us});
 }
 

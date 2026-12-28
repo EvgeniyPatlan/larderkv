@@ -153,23 +153,23 @@ TEST(Config, DbSizeAutoRecountPct) {  // issue #2: runtime
     EXPECT_FALSE(c.Set("dbsize-auto-recount-pct", bad, true).ok()) << bad;
 }
 
-TEST(Config, SlowlogOptionsAreRuntimeWithRedisDefaults) {
+TEST(Config, SlowlogOptionsAreRuntimeWithRedisDefaults) {  // ranges: redis 7.2 config.c, live 7.2.5
   const ConfigValues d = Config().Snapshot();
   EXPECT_EQ(d.slowlog_log_slower_than, 10000);
   EXPECT_EQ(d.slowlog_max_len, 128);
   Config c;
   EXPECT_EQ(c.Get("slowlog*"),
             (Config::Pairs{{"slowlog-log-slower-than", "10000"}, {"slowlog-max-len", "128"}}));
-  for (const char* v : {"0", "-1", "-9223372036854775808", "9223372036854775807"}) {
+  for (const char* v : {"0", "-1", "9223372036854775807"}) {
     ASSERT_TRUE(c.Set("slowlog-log-slower-than", v, /*at_runtime=*/true).ok()) << v;
     EXPECT_EQ(c.Get("slowlog-log-slower-than")[0].second, v);
   }
-  EXPECT_FALSE(c.Set("slowlog-log-slower-than", "x", true).ok());
+  for (const char* bad : {"-2", "x"}) EXPECT_FALSE(c.Set("slowlog-log-slower-than", bad, true).ok()) << bad;
   ASSERT_TRUE(c.Set("slowlog-max-len", "0", true).ok());
   EXPECT_EQ(c.Snapshot().slowlog_max_len, 0);
-  ASSERT_TRUE(c.Set("slowlog-max-len", "2147483647", true).ok());
-  EXPECT_EQ(c.Snapshot().slowlog_max_len, 2147483647);
-  for (const char* bad : {"-1", "2147483648", "x"})
+  ASSERT_TRUE(c.Set("slowlog-max-len", "9223372036854775807", true).ok());
+  EXPECT_EQ(c.Snapshot().slowlog_max_len, INT64_MAX);
+  for (const char* bad : {"-1", "9223372036854775808", "x"})
     EXPECT_FALSE(c.Set("slowlog-max-len", bad, true).ok()) << bad;
 }
 

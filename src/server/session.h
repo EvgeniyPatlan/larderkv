@@ -99,6 +99,11 @@ struct Session {
   // Dispatch admitted a may-replicate command that ClientPause counts in flight; DispatchAndServe ends it
   // once the command and the waiters it served are done (M7a D21 barrier).
   bool write_in_flight = false;
+  // Set by Dispatch just before a command's handler runs; the connection clears it before each command. A
+  // command refused before its handler (unknown, arity, NOAUTH, LOADING, a cluster redirect, BUSY, refused or
+  // queued inside MULTI, postponed by CLIENT PAUSE) leaves it false and is neither timed nor logged, as Redis
+  // logs only what reaches call().
+  bool handler_ran = false;
 };
 
 }  // namespace larderkv

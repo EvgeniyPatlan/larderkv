@@ -192,7 +192,7 @@ void App::OnCommandDone(const Session& session, const std::vector<std::string>& 
   const int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
           .count();
-  slowlog_.Add(now, t.total_us, RedactForLog(argv), session.peer, session.name);
+  slowlog_.Add(now, t.total_us, argv, SecretArgIndexes(argv), session.peer, session.name);
 }
 
 // The node's replication identity and whether its log describes its data; both persisted before any

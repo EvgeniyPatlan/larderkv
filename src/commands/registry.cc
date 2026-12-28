@@ -234,6 +234,7 @@ void DispatchFound(ExecContext& ctx, const CommandSpec* spec, const ArgList& arg
   if (Postpone(ctx, *spec, call, argv)) return;  // CLIENT PAUSE (D21), before queueing (server.c:4146)
   if (ctx.session.multi.active && !RunsInsideMulti(spec->name)) return Queue(ctx, *spec, argv, flags);
   const uint64_t commits = ThreadCommitCount();
+  ctx.session.handler_ran = true;  // SLOWLOG: only commands that reach their handler are timed
   spec->handler(ctx, argv);
   if (ThreadCommitCount() != commits) ctx.session.woff = ThreadLastCommitSeq();  // WAIT (M6b D9, M7a D24)
 }

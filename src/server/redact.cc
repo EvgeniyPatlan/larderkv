@@ -1,6 +1,7 @@
 #include "server/redact.h"
 
 #include <algorithm>
+#include <cstdint>
 
 #include "common/string_util.h"
 
@@ -12,50 +13,58 @@ bool IsSecretConfig(std::string_view name) {
          EqualsIgnoreCase(name, "masteruser");
 }
 
-void RedactFrom(std::vector<std::string>& out, size_t first) {
-  for (size_t i = first; i < out.size(); ++i) out[i] = std::string(kRedacted);
+void MarkFrom(size_t first, size_t size, std::vector<size_t>& out) {
+  for (size_t i = first; i < size; ++i) out.push_back(i);
 }
 
 // Redis helloCommand's option walk; an unknown option is stepped over rather than ending the walk, so a
 // later AUTH is still found.
-void RedactHello(std::vector<std::string>& out) {
-  for (size_t j = 2; j < out.size(); ++j) {
-    const size_t more = out.size() - j - 1;
-    if (EqualsIgnoreCase(out[j], "auth")) {
-      if (more < 2) return RedactFrom(out, j + 1);
-      out[j + 1] = std::string(kRedacted);
-      out[j + 2] = std::string(kRedacted);
+void MarkHello(const std::vector<std::string>& argv, std::vector<size_t>& out) {
+  int64_t ignored = 0;
+  const size_t first = argv.size() >= 2 && ParseInt64(argv[1], &ignored) ? 2 : 1;
+  for (size_t j = first; j < argv.size(); ++j) {
+    const size_t more = argv.size() - j - 1;
+    if (EqualsIgnoreCase(argv[j], "auth")) {
+      if (more < 2) return MarkFrom(j + 1, argv.size(), out);
+      out.push_back(j + 1);
+      out.push_back(j + 2);
       j += 2;
-    } else if (EqualsIgnoreCase(out[j], "setname") && more >= 1) {
+    } else if (EqualsIgnoreCase(argv[j], "setname") && more >= 1) {
       ++j;
     }
   }
 }
 
-void RedactConfigSet(std::vector<std::string>& out) {
-  if ((out.size() - 2) % 2 != 0) {  // refused, but which argument is a value is unknown
-    const bool any =
-        std::any_of(out.begin() + 2, out.end(), [](const std::string& a) { return IsSecretConfig(a); });
-    if (any) RedactFrom(out, 2);
+void MarkConfigSet(const std::vector<std::string>& argv, std::vector<size_t>& out) {
+  if ((argv.size() - 2) % 2 != 0) {  // refused, but which argument is a value is unknown
+    if (std::any_of(argv.begin() + 2, argv.end(), [](const std::string& a) { return IsSecretConfig(a); })) {
+      MarkFrom(2, argv.size(), out);
+    }
     return;
   }
-  for (size_t i = 2; i + 1 < out.size(); i += 2) {
-    if (IsSecretConfig(out[i])) out[i + 1] = std::string(kRedacted);
+  for (size_t i = 2; i + 1 < argv.size(); i += 2) {
+    if (IsSecretConfig(argv[i])) out.push_back(i + 1);
   }
 }
 
 }  // namespace
 
+std::vector<size_t> SecretArgIndexes(const std::vector<std::string>& argv) {
+  std::vector<size_t> out;
+  if (argv.empty()) return out;
+  if (EqualsIgnoreCase(argv[0], "auth")) {
+    MarkFrom(1, argv.size(), out);
+  } else if (EqualsIgnoreCase(argv[0], "hello")) {
+    MarkHello(argv, out);
+  } else if (EqualsIgnoreCase(argv[0], "config") && argv.size() >= 3 && EqualsIgnoreCase(argv[1], "set")) {
+    MarkConfigSet(argv, out);
+  }
+  return out;
+}
+
 std::vector<std::string> RedactForLog(const std::vector<std::string>& argv) {
   std::vector<std::string> out = argv;
-  if (out.empty()) return out;
-  if (EqualsIgnoreCase(out[0], "auth")) {
-    RedactFrom(out, 1);
-  } else if (EqualsIgnoreCase(out[0], "hello")) {
-    RedactHello(out);
-  } else if (EqualsIgnoreCase(out[0], "config") && out.size() >= 3 && EqualsIgnoreCase(out[1], "set")) {
-    RedactConfigSet(out);
-  }
+  for (size_t i : SecretArgIndexes(argv)) out[i] = std::string(kRedacted);
   return out;
 }
 

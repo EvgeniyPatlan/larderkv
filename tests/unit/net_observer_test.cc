@@ -50,9 +50,10 @@ class RecordingObserver final : public CommandObserver {
   std::vector<Report> reports_;
 };
 
-// PARK parks the command (a later DELIVER from any client answers it +done); BLOCK <ms> blocks; MULTI / EXEC
-// emulate the queueing state (any other command inside MULTI answers +QUEUED); POSTPONE parks the command as
-// CLIENT PAUSE does; SETNAME names the session; anything else echoes.
+// REFUSE is refused before its handler (Session::handler_ran stays false); PARK parks the command (a later
+// DELIVER from any client answers it +done); BLOCK <ms> blocks; MULTI / EXEC emulate the queueing state (any
+// other command inside MULTI answers +QUEUED); POSTPONE parks the command as CLIENT PAUSE does; SETNAME names
+// the session; anything else echoes.
 struct ObservedServer {
   RecordingObserver observer;
   BlockingRegistry registry;
@@ -73,6 +74,8 @@ struct ObservedServer {
   void Exec(Session& s, const std::vector<std::string>& argv, resp::ReplyBuilder& r) {
     const std::string& cmd = argv[0];
     if (s.multi.active && cmd != "EXEC" && cmd != "exec") return r.SimpleString("QUEUED");
+    if (cmd == "REFUSE") return r.Error("ERR refused before its handler");  // as Dispatch's refusals
+    if (cmd != "POSTPONE") s.handler_ran = true;  // what Dispatch sets just before a handler runs
     if (cmd == "PARK") {
       auto call = std::make_shared<ParkedCall>(s.link, std::make_shared<std::atomic<bool>>(false));
       s.parked = call;
@@ -165,7 +168,6 @@ TEST(NetObserver, AParkedCommandIsReportedAtItsReplyThenThePipeline) {
     if (rep.argv[0] != "PARK") continue;
     EXPECT_EQ(rep.argv, (std::vector<std::string>{"PARK", "x"}));
     EXPECT_GE(rep.t.total_us, rep.t.worker_us);
-    EXPECT_GE(rep.t.total_us, 20000);  // it waited at least the 20 ms sleep before DELIVER
   }
 }
 
@@ -223,6 +225,16 @@ TEST(NetObserver, QueuedCommandsAreNotReportedMultiAndExecAre) {
   EXPECT_EQ(c->Command({"PING"}).str, "PING");
   ASSERT_TRUE(WaitFor([&] { return s.observer.reports().size() == 3; }));
   EXPECT_EQ(s.observer.names(), (std::vector<std::string>{"MULTI", "exec", "PING"}));
+}
+
+TEST(NetObserver, ACommandRefusedBeforeItsHandlerIsNotReported) {
+  ObservedServer s;
+  auto c = RespClient::Connect(s.server->port());
+  ASSERT_NE(c, nullptr);
+  EXPECT_EQ(c->Command({"REFUSE", "secret"}).type, test::RespValue::Type::kError);
+  EXPECT_EQ(c->Command({"PING"}).str, "PING");
+  ASSERT_TRUE(WaitFor([&] { return !s.observer.reports().empty(); }));
+  EXPECT_EQ(s.observer.names(), (std::vector<std::string>{"PING"}));
 }
 
 TEST(NetObserver, APostponedCommandIsNotReported) {

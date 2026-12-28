@@ -251,13 +251,13 @@ std::vector<Option> BaseOptions() {
        [](const ConfigValues& c) { return std::to_string(c.scan_threads); }},
       {"slowlog-log-slower-than", true,
        [](ConfigValues& c, std::string_view v) {
-         return SetInt(v, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max(),
-                       &c.slowlog_log_slower_than);
+         // Redis 7.2 config.c: -1 (off) to LLONG_MAX.
+         return SetInt(v, -1, std::numeric_limits<int64_t>::max(), &c.slowlog_log_slower_than);
        },
        [](const ConfigValues& c) { return std::to_string(c.slowlog_log_slower_than); }},
       {"slowlog-max-len", true,
        [](ConfigValues& c, std::string_view v) {
-         return SetInt(v, 0, std::numeric_limits<int32_t>::max(), &c.slowlog_max_len);
+         return SetInt(v, 0, std::numeric_limits<int64_t>::max(), &c.slowlog_max_len);  // 0 to LONG_MAX
        },
        [](const ConfigValues& c) { return std::to_string(c.slowlog_max_len); }},
       {"stop-writes-on-flush-error", true,

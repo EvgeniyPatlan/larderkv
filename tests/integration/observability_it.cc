@@ -204,12 +204,13 @@ TEST_F(ObservabilityIT, BlockedCommandExcludesWait) {
   const std::vector<Entry> e = Entries();
   bool saw_blpop = false;
   for (const Entry& x : e) {
-    if (x.args[0] != "BLPOP") continue;
+    if (x.args.empty() || x.args[0] != "BLPOP") continue;
     EXPECT_FALSE(saw_blpop) << "BLPOP is logged once";
     saw_blpop = true;
     EXPECT_LT(x.duration_us, 300000) << "the wait is not counted";
   }
   EXPECT_TRUE(saw_blpop);
+  ASSERT_FALSE(e.empty());
   EXPECT_EQ(FirstArgs(e)[0], "LPUSH");
 }
 
@@ -239,11 +240,22 @@ TEST_F(ObservabilityIT, DisconnectWhileParkedReportsNothing) {
 TEST_F(ObservabilityIT, SecretsAreRedacted) {
   const std::string pw = "s3cr3t-pw-xyzzy";
   Threshold("0");
+  // c_ authenticated before the password was set, so it can always clear it: a failure here must not leave
+  // the shared server requiring AUTH for the tests after this one.
+  struct ClearPassword {
+    RespClient& c;
+    ~ClearPassword() { c.Command({"CONFIG", "SET", "requirepass", ""}); }
+  } clear{*c_};
   ASSERT_EQ(c_->Command({"CONFIG", "SET", "requirepass", pw}).str, "OK");
   auto other = Connect();
   ASSERT_NE(other, nullptr);
   EXPECT_EQ(other->Command({"AUTH", pw}).str, "OK");
   EXPECT_EQ(other->Command({"HELLO", "2", "AUTH", "default", pw}).type, RespValue::Type::kArray);
+  // Refused by HELLO itself (no protover): logged, as Redis does, with the password hidden.
+  EXPECT_EQ(other->Command({"HELLO", "AUTH", "default", pw}).type, RespValue::Type::kError);
+  // Refused before any handler (unknown command): never logged.
+  EXPECT_EQ(other->Command({"MIGRATE", "h", "1", "k", "0", "1000", "AUTH", pw}).type,
+            RespValue::Type::kError);
   const std::string all = ToDebugString(c_->Command({"SLOWLOG", "GET", "-1"}));
   EXPECT_EQ(all.find(pw), std::string::npos) << all;
   EXPECT_NE(all.find("(redacted)"), std::string::npos) << all;
@@ -255,7 +267,18 @@ TEST_F(ObservabilityIT, SecretsAreRedacted) {
   }
   EXPECT_TRUE(saw_auth);
   EXPECT_TRUE(saw_config);
-  ASSERT_EQ(c_->Command({"CONFIG", "SET", "requirepass", ""}).str, "OK");
+}
+
+TEST_F(ObservabilityIT, CommandsRefusedBeforeTheirHandlerAreNotLogged) {
+  Threshold("0");
+  EXPECT_EQ(c_->Command({"NOSUCHCOMMAND", "x"}).type, RespValue::Type::kError);
+  EXPECT_EQ(c_->Command({"GET"}).type, RespValue::Type::kError);  // arity
+  ASSERT_EQ(c_->Command({"MULTI"}).str, "OK");
+  EXPECT_EQ(c_->Command({"NOSUCHCOMMAND"}).type, RespValue::Type::kError);  // refused inside MULTI
+  // EXECABORT comes from EXEC's handler (execCommand in Redis too), so EXEC is logged.
+  EXPECT_EQ(c_->Command({"EXEC"}).type, RespValue::Type::kError);
+  EXPECT_EQ(c_->Command({"PING"}).str, "PONG");
+  EXPECT_EQ(FirstArgs(Entries()), (std::vector<std::string>{"PING", "EXEC", "MULTI"}));
 }
 
 }  // namespace

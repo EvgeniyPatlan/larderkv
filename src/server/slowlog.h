@@ -36,6 +36,10 @@ class SlowLog {
   // 128 bytes keeps 128 and gets "... (N more bytes)". Ids start at 0 and keep growing across Reset.
   void Add(int64_t unix_s, int64_t duration_us, const std::vector<std::string>& argv, std::string peer,
            std::string name);
+  // The same, with the arguments at `secret_indexes` (ascending; SecretArgIndexes) logged as "(redacted)":
+  // redacted before truncation, so no prefix of a secret survives, and without copying the whole argv.
+  void Add(int64_t unix_s, int64_t duration_us, const std::vector<std::string>& argv,
+           const std::vector<size_t>& secret_indexes, std::string peer, std::string name);
   std::vector<SlowLogEntry> Get(int64_t count) const;  // newest first; count < 0 = all
   size_t Len() const;
   void Reset();
