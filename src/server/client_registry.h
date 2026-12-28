@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "server/session.h"
@@ -33,7 +34,9 @@ struct ClientRecord {
   uint64_t oll = 0;
   uint64_t omem = 0;
   uint64_t tot_mem = 0;
-  std::string last_cmd;  // "get", "client|list"; empty = none yet (printed NULL)
+  // "get", "client|list"; empty = none yet (printed NULL). Static storage (Session::last_cmd): the command
+  // registry's names or the command metadata, which outlive every connection and every snapshot.
+  std::string_view last_cmd;
   int resp = 2;
 };
 
@@ -41,7 +44,9 @@ struct ClientRecord {
 int64_t ClientClockMs();
 
 // Copies what the session tracks (name, lib name/version, db, flags, MULTI count, last command, RESP version)
-// into `r`. A string is assigned only when it changed, so an unchanged session costs no allocation.
+// into `r`. A string is assigned only when it changed, so an unchanged session costs no allocation. Flags: x
+// in MULTI, b blocked or postponed by CLIENT PAUSE (Redis blocks a postponed client), r after READONLY, else
+// N.
 void ApplySession(const Session& s, ClientRecord* r);
 
 // One CLIENT LIST line, without its newline, in Redis 7.2's field order; age and idle in seconds at `now_ms`.
@@ -75,8 +80,10 @@ class ClientRegistry {
     Handle& operator=(const Handle&) = delete;
 
     explicit operator bool() const { return entry_ != nullptr; }
-    // Copies `r` into the registered record under its lock (its id must not change). Copy-assignment reuses
-    // the record's string capacity, so a steady client allocates nothing here.
+    // Copies what changes after registration (name, library, times, flags, db, MULTI count, buffer sizes,
+    // last command, RESP version) from `r` into the registered record under its lock; id, addresses, fd and
+    // creation time stay as added. Copy-assignment reuses the strings' capacity, so a steady client allocates
+    // nothing.
     void Update(const ClientRecord& r);
     void Reset();  // unregisters now; a no-op on an empty Handle
 

@@ -61,6 +61,10 @@ void Connection::RegisterClient() {
 // strings that already have the capacity).
 void Connection::UpdateClient(int64_t now_ms) {
   if (!client_) return;
+  if (session_.import_link) {  // a cluster migration link from now on (CLUSTER IMPORT): never listed again
+    client_.Reset();
+    return;
+  }
   ClientRecord& r = client_record_;
   ApplySession(session_, &r);
   r.last_ms = now_ms;

@@ -26,14 +26,14 @@ void ApplySession(const Session& s, ClientRecord* r) {
   char flags[4];
   size_t n = 0;
   if (s.multi.active) flags[n++] = 'x';
-  if (s.blocked != nullptr) flags[n++] = 'b';
+  if (s.blocked != nullptr || s.postponed.has_value()) flags[n++] = 'b';  // blockPostponeClient: blocked
   if (s.readonly_reads) flags[n++] = 'r';
   if (n == 0) flags[n++] = 'N';
   AssignIfChanged(r->flags, std::string_view(flags, n));
   AssignIfChanged(r->name, s.name);
   AssignIfChanged(r->lib_name, s.lib_name);
   AssignIfChanged(r->lib_ver, s.lib_ver);
-  AssignIfChanged(r->last_cmd, s.last_cmd);
+  r->last_cmd = s.last_cmd;
   r->db = s.db;
   r->multi = s.multi.active ? static_cast<int>(s.multi.queued.size()) : -1;
   r->resp = s.protocol;
@@ -62,7 +62,7 @@ std::string FormatClientLine(const ClientRecord& r, int64_t now_ms) {
   o.append(" omem=").append(num(r.omem));
   o.append(" tot-mem=").append(num(r.tot_mem));
   o.append(" events=r");
-  o.append(" cmd=").append(r.last_cmd.empty() ? std::string_view("NULL") : std::string_view(r.last_cmd));
+  o.append(" cmd=").append(r.last_cmd.empty() ? std::string_view("NULL") : r.last_cmd);
   o.append(" user=default redir=-1");
   o.append(" resp=").append(num(r.resp));
   o.append(" lib-name=").append(r.lib_name);
@@ -82,7 +82,22 @@ ClientRegistry::Handle& ClientRegistry::Handle::operator=(Handle&& o) noexcept {
 void ClientRegistry::Handle::Update(const ClientRecord& r) {
   if (entry_ == nullptr) return;
   std::lock_guard lock(entry_->mu);
-  entry_->rec = r;
+  ClientRecord& d = entry_->rec;
+  d.name = r.name;
+  d.lib_name = r.lib_name;
+  d.lib_ver = r.lib_ver;
+  d.last_ms = r.last_ms;
+  d.flags = r.flags;
+  d.db = r.db;
+  d.multi = r.multi;
+  d.qbuf = r.qbuf;
+  d.qbuf_free = r.qbuf_free;
+  d.obl = r.obl;
+  d.oll = r.oll;
+  d.omem = r.omem;
+  d.tot_mem = r.tot_mem;
+  d.last_cmd = r.last_cmd;
+  d.resp = r.resp;
 }
 
 void ClientRegistry::Handle::Reset() {

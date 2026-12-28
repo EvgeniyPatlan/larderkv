@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -72,8 +73,16 @@ TEST(ClientRegistry, ApplySessionFlagsMultiAndCommand) {
   ApplySession(s, &r);
   EXPECT_EQ(r.flags, "xr");  // Redis' letter order: x, b, ..., r
   EXPECT_EQ(r.multi, 1);
+  s.multi = MultiState{};
+  s.readonly_reads = false;
+  s.postponed = std::vector<std::string>{"SET", "k", "v"};  // CLIENT PAUSE: Redis blocks the client
+  ApplySession(s, &r);
+  EXPECT_EQ(r.flags, "b");
+  EXPECT_EQ(r.multi, -1);
+  s.postponed.reset();
   s.last_cmd = {};
   ApplySession(s, &r);
+  EXPECT_EQ(r.flags, "N");
   EXPECT_EQ(r.last_cmd, "");
 }
 
@@ -95,6 +104,28 @@ TEST(ClientRegistry, HandleUnregistersOnDestroy) {
   ClientRegistry::Handle h = reg.Add(Fixed());
   h.Reset();
   EXPECT_EQ(reg.size(), 0u);
+}
+
+TEST(ClientRegistry, UpdateKeepsWhatWasFixedAtAdd) {
+  ClientRegistry reg;
+  ClientRegistry::Handle h = reg.Add(Fixed());
+  ClientRecord u = Fixed();
+  u.addr = "9.9.9.9:9";
+  u.laddr = "8.8.8.8:8";
+  u.fd = 99;
+  u.created_ms = 123;
+  u.last_ms = 9000;
+  u.name = "n2";
+  u.last_cmd = "get";
+  h.Update(u);
+  const ClientRecord got = *reg.Get(5);
+  EXPECT_EQ(got.addr, "127.0.0.1:50000");
+  EXPECT_EQ(got.laddr, "127.0.0.1:6666");
+  EXPECT_EQ(got.fd, 9);
+  EXPECT_EQ(got.created_ms, 1000);
+  EXPECT_EQ(got.last_ms, 9000);
+  EXPECT_EQ(got.name, "n2");
+  EXPECT_EQ(got.last_cmd, "get");
 }
 
 TEST(ClientRegistry, HandleMayOutliveRegistry) {
@@ -126,8 +157,12 @@ TEST(ClientRegistry, SnapshotFilters) {
   EXPECT_EQ(some[1].id, 3u);
 }
 
-// Connections come and go and update their records while another thread lists them (meaningful under TSAN).
+// Connections come and go and update their records while another thread lists them. Each update changes db,
+// name and last command in lockstep, so a torn copy fails the pairing check in any build (TSAN also sees the
+// race itself).
 TEST(ClientRegistry, ListWhileClientsChurn) {
+  static constexpr std::string_view kCmds[] = {"get", "a-much-longer-command-name|sub", "set", "client|list",
+                                               "zrangebyscore"};
   ClientRegistry reg;
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> next_id{1};
@@ -137,28 +172,37 @@ TEST(ClientRegistry, ListWhileClientsChurn) {
       for (int i = 0; i < 300; ++i) {
         ClientRecord r = Fixed();
         r.id = next_id.fetch_add(1);
+        r.db = 0;
+        r.name = "db0-with-a-name-longer-than-sso";
+        r.last_cmd = kCmds[0];
         ClientRegistry::Handle h = reg.Add(r);
-        for (int u = 0; u < 5; ++u) {
-          r.last_cmd = u % 2 == 0 ? "get" : "a-much-longer-command-name|sub";
+        for (int u = 1; u < 5; ++u) {
           r.db = u;
+          r.name = "db" + std::to_string(u) + "-with-a-name-longer-than-sso";
+          r.last_cmd = kCmds[u];
           h.Update(r);
         }
       }
     });
   }
+  size_t checked = 0;
   std::thread lister([&] {
-    size_t lines = 0;
     while (!stop.load()) {
       for (const ClientRecord& r : reg.Snapshot([](const ClientRecord&) { return true; })) {
-        lines += FormatClientLine(r, 0).size() > 0 ? 1 : 0;
+        ASSERT_GE(r.db, 0);
+        ASSERT_LT(r.db, 5);
+        ASSERT_EQ(r.name, "db" + std::to_string(r.db) + "-with-a-name-longer-than-sso") << "torn record";
+        ASSERT_EQ(r.last_cmd, kCmds[r.db]) << "torn record";
+        ASSERT_NE(FormatClientLine(r, 0).find(" db=" + std::to_string(r.db) + " "), std::string::npos);
+        ++checked;
       }
     }
-    EXPECT_GE(lines, 0u);
   });
   for (auto& c : clients) c.join();
   stop = true;
   lister.join();
   EXPECT_EQ(reg.size(), 0u);
+  RecordProperty("records_checked", static_cast<int>(checked));
 }
 
 }  // namespace

@@ -71,7 +71,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Clien
   void Observe(const std::vector<std::string>& argv, std::chrono::steady_clock::time_point start);
   void ReportParked();
   // CLIENT LIST: registers this client when it starts, then refreshes its record after each command and when
-  // a block ends. Reset at Close and at the PSYNC hand-off (a replica link is not listed).
+  // a block ends. Reset at Close, at the PSYNC hand-off and once CLUSTER IMPORT makes it an import link
+  // (replication and migration links are not listed).
   void RegisterClient();
   void UpdateClient(int64_t now_ms);
 

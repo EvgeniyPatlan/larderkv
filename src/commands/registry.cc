@@ -145,6 +145,7 @@ bool Postpone(ExecContext& ctx, const CommandSpec& spec, const CallFlags& call, 
 
 void CommandRegistry::Register(CommandSpec spec) {
   spec.name = ToLower(spec.name);
+  spec.meta = meta::FindMeta(spec.name);
   std::string key = spec.name;
   if (!commands_.emplace(std::move(key), std::move(spec)).second) {
     throw std::logic_error("duplicate command registration");
@@ -244,10 +245,9 @@ void DispatchFound(ExecContext& ctx, const CommandSpec* spec, const ArgList& arg
 
 std::string_view LastCommandName(const CommandSpec* spec, const ArgList& argv) {
   if (spec == nullptr) return {};
-  if (argv.size() < 2) return spec->name;
-  const meta::CommandMeta* m = meta::FindMeta(spec->name);
-  if (m == nullptr || m->subcommands.empty()) return spec->name;
-  for (const meta::CommandMeta& sub : m->subcommands) {  // "client|list"
+  const meta::CommandMeta* m = spec->meta;  // resolved at registration: no lookup per command
+  if (argv.size() < 2 || m == nullptr || m->subcommands.empty()) return spec->name;
+  for (const meta::CommandMeta& sub : m->subcommands) {  // containers only: "client|list"
     const std::string_view name = sub.name;
     if (EqualsIgnoreCase(name.substr(name.find('|') + 1), argv[1])) return name;
   }

@@ -12,6 +12,9 @@
 
 namespace larderkv {
 
+namespace meta {
+struct CommandMeta;
+}
 class ServerServices;
 
 // What a blocking command asks for when every key is empty (M4 plan F6).
@@ -71,6 +74,8 @@ struct CommandSpec {
   int last_key;
   int key_step;
   CommandHandler handler;
+  // Its metadata (meta::FindMeta), resolved once by CommandRegistry::Register; null if none.
+  const meta::CommandMeta* meta = nullptr;
 };
 
 class CommandRegistry {
