@@ -76,11 +76,12 @@ Result<std::optional<int64_t>> EstimateMemoryUsage(ReadView& view, uint8_t db, s
                                                    const std::atomic<bool>* cancel) {
   auto meta = LoadMeta(view, db, key, now_ms);
   if (!meta.ok()) return meta.status();
-  if (!meta->has_value()) return std::optional<int64_t>();
-  const encoding::Metadata& m = (*meta)->meta;
-  const uint64_t payload = (*meta)->payload_size;
+  const auto& found = *meta;
+  if (!found.has_value()) return std::optional<int64_t>();
+  const encoding::Metadata& m = found->meta;
+  const uint64_t payload = found->payload_size;
   // The record without a string's value (the value is added below, once).
-  const uint64_t header = (*meta)->record_size - payload;
+  const uint64_t header = found->record_size - payload;
   uint64_t total = key.size() + header;
   if (!m.IsCollection()) {
     total += payload;
@@ -97,8 +98,9 @@ Result<size_t> MemoryUsageElementsToRead(ReadView& view, uint8_t db, std::string
                                          size_t samples) {
   auto meta = LoadMeta(view, db, key, now_ms);
   if (!meta.ok()) return meta.status();
-  if (!meta->has_value() || !(*meta)->meta.IsCollection()) return size_t{0};
-  const uint64_t size = (*meta)->meta.size;
+  const auto& found = *meta;
+  if (!found.has_value() || !found->meta.IsCollection()) return size_t{0};
+  const uint64_t size = found->meta.size;
   return static_cast<size_t>(samples == 0 ? size : std::min<uint64_t>(samples, size));
 }
 

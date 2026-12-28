@@ -35,7 +35,7 @@ void ReplyEstimate(resp::ReplyBuilder& reply, const std::optional<int64_t>& usag
 // memoryCommand's option loop: only SAMPLES <count> (>= 0; 0 = all). Replies the error and returns false.
 bool ParseSamples(ExecContext& ctx, const ArgList& argv, size_t* samples) {
   *samples = kMemoryUsageDefaultSamples;
-  for (size_t j = 3; j < argv.size(); ++j) {
+  for (size_t j = 3; j < argv.size(); j += 2) {
     if (ToLower(argv[j]) != "samples" || j + 1 >= argv.size()) {
       ctx.reply.Error(std::string(kErrSyntax));
       return false;
@@ -50,7 +50,6 @@ bool ParseSamples(ExecContext& ctx, const ArgList& argv, size_t* samples) {
       return false;
     }
     *samples = static_cast<size_t>(n);
-    ++j;
   }
   return true;
 }
@@ -59,7 +58,7 @@ void Usage(ExecContext& ctx, const ArgList& argv) {
   size_t samples = 0;
   if (!ParseSamples(ctx, argv, &samples)) return;
   const uint8_t db = static_cast<uint8_t>(ctx.session.db);
-  const std::string key = argv[2];
+  const std::string& key = argv[2];
   // How many elements the walk reads: a short one stays on the worker, a long one goes to the scan pool.
   size_t to_read = 0;
   std::optional<int64_t> usage;
